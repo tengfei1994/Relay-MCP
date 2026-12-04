@@ -24,14 +24,16 @@ export function RelayHealthProvider({ children }: { children: ReactNode }) {
       const controller = new AbortController();
       pending = controller;
       const timeout = window.setTimeout(() => controller.abort(), 8000);
+      let nextDelay = 5000;
       try {
         const result = await api.health(controller.signal);
         if (mounted) setHealth(result.ok === true ? "healthy" : "degraded");
+        if (result.ok === true) nextDelay = 30000;
       } catch (reason) {
         if (mounted) setHealth(reason instanceof TypeError || controller.signal.aborted ? "offline" : "degraded");
       } finally {
         window.clearTimeout(timeout);
-        if (mounted) nextCheck = window.setTimeout(check, 30000);
+        if (mounted) nextCheck = window.setTimeout(check, nextDelay);
       }
     }
 

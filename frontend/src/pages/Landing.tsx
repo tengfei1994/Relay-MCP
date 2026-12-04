@@ -71,7 +71,7 @@ export default function Landing() {
       <header className="landing-header">
         <div className="landing-wrap landing-header-row">
           <Link to="/" className="landing-brand" aria-label="Relay MCP home"><img src="/relay-mcp-logo.svg" alt="" /><span>Relay MCP</span></Link>
-          <nav aria-label="Public navigation"><a href="#how">How it works</a><a href="#start">Get started</a><a href="#contact">Contact</a></nav>
+          <nav aria-label="Public navigation"><a href="#how">How it works</a><a href="#start">Get started</a></nav>
           <div className="landing-header-actions">
             {!user && <Link to="/login" className="landing-signin">Sign in</Link>}
             <Link className="landing-action landing-primary" to={destination}>{action}</Link>
@@ -113,17 +113,11 @@ export default function Landing() {
             {faqs.map(([question, answer]) => (
               <details key={question}><summary>{question}<ChevronDown size={17} aria-hidden="true" /></summary><p>{answer}</p></details>
             ))}
-            <section className="landing-contact" id="contact" aria-labelledby="contact-title">
-              <h3 id="contact-title">Contact</h3>
-              <p>No public contact details are listed. For access, submit a request for administrator review.</p>
-              {!user && <Link to="/apply">Request access</Link>}
-            </section>
           </section>
         </div>
       </main>
       <footer className="landing-footer"><div className="landing-wrap landing-header-row">
         <Link to="/" className="landing-brand"><img src="/relay-mcp-logo.svg" alt="" /><span>Relay MCP</span></Link>
-        <a href="#contact">Contact</a>
         <a href="#top">Back to top</a>
       </div></footer>
     </div>

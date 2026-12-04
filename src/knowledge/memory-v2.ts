@@ -152,8 +152,8 @@ export function submitMemory(store: KnowledgeStore, access: MemoryAccess, input:
 export function getMemorySubmission(store: KnowledgeStore, access: MemoryAccess, id: string) {
   const row = store.db.prepare("SELECT * FROM knowledge_memory_submissions WHERE id=?").get(id) as Row | undefined;
   if (!row || (Number(row.actor_id) !== access.actorId && !access.isAdmin)) throw new Error("Memory submission not found");
-  if (!access.isAdmin && row.project_id) access.assertProject(String(row.project_id));
-  if (!access.isAdmin && !row.project_id && !access.canReadGeneral()) throw new Error("Product Knowledge and general Memory access denied");
+  if (row.project_id) access.assertProject(String(row.project_id));
+  if (!row.project_id && !access.canReadGeneral()) throw new Error("Product Knowledge and general Memory access denied");
   return submissionFromRow(row);
 }
 

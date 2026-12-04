@@ -17,6 +17,8 @@ export interface ProjectToolsContext {
   resolveProjectName: ResolveProjectName;
   getRunner: GetRunner;
   assertServerAllowed: (serverId: number) => void;
+  canCreateProjects?: () => boolean;
+  allowsAllProjects?: () => boolean;
   relayRoute: (tool: string, extra?: Record<string, unknown>) => Record<string, unknown>;
   relayMcpVersion: string;
   mcpPort: number;
@@ -31,7 +33,7 @@ export function registerProjectTools(ctx: ProjectToolsContext): void {
   });
 
   server.tool("project_server_links_list", "List selectable server links for one project or every allowed project, including exact environment keys and bound LIMS instances.", { project: z.string().optional().describe("Optional project name. Omit to list links for every allowed project.") }, async ({ project: projectName }) => {
-    const projects = projectName ? [registry.getProject(user.id, resolveProjectName(projectName))].filter(Boolean) : listAllowedProjects();
+    const projects = projectName ? [registry.getProject(user.id, resolveProjectName(projectName), user.tokenDbId)].filter(Boolean) : listAllowedProjects();
     return { content: [{ type: "text", text: summarizeJson(projects.map((project) => ({ projectId: project!.id, projectName: project!.name, serverLinks: projectLinkSummaries(project!.id) }))) }] };
   });
 
@@ -53,14 +55,15 @@ export function registerProjectTools(ctx: ProjectToolsContext): void {
   });
 
   server.tool("project_create", "Create a Relay-MCP project workspace, optionally link it to a server and create the remote directory", { name: z.string().min(1).max(100).regex(/^[a-zA-Z0-9_-]+$/), description: z.string().optional(), serverId: z.number().optional().describe("Optional existing server id to link"), remotePath: z.string().optional().describe("Remote project directory to create when serverId is supplied"), environment: z.string().optional().describe("Environment name for the server link, default production") }, async ({ name, description = "", serverId, remotePath, environment = "production" }) => {
-    if (!user.canCreateProjects) throw new Error("This MCP token is not allowed to create projects");
+    if (!(ctx.canCreateProjects?.() ?? user.canCreateProjects)) throw new Error("This MCP token is not allowed to create projects");
     if (serverId && !remotePath) throw new Error("remotePath is required when serverId is supplied");
     if (serverId) assertServerAllowed(serverId);
+    const linkedServer = serverId ? registry.getServerForUser(user.id, serverId) : undefined;
+    if (serverId && !linkedServer) throw new Error(`Server '${serverId}' cannot be linked to a new project owned by this account`);
     const project = registry.createProject(user.id, user.username, name, description);
-    if (user.tokenDbId && !user.allowAllProjects) registry.addTokenProjectScope(user.tokenDbId, project.id);
+    if (user.tokenDbId && !(ctx.allowsAllProjects?.() ?? user.allowAllProjects)) registry.addTokenProjectScope(user.tokenDbId, project.id);
     let remote: { serverId: number; remotePath: string; environment: string; mkdirExitCode: number } | undefined;
     if (serverId && remotePath) {
-      const linkedServer = registry.getServerForUser(user.id, serverId);
       if (!linkedServer) throw new Error(`Server '${serverId}' not found`);
       registry.linkProjectServer(project.id, serverId, remotePath, environment);
       const runner = new RemoteRunner({ host: linkedServer.host, port: linkedServer.port, username: linkedServer.sshUser, privateKeyPath: linkedServer.privateKeyPath, os: linkedServer.os });

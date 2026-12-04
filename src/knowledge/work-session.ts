@@ -110,7 +110,7 @@ function safeText(value: unknown, max: number): string | undefined {
 }
 
 export class WorkSessionService {
-  constructor(private readonly store: KnowledgeStore, private readonly clock: () => Date = () => new Date(), private readonly assertProjectAccess?: (actorId: number, projectId: string) => void) {}
+  constructor(private readonly store: KnowledgeStore, private readonly clock: () => Date = () => new Date(), private readonly assertProjectAccess?: (actorId: number, projectId: string) => void, private readonly canManageOtherSessions?: (actorId: number) => boolean) {}
 
   private assertAccess(actorId: number, projectId: string): void {
     if (!this.store.canRead(actorId, projectId)) throw new Error("Work Session access denied");
@@ -125,7 +125,7 @@ export class WorkSessionService {
 
   private load(actorId: number, sessionId: string): WorkSession {
     const row = this.row(sessionId);
-    if (!row || Number(row.actor_id) !== actorId) throw new Error("Work Session not found");
+    if (!row || (Number(row.actor_id) !== actorId && !this.canManageOtherSessions?.(actorId))) throw new Error("Work Session not found");
     this.assertAccess(actorId, String(row.project_id));
     return sessionFromRow(row);
   }
@@ -180,7 +180,7 @@ export class WorkSessionService {
       const fresh = sessionFromRow(freshRow);
       if (TERMINAL_STATUSES.includes(fresh.status)) return fresh;
       const { summary: _summary, status: _status, ...intentPatch } = input.patch;
-      const intent = validateIntentEnvelope({ ...fresh.intent, ...intentPatch, actorId: input.actorId, projectId: fresh.projectId });
+      const intent = validateIntentEnvelope({ ...fresh.intent, ...intentPatch, actorId: fresh.actorId, projectId: fresh.projectId });
       let status = requestedStatus ?? fresh.status;
       if (requestedStatus === undefined && (fresh.status === "open" || fresh.status === "needs_clarification")) {
         status = riskScopeSatisfied(intent) ? "active" : "needs_clarification";
@@ -234,7 +234,9 @@ export class WorkSessionService {
   /** ACL-filtered listing: sessions on projects the actor can no longer read are hidden. */
   list(input: { actorId: number; limit?: number }): WorkSession[] {
     const limit = Math.max(1, Math.min(input.limit ?? 50, 200));
-    const rows = this.store.db.prepare("SELECT * FROM knowledge_work_sessions WHERE actor_id=? ORDER BY updated_at DESC LIMIT ?").all(input.actorId, limit) as Array<Record<string, unknown>>;
+    const rows = (this.canManageOtherSessions?.(input.actorId)
+      ? this.store.db.prepare("SELECT * FROM knowledge_work_sessions ORDER BY updated_at DESC LIMIT ?").all(limit)
+      : this.store.db.prepare("SELECT * FROM knowledge_work_sessions WHERE actor_id=? ORDER BY updated_at DESC LIMIT ?").all(input.actorId, limit)) as Array<Record<string, unknown>>;
     return rows.map(sessionFromRow).filter((session) => {
       try { this.assertAccess(input.actorId, session.projectId); return true; }
       catch { return false; }
@@ -248,6 +250,7 @@ export class WorkSessionService {
    */
   assertSessionUsable(input: { actorId: number; sessionId: string; projectId?: string; environment?: string }): WorkSession {
     const session = this.load(input.actorId, input.sessionId);
+    if (session.actorId !== input.actorId) throw new Error("Work Session belongs to another user");
     if (TERMINAL_STATUSES.includes(session.status)) throw new Error("Work Session is closed");
     if (input.projectId && session.projectId !== input.projectId) throw new Error("Work Session project does not match caller");
     if (input.environment && session.environment && session.environment !== input.environment) throw new Error("Work Session environment does not match caller");
@@ -255,7 +258,9 @@ export class WorkSessionService {
   }
 
   correlateEvent(input: { actorId: number; sessionId: string; eventId: string; eventType: string; intentStep?: string; objectiveRef?: string; acceptanceCriterionRef?: string }): void {
-    const session = this.load(input.actorId, input.sessionId); const now = this.clock().toISOString();
+    const session = this.load(input.actorId, input.sessionId);
+    if (session.actorId !== input.actorId) throw new Error("Work Session belongs to another user");
+    const now = this.clock().toISOString();
     this.store.db.prepare(`INSERT OR IGNORE INTO knowledge_work_session_events(id,session_id,event_id,event_type,intent_step,objective_ref,acceptance_criterion_ref,created_at) VALUES (?,?,?,?,?,?,?,?)`).run(randomUUID(), session.id, input.eventId, input.eventType, safeText(input.intentStep, 100) ?? null, safeText(input.objectiveRef, 200) ?? null, safeText(input.acceptanceCriterionRef, 200) ?? null, now);
   }
 

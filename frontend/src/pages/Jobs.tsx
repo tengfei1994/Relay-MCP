@@ -53,6 +53,7 @@ function JobDetail({ jobId, onClose }: { jobId: string; onClose: () => void }) {
             <div className="col-span-2"><dt className="text-muted">Job ID</dt><dd className="break-all font-mono">{job.id}</dd></div>
             <div><dt className="text-muted">Status</dt><dd><StatusPill status={job.status} /></dd></div>
             <div><dt className="text-muted">Project</dt><dd>{job.project || "—"}</dd></div>
+            {job.username && <div><dt className="text-muted">Owner</dt><dd>{job.username}</dd></div>}
             <div><dt className="text-muted">Target</dt><dd>{job.target ? [job.target.server, job.target.instance].filter(Boolean).join(" · ") : "Not recorded"}</dd></div>
             <div><dt className="text-muted">Environment</dt><dd>{job.environment ?? "Not recorded"}</dd></div>
             <div><dt className="text-muted">Started</dt><dd>{formatDate(job.startedAt)}</dd></div>

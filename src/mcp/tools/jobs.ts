@@ -8,6 +8,8 @@ export interface JobToolsContext {
   server: McpServer;
   user: { id: number; username: string };
   resolveProjectName: ResolveProjectName;
+  canAccessJob?: (job: JobRecord) => boolean;
+  canListAllJobs?: () => boolean;
 }
 
 function jobSnapshot(job: JobRecord) {
@@ -35,14 +37,15 @@ function jobSnapshot(job: JobRecord) {
   };
 }
 
-export function registerJobTools({ server, user }: JobToolsContext): void {
+export function registerJobTools({ server, user, canAccessJob, canListAllJobs }: JobToolsContext): void {
+  const allowed = (job: JobRecord) => canAccessJob ? canAccessJob(job) : job.userId === user.id;
   server.tool(
     "job_status",
     "Get status/result for an asynchronous Relay-MCP job",
     { jobId: z.string().describe("Job id returned by an async tool") },
     async ({ jobId }) => {
       const job = getJob(jobId);
-      if (!job || job.userId !== user.id) throw new Error(`Job '${jobId}' not found`);
+      if (!job || !allowed(job)) throw new Error(`Job '${jobId}' not found`);
       return { content: [{ type: "text", text: summarizeJson(jobSnapshot(job)) }] };
     },
   );
@@ -58,7 +61,9 @@ export function registerJobTools({ server, user }: JobToolsContext): void {
     },
     { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     async ({ jobId, waitMs = 90000, pollMs = 500, returnOnPhaseChange = false }) => {
-      const waited = await waitForJobRecord(jobId, user.id, { waitMs, pollMs, returnOnPhaseChange });
+      const job = getJob(jobId);
+      if (!job || !allowed(job)) throw new Error(`Job '${jobId}' not found`);
+      const waited = await waitForJobRecord(jobId, job.userId, { waitMs, pollMs, returnOnPhaseChange, authorize: allowed });
       const response = {
         ...jobSnapshot(waited.job),
         wait: { reason: waited.reason, waitedMs: waited.waitedMs, initialPhase: waited.initialPhase, finalPhase: waited.job.phase, terminal: waited.job.status !== "running" },
@@ -72,7 +77,7 @@ export function registerJobTools({ server, user }: JobToolsContext): void {
     "List recent asynchronous Relay-MCP jobs for the current user",
     { limit: z.number().optional().describe("Maximum jobs to return (default 20)") },
     async ({ limit = 20 }) => {
-      const jobs = listJobs(user.id, limit).map((job) => ({ ...job, logs: job.logs?.slice(-8), summary: job.summary ? compactTextWithMetadata(job.summary, 1200) : undefined }));
+      const jobs = listJobs(user.id, limit, undefined, Boolean(canListAllJobs?.()), allowed).map((job) => ({ ...job, logs: job.logs?.slice(-8), summary: job.summary ? compactTextWithMetadata(job.summary, 1200) : undefined }));
       return { content: [{ type: "text", text: summarizeJson(jobs) }] };
     },
   );
@@ -84,7 +89,11 @@ export function registerJobTools({ server, user }: JobToolsContext): void {
       jobId: z.string().describe("Running job id returned by an async tool"),
       reason: z.string().max(2_000).optional().describe("Optional bounded reason retained with the cancellation event"),
     },
-    async ({ jobId, reason }) => ({ content: [{ type: "text", text: summarizeJson(cancelJob(jobId, user.id, reason)) }] }),
+    async ({ jobId, reason }) => {
+      const job = getJob(jobId);
+      if (!job || !allowed(job)) throw new Error(`Job '${jobId}' not found`);
+      return { content: [{ type: "text", text: summarizeJson(cancelJob(jobId, job.userId, reason, user.id)) }] };
+    },
   );
 
 }

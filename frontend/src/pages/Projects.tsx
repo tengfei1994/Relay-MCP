@@ -641,7 +641,7 @@ export default function ProjectsPage() {
             >
               <button type="button" onClick={() => openProject(p)} aria-current={selected?.id === p.id && !showServers ? "page" : undefined} className="flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded px-1 text-left">
                 <Folder size={14} className="shrink-0" />
-                <span className="truncate">{p.name}</span>
+                <span className="truncate">{p.name}{projects.filter((other) => other.name === p.name).length > 1 ? ` · ${p.ownerUsername ?? `#${p.id}`}` : ""}</span>
               </button>
               <div className="hidden items-center gap-1 group-hover:flex group-focus-within:flex max-sm:flex">
                 <button type="button" onClick={() => openServerPanel(p)} className="inline-flex min-h-9 min-w-9 items-center justify-center rounded text-muted hover:text-mint" title="Manage servers" aria-label={`Manage servers for ${p.name}`}>
@@ -853,7 +853,7 @@ export default function ProjectsPage() {
       <ConfirmDialog
         open={confirm?.kind === "project"}
         onClose={() => setConfirm(null)}
-        title={"Delete " + (projects.find((project) => project.id === confirm?.id)?.name ?? "project") + "?"}
+        title={"Delete " + (projects.find((project) => project.id === confirm?.id)?.name ?? "project") + (projects.find((project) => project.id === confirm?.id)?.ownerUsername ? ` (${projects.find((project) => project.id === confirm?.id)?.ownerUsername})` : "") + "?"}
         description="This removes the project and its associations. This action cannot be undone."
         confirmLabel="Delete project"
         tone="danger"

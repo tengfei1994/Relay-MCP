@@ -18,7 +18,7 @@ export async function projectServerRoutes(app: FastifyInstance) {
       const project = db
         .select()
         .from(projects)
-        .where(and(eq(projects.id, Number(id)), eq(projects.userId, userId)))
+        .where(req.user.isAdmin ? eq(projects.id, Number(id)) : and(eq(projects.id, Number(id)), eq(projects.userId, userId)))
         .get();
       if (!project) return reply.status(404).send({ error: "Project not found" });
 
@@ -74,14 +74,14 @@ export async function projectServerRoutes(app: FastifyInstance) {
       const project = db
         .select()
         .from(projects)
-        .where(and(eq(projects.id, Number(id)), eq(projects.userId, userId)))
+        .where(req.user.isAdmin ? eq(projects.id, Number(id)) : and(eq(projects.id, Number(id)), eq(projects.userId, userId)))
         .get();
       if (!project) return reply.status(404).send({ error: "Project not found" });
 
       const server = db
         .select()
         .from(servers)
-        .where(and(eq(servers.id, body.data.serverId), eq(servers.userId, userId)))
+        .where(and(eq(servers.id, body.data.serverId), eq(servers.userId, project.userId)))
         .get();
       if (!server) return reply.status(404).send({ error: "Server not found" });
       const connectionMode = body.data.connectionMode ?? server.connectionMode ?? "ssh";
@@ -96,7 +96,7 @@ export async function projectServerRoutes(app: FastifyInstance) {
         const instance = db.select().from(limsInstances).where(and(
           eq(limsInstances.id, body.data.limsInstanceId),
           eq(limsInstances.serverId, server.id),
-          eq(limsInstances.userId, userId),
+          eq(limsInstances.userId, project.userId),
         )).get();
         if (!instance) return reply.status(400).send({ error: "Selected LIMS instance does not belong to this server" });
       }
@@ -165,9 +165,8 @@ export async function projectServerRoutes(app: FastifyInstance) {
       const body = LinkSchema.safeParse(req.body);
       if (!body.success) return reply.status(400).send({ error: "Invalid input" });
 
-      const project = db.select().from(projects).where(and(
-        eq(projects.id, Number(projectId)),
-        eq(projects.userId, userId),
+      const project = db.select().from(projects).where(req.user.isAdmin ? eq(projects.id, Number(projectId)) : and(
+        eq(projects.id, Number(projectId)), eq(projects.userId, userId),
       )).get();
       if (!project) return reply.status(404).send({ error: "Project not found" });
 
@@ -179,7 +178,7 @@ export async function projectServerRoutes(app: FastifyInstance) {
 
       const server = db.select().from(servers).where(and(
         eq(servers.id, existing.serverId),
-        eq(servers.userId, userId),
+        eq(servers.userId, project.userId),
       )).get();
       if (!server) return reply.status(404).send({ error: "Server not found" });
 
@@ -195,7 +194,7 @@ export async function projectServerRoutes(app: FastifyInstance) {
         const instance = db.select().from(limsInstances).where(and(
           eq(limsInstances.id, body.data.limsInstanceId),
           eq(limsInstances.serverId, server.id),
-          eq(limsInstances.userId, userId),
+          eq(limsInstances.userId, project.userId),
         )).get();
         if (!instance) return reply.status(400).send({ error: "Selected LIMS instance does not belong to this server" });
       }
@@ -231,7 +230,7 @@ export async function projectServerRoutes(app: FastifyInstance) {
       const project = db
         .select()
         .from(projects)
-        .where(and(eq(projects.id, Number(projectId)), eq(projects.userId, userId)))
+        .where(req.user.isAdmin ? eq(projects.id, Number(projectId)) : and(eq(projects.id, Number(projectId)), eq(projects.userId, userId)))
         .get();
       if (!project) return reply.status(404).send({ error: "Project not found" });
 

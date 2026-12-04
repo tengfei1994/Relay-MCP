@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { and, eq } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { db } from "../db/index.js";
-import { mcpTokenProjectScopes, mcpTokenServerScopes, mcpTokens, projects, projectServers, servers } from "../db/schema.js";
+import { mcpTokenProjectScopes, mcpTokenServerScopes, mcpTokens, projects, projectServers, servers, users } from "../db/schema.js";
 import { z } from "zod";
 import { writeAudit } from "../../shared/job-store.js";
 
@@ -23,6 +23,9 @@ export async function tokenRoutes(app: FastifyInstance) {
     const rows = db
       .select({
         id: mcpTokens.id,
+        userId: mcpTokens.userId,
+        username: users.username,
+        ownerIsAdmin: users.isAdmin,
         name: mcpTokens.name,
         projectId: mcpTokens.projectId,
         projectName: projects.name,
@@ -37,7 +40,8 @@ export async function tokenRoutes(app: FastifyInstance) {
       })
       .from(mcpTokens)
       .leftJoin(projects, eq(mcpTokens.projectId, projects.id))
-      .where(eq(mcpTokens.userId, req.user.id))
+      .leftJoin(users, eq(mcpTokens.userId, users.id))
+      .where(req.user.isAdmin ? undefined : eq(mcpTokens.userId, req.user.id))
       .all();
 
     const scopes = db
@@ -48,7 +52,8 @@ export async function tokenRoutes(app: FastifyInstance) {
       })
       .from(mcpTokenProjectScopes)
       .innerJoin(projects, eq(mcpTokenProjectScopes.projectId, projects.id))
-      .where(eq(projects.userId, req.user.id))
+      .innerJoin(mcpTokens, eq(mcpTokenProjectScopes.tokenId, mcpTokens.id))
+      .where(req.user.isAdmin ? undefined : eq(mcpTokens.userId, req.user.id))
       .all();
 
     const serverScopes = db
@@ -60,7 +65,8 @@ export async function tokenRoutes(app: FastifyInstance) {
       })
       .from(mcpTokenServerScopes)
       .innerJoin(servers, eq(mcpTokenServerScopes.serverId, servers.id))
-      .where(eq(servers.userId, req.user.id))
+      .innerJoin(mcpTokens, eq(mcpTokenServerScopes.tokenId, mcpTokens.id))
+      .where(req.user.isAdmin ? undefined : eq(mcpTokens.userId, req.user.id))
       .all();
 
     return reply.send({
@@ -89,7 +95,7 @@ export async function tokenRoutes(app: FastifyInstance) {
       const project = db
         .select()
         .from(projects)
-        .where(and(eq(projects.id, body.data.projectId), eq(projects.userId, req.user.id)))
+        .where(req.user.isAdmin ? eq(projects.id, body.data.projectId) : and(eq(projects.id, body.data.projectId), eq(projects.userId, req.user.id)))
         .get();
       if (!project) return reply.status(404).send({ error: "Project not found" });
       projectName = project.name;
@@ -99,7 +105,7 @@ export async function tokenRoutes(app: FastifyInstance) {
       const ownedProjects = db
         .select({ id: projects.id })
         .from(projects)
-        .where(eq(projects.userId, req.user.id))
+        .where(req.user.isAdmin ? undefined : eq(projects.userId, req.user.id))
         .all();
       const ownedIds = new Set(ownedProjects.map((project) => project.id));
       const invalid = scopedProjectIds.filter((projectId) => !ownedIds.has(projectId));
@@ -111,7 +117,7 @@ export async function tokenRoutes(app: FastifyInstance) {
     const ownedServers = db
       .select({ id: servers.id })
       .from(servers)
-      .where(eq(servers.userId, req.user.id))
+      .where(req.user.isAdmin ? undefined : eq(servers.userId, req.user.id))
       .all();
     const ownedServerIds = new Set(ownedServers.map((server) => server.id));
     const invalidServers = scopedServerIds.filter((serverId) => !ownedServerIds.has(serverId));
@@ -135,7 +141,7 @@ export async function tokenRoutes(app: FastifyInstance) {
         .innerJoin(servers, eq(projectServers.serverId, servers.id))
         .where(eq(projectServers.id, body.data.projectServerId))
         .get();
-      if (!link || link.serverUserId !== req.user.id || link.projectUserId !== req.user.id) {
+      if (!link || link.serverUserId !== link.projectUserId || (!req.user.isAdmin && link.projectUserId !== req.user.id)) {
         return reply.status(404).send({ error: "Project server link not found" });
       }
       if (body.data.projectId && link.projectId !== body.data.projectId) {
@@ -198,9 +204,9 @@ export async function tokenRoutes(app: FastifyInstance) {
   app.delete("/api/tokens/:id", { onRequest: [app.authenticate] }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const tokenDbId = Number(id);
-    const existing = db.select({ id: mcpTokens.id })
+    const existing = db.select({ id: mcpTokens.id, userId: mcpTokens.userId })
       .from(mcpTokens)
-      .where(and(eq(mcpTokens.id, tokenDbId), eq(mcpTokens.userId, req.user.id)))
+      .where(req.user.isAdmin ? eq(mcpTokens.id, tokenDbId) : and(eq(mcpTokens.id, tokenDbId), eq(mcpTokens.userId, req.user.id)))
       .get();
     if (!existing) return reply.status(404).send({ error: "MCP Access Token not found" });
 
@@ -208,10 +214,10 @@ export async function tokenRoutes(app: FastifyInstance) {
       tx.delete(mcpTokenProjectScopes).where(eq(mcpTokenProjectScopes.tokenId, tokenDbId)).run();
       tx.delete(mcpTokenServerScopes).where(eq(mcpTokenServerScopes.tokenId, tokenDbId)).run();
       tx.delete(mcpTokens)
-        .where(and(eq(mcpTokens.id, tokenDbId), eq(mcpTokens.userId, req.user.id)))
+        .where(and(eq(mcpTokens.id, tokenDbId), eq(mcpTokens.userId, existing.userId)))
         .run();
     });
-    writeAudit({ event: "mcp_token_deleted", userId: req.user.id, tokenDbId });
+    writeAudit({ event: "mcp_token_deleted", userId: req.user.id, targetUserId: existing.userId, tokenDbId });
     return reply.send({ ok: true });
   });
 
@@ -223,9 +229,11 @@ export async function tokenRoutes(app: FastifyInstance) {
 
     const existing = db.select()
       .from(mcpTokens)
-      .where(and(eq(mcpTokens.id, tokenDbId), eq(mcpTokens.userId, req.user.id)))
+      .where(req.user.isAdmin ? eq(mcpTokens.id, tokenDbId) : and(eq(mcpTokens.id, tokenDbId), eq(mcpTokens.userId, req.user.id)))
       .get();
     if (!existing) return reply.status(404).send({ error: "MCP Access Token not found" });
+    const tokenOwner = db.select({ isAdmin: users.isAdmin }).from(users).where(eq(users.id, existing.userId)).get();
+    if (!tokenOwner) return reply.status(404).send({ error: "Token owner not found" });
 
     let environment = body.data.environment;
     const scopedProjectIds = Array.from(new Set([
@@ -240,7 +248,7 @@ export async function tokenRoutes(app: FastifyInstance) {
 
     const ownedProjects = db.select({ id: projects.id })
       .from(projects)
-      .where(eq(projects.userId, req.user.id))
+      .where(tokenOwner.isAdmin ? undefined : eq(projects.userId, existing.userId))
       .all();
     const ownedProjectIds = new Set(ownedProjects.map((project) => project.id));
     const invalidProjects = scopedProjectIds.filter((projectId) => !ownedProjectIds.has(projectId));
@@ -250,7 +258,7 @@ export async function tokenRoutes(app: FastifyInstance) {
 
     const ownedServers = db.select({ id: servers.id })
       .from(servers)
-      .where(eq(servers.userId, req.user.id))
+      .where(tokenOwner.isAdmin ? undefined : eq(servers.userId, existing.userId))
       .all();
     const ownedServerIds = new Set(ownedServers.map((server) => server.id));
     const invalidServers = scopedServerIds.filter((serverId) => !ownedServerIds.has(serverId));
@@ -272,7 +280,7 @@ export async function tokenRoutes(app: FastifyInstance) {
         .innerJoin(servers, eq(projectServers.serverId, servers.id))
         .where(eq(projectServers.id, body.data.projectServerId))
         .get();
-      if (!link || link.serverUserId !== req.user.id || link.projectUserId !== req.user.id) {
+      if (!link || link.serverUserId !== link.projectUserId || (!tokenOwner.isAdmin && link.projectUserId !== existing.userId)) {
         return reply.status(404).send({ error: "Project server link not found" });
       }
       if (body.data.projectId && link.projectId !== body.data.projectId) {
@@ -317,7 +325,7 @@ export async function tokenRoutes(app: FastifyInstance) {
       return updated;
     });
 
-    writeAudit({ event: "mcp_token_scope_changed", userId: req.user.id, tokenDbId });
+    writeAudit({ event: "mcp_token_scope_changed", userId: req.user.id, targetUserId: existing.userId, tokenDbId });
     const { tokenId: _tokenId, ...profile } = row;
     return reply.send({ profile });
   });

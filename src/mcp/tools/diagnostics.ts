@@ -33,11 +33,11 @@ export function registerDiagnosticTools(context: McpServer | DiagnosticToolsCont
   };
   server.tool("samplemanager_diagnose", "Read-only SampleManager diagnosis combining version-scoped Knowledge retrieval with Form/Task/Assembly checks. It never deploys, restarts, clears cache, or mutates SQL.", { project: z.string().optional(), environment: z.string().optional(), query: z.string().min(1), formName: z.string().optional(), taskName: z.string().optional(), controlNames: z.array(z.string()).optional(), includeRecentErrors: z.boolean().optional(), recentErrorMinutes: z.number().int().min(1).max(1440).optional(), databaseTable: z.string().optional(), ...sessionCorrelationSchema }, async ({ project, environment, query, formName, taskName, controlNames, includeRecentErrors, recentErrorMinutes, databaseTable, workSessionId, intentStep, objectiveRef, acceptanceCriterionRef }) => {
     const name = resolveProjectName(project); const store = requireKnowledge(); const connection = getRunner(name, environment); const projectId = connection.project.id.toString();
-    if (!workSessionId || !store.db.prepare("SELECT 1 FROM knowledge_acl WHERE project_id=? AND user_id=?").get(projectId,user.id)) store.grantAcl(projectId, user.id, false);
+    if (connection.project.userId === user.id && (!workSessionId || !store.db.prepare("SELECT 1 FROM knowledge_acl WHERE project_id=? AND user_id=?").get(projectId,user.id))) store.grantAcl(projectId, user.id, false);
     const sessionRef = assertSession(store, workSessionId, projectId, connection.ps.environment);
     const unknowns: string[] = []; const evidence: unknown[] = []; const facts: unknown[] = []; const inferences: unknown[] = [];
     const access = { actorId: user.id, isAdmin: ctx.currentIsAdmin?.() ?? Boolean(user.isAdmin), canReadGeneral: () => ctx.knowledgeAvailable?.() ?? user.knowledgeEnabled === true,
-      assertProject: (id: string) => { const current = resolveProjectName(name); const row = ctx.registry.getProject(user.id, current); if (!row || String(row.id) !== id) throw new Error("Project access denied"); } };
+      assertProject: (id: string) => { const current = resolveProjectName(name); const row = ctx.registry.getProject(user.id, current, user.tokenDbId); if (!row || String(row.id) !== id) throw new Error("Project access denied"); } };
     const memories = searchConfirmedMemories(store, access, { projectId, scope: "both", query, environment: connection.ps.environment, limit: 10 });
     inferences.push(...memories.results.map((memory) => ({ from: memory.id, statement: memory.title, reasons: ["confirmed Memory"] })));
     if (memories.generalAccess === "denied") unknowns.push("General Memory is unavailable for this user.");
@@ -79,7 +79,7 @@ export function registerDiagnosticTools(context: McpServer | DiagnosticToolsCont
   });
   server.tool("samplemanager_impact_analysis", "Compute a read-only, source-backed impact graph for a SampleManager Form/Task/Assembly/Menu object.", { project: z.string().optional(), environment: z.string().optional(), objectId: z.string(), relationType: z.string().optional(), verifiedOnly: z.boolean().optional(), limit: z.number().int().min(1).max(500).optional(), maxDepth: z.number().int().min(0).max(20).optional(), direction: z.enum(["upstream", "downstream", "both"]).optional(), ...sessionCorrelationSchema }, async ({ project, environment, objectId, relationType, verifiedOnly, limit, maxDepth, direction, workSessionId, intentStep, objectiveRef, acceptanceCriterionRef }) => {
     const name = resolveProjectName(project); const store = requireKnowledge(); const connection = getRunner(name, environment); const projectId = connection.project.id.toString();
-    if (!workSessionId || !store.db.prepare("SELECT 1 FROM knowledge_acl WHERE project_id=? AND user_id=?").get(projectId,user.id)) store.grantAcl(projectId, user.id, false);
+    if (connection.project.userId === user.id && (!workSessionId || !store.db.prepare("SELECT 1 FROM knowledge_acl WHERE project_id=? AND user_id=?").get(projectId,user.id))) store.grantAcl(projectId, user.id, false);
     const sessionRef = assertSession(store, workSessionId, projectId, connection.ps.environment);
     const report = analyzeRelationImpact(store, { userId: user.id, projectId, objectId, relationType: relationType as never, verifiedOnly, limit, maxDepth, direction, sampleManagerVersion: connection.ps.limsInstance?.version, environment: connection.ps.environment });
     if (sessionRef) {

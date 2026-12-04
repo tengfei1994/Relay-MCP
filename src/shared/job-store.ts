@@ -79,6 +79,7 @@ export interface JobWaitOptions {
   waitMs?: number;
   pollMs?: number;
   returnOnPhaseChange?: boolean;
+  authorize?: (job: JobRecord) => boolean;
 }
 
 export interface JobWaitResult {
@@ -157,9 +158,9 @@ function boundedRetryAttempt(value: number | undefined): number {
 
 const activeJobs = new Map<string, AbortController>();
 let eventSink: RelayEventSink | undefined;
-let resolveProjectId: ((userId: number, projectName: string) => number | undefined) | undefined;
+let resolveProjectId: ((userId: number, projectName: string, tokenDbId?: number) => number | undefined) | undefined;
 /** Composition-root hook proving a Work Session belongs to the caller and scope. */
-let validateWorkSession: ((userId: number, projectName: string, sessionId: string, environment?: string) => boolean) | undefined;
+let validateWorkSession: ((userId: number, projectName: string, sessionId: string, environment?: string, tokenDbId?: number) => boolean) | undefined;
 
 export interface WorkSessionCorrelation {
   workSessionId?: string;
@@ -180,12 +181,12 @@ function boundedRef(value: unknown, max: number): string | undefined {
  * Without a validator no session claim can be trusted, so it is rejected
  * rather than letting a forged session reach Job records and events.
  */
-export function resolveWorkSessionCorrelation(input: unknown, userId: number, project: string): WorkSessionCorrelation {
+export function resolveWorkSessionCorrelation(input: unknown, userId: number, project: string, tokenDbId?: number): WorkSessionCorrelation {
   const value = input && typeof input === "object" ? input as Record<string, unknown> : {};
   const workSessionId = boundedRef(value.workSessionId, 200);
   if (!workSessionId) return {};
   const environment = boundedRef(value.environment, 200);
-  if (!validateWorkSession || !validateWorkSession(userId, project, workSessionId, environment)) {
+  if (!validateWorkSession || !validateWorkSession(userId, project, workSessionId, environment, tokenDbId)) {
     throw new Error(`Work Session '${workSessionId}' is not usable for this caller, project, and environment`);
   }
   return {
@@ -196,9 +197,9 @@ export function resolveWorkSessionCorrelation(input: unknown, userId: number, pr
   };
 }
 
-function resolveProjectIdSnapshot(userId: number, projectName: string): string | undefined {
+function resolveProjectIdSnapshot(userId: number, projectName: string, tokenDbId?: number): string | undefined {
   try {
-    const projectId = resolveProjectId?.(userId, projectName);
+    const projectId = resolveProjectId?.(userId, projectName, tokenDbId);
     return projectId === undefined ? undefined : String(projectId);
   } catch {
     // Project resolution is advisory for operational state. The event keeps
@@ -310,7 +311,7 @@ export function recoverUnemittedStartedJobEvents(): number {
 }
 
 /** Composition-root injection point; tests can provide an isolated sink. */
-export function configureJobStore(options: { eventSink?: RelayEventSink; resolveProjectId?: (userId: number, projectName: string) => number | undefined; validateWorkSession?: (userId: number, projectName: string, sessionId: string, environment?: string) => boolean } = {}): void {
+export function configureJobStore(options: { eventSink?: RelayEventSink; resolveProjectId?: (userId: number, projectName: string, tokenDbId?: number) => number | undefined; validateWorkSession?: (userId: number, projectName: string, sessionId: string, environment?: string, tokenDbId?: number) => boolean } = {}): void {
   eventSink = options.eventSink;
   resolveProjectId = options.resolveProjectId;
   validateWorkSession = options.validateWorkSession;
@@ -362,12 +363,13 @@ export function getJob(id: string): JobRecord | undefined {
   return JSON.parse(readFileSync(path, "utf8")) as JobRecord;
 }
 
-export function listJobs(userId: number, limit = 20, project?: string): JobRecord[] {
+export function listJobs(userId: number, limit = 20, project?: string, includeAllUsers = false, authorize?: (job: JobRecord) => boolean): JobRecord[] {
   ensureState();
   return readdirSync(JOB_ROOT)
     .filter((name) => name.endsWith(".json"))
     .map((name) => JSON.parse(readFileSync(join(JOB_ROOT, name), "utf8")) as JobRecord)
-    .filter((job) => job.userId === userId)
+    .filter((job) => includeAllUsers || job.userId === userId)
+    .filter((job) => !authorize || authorize(job))
     .filter((job) => !project || job.project === project)
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
     .slice(0, Math.max(1, Math.min(limit, 100)));
@@ -382,12 +384,12 @@ export async function waitForJobRecord(
   const pollMs = Math.max(50, Math.min(options.pollMs ?? 500, 5000));
   const started = Date.now();
   const initial = getJob(id);
-  if (!initial || initial.userId !== userId) throw new Error(`Job '${id}' not found`);
+  if (!initial || initial.userId !== userId || (options.authorize && !options.authorize(initial))) throw new Error(`Job '${id}' not found`);
   const initialPhase = initial.phase;
 
   while (true) {
     const current = getJob(id);
-    if (!current || current.userId !== userId) throw new Error(`Job '${id}' not found`);
+    if (!current || current.userId !== userId || (options.authorize && !options.authorize(current))) throw new Error(`Job '${id}' not found`);
     const waitedMs = Date.now() - started;
     if (current.status !== "running") {
       return { job: current, reason: "terminal", initialPhase, waitedMs };
@@ -410,7 +412,7 @@ export function appendJobLog(id: string, message: string, level: JobLogEntry["le
 }
 
 export function startJob(
-  user: { id: number; username: string },
+  user: { id: number; username: string; tokenDbId?: number },
   project: string,
   kind: string,
   input: unknown,
@@ -425,7 +427,7 @@ export function startJob(
   const retryReason = retryOf && retryOptions?.retryReason
     ? boundedText(retryOptions.retryReason, 2_000)
     : undefined;
-  const stableProjectId = resolveProjectIdSnapshot(user.id, project);
+  const stableProjectId = resolveProjectIdSnapshot(user.id, project, user.tokenDbId);
   const environment = input && typeof input === "object" && !Array.isArray(input)
     ? boundedRef((input as Record<string, unknown>).environment, 200) : undefined;
   const job: JobRecord = {
@@ -442,7 +444,7 @@ export function startJob(
     startedAt: new Date().toISOString(),
     ...(retryOf ? { retryOf, retryAttempt, retryReason } : {}),
     ...(stableProjectId !== undefined ? { projectIdSnapshot: stableProjectId } : {}),
-    ...resolveWorkSessionCorrelation(input, user.id, project),
+    ...resolveWorkSessionCorrelation(input, user.id, project, user.tokenDbId),
   };
   const controller = new AbortController();
   activeJobs.set(job.id, controller);
@@ -560,7 +562,7 @@ export function startJob(
   return persistedStart;
 }
 
-export function cancelJob(id: string, userId: number, reason?: string): JobRecord {
+export function cancelJob(id: string, userId: number, reason?: string, actorUserId = userId): JobRecord {
   const job = getJob(id);
   if (!job || job.userId !== userId) throw new Error(`Job '${id}' not found`);
   if (job.status !== "running") return job;
@@ -573,7 +575,7 @@ export function cancelJob(id: string, userId: number, reason?: string): JobRecor
   saveJob(updated);
   appendJobLog(id, "Cancellation requested");
   activeJobs.get(id)?.abort();
-  writeAudit({ userId, project: job.project, kind: job.kind, jobId: id, event: "job_cancel_requested", cancelReason: updated.cancelReason });
+  writeAudit({ userId: actorUserId, targetUserId: userId, project: job.project, kind: job.kind, jobId: id, event: "job_cancel_requested", cancelReason: updated.cancelReason });
   return getJob(id) ?? updated;
 }
 

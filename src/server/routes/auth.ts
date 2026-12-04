@@ -50,7 +50,7 @@ export async function authRoutes(app: FastifyInstance) {
     writeAudit({ event: isAdmin ? "initial_admin_created" : "registration_submitted", userId: result.id });
     if (!isAdmin) return reply.status(201).send({ status: "pending" });
     const token = app.jwt.sign({ id: result.id, username: result.username, isAdmin: true }, { expiresIn: "12h" });
-    return reply.status(201).send({ status: "active", token, user: result });
+    return reply.status(201).send({ status: "active", token, user: { ...result, knowledgeEnabled: true } });
   });
 
   // Login
@@ -81,7 +81,7 @@ export async function authRoutes(app: FastifyInstance) {
     const token = app.jwt.sign({ id: user.id, username: user.username, isAdmin: user.isAdmin ?? false }, { expiresIn: "12h" });
     return reply.send({
       token,
-      user: { id: user.id, username: user.username, isAdmin: user.isAdmin ?? false, knowledgeEnabled: user.knowledgeEnabled ?? false },
+      user: { id: user.id, username: user.username, isAdmin: user.isAdmin ?? false, knowledgeEnabled: Boolean(user.isAdmin || user.knowledgeEnabled) },
     });
   });
 

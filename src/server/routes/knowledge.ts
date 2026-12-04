@@ -2,7 +2,7 @@ import { completeVerifiedEngineReindex } from "../../knowledge/engine-reindex.js
 import { assertProductScope, searchProductBackend, getProductBackend, listEngineProductBackend, diffProductBackend, productCatalogVisibility } from "../../knowledge/product-backend.js";
 import { managedControlPlane, activeWikiService, getEngineManager } from "../../knowledge/engine-service.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { db } from "../db/index.js";
@@ -212,12 +212,14 @@ function safeEvidence(value: Record<string, unknown>): Record<string, unknown> {
 function resolveProject(userId: number, raw: unknown) {
   const parsed = projectIdSchema.safeParse(raw);
   if (!parsed.success) throw new Error("projectId is required");
-  const project = db.select().from(projects).where(and(eq(projects.id, parsed.data), eq(projects.userId, userId))).get();
+  const actor = db.select({ isAdmin: users.isAdmin, status: users.accountStatus }).from(users).where(eq(users.id, userId)).get();
+  const project = db.select().from(projects).where(eq(projects.id, parsed.data)).get();
+  if (actor?.status !== "active" || (project && project.userId !== userId && !actor.isAdmin)) throw new Error("Project not found");
   if (!project) throw new Error("Project not found");
   const store = getKnowledgeStore();
-  // The control plane remains the source of identity. The Knowledge ACL is a
-  // mirrored grant and never broadens the user's project ownership.
-  store.grantAcl(String(project.id), userId, false);
+  // Mirror ownership only. Administrator access is live and must not leave a
+  // permanent grant behind if the role is later revoked.
+  if (project.userId === userId) store.grantAcl(String(project.id), userId, false);
   return { project, store, projectId: String(project.id) };
 }
 
@@ -234,11 +236,16 @@ function assertCurrentWikiAccess(userId: number, pageId: string, projectId?: str
 }
 
 function userProjectIds(userId: number): string[] {
-  return db.select({ id: projects.id }).from(projects).where(eq(projects.userId, userId)).all().map(row => String(row.id));
+  const actor = db.select({ isAdmin: users.isAdmin, status: users.accountStatus }).from(users).where(eq(users.id, userId)).get();
+  if (actor?.status !== "active") return [];
+  const query = db.select({ id: projects.id }).from(projects);
+  return (actor.isAdmin ? query.all() : query.where(eq(projects.userId, userId)).all()).map(row => String(row.id));
 }
 
-/** Import histories can mention private files even when the operator is an administrator. */
+/** Administrators can review all histories; other users remain scope limited. */
 function importRunMetadataAccess(userId:number, row:KnowledgeRow):boolean | "legacy" {
+  const actor = db.select({ isAdmin: users.isAdmin, status: users.accountStatus }).from(users).where(eq(users.id, userId)).get();
+  if (actor?.status === "active" && actor.isAdmin) return true;
   const metadata=safeRows(()=>JSON.parse(String(row.batch_metadata_json ?? "{}")) as Record<string,unknown>,{});
   const sourceProjectId=metadata.sourceProjectId ? String(metadata.sourceProjectId) : undefined;
   if (sourceProjectId) return canReadProject(userId,sourceProjectId);
@@ -280,7 +287,10 @@ async function listVisibleImportRuns(reply:FastifyReply,store:ReturnType<typeof 
 }
 
 function scopedWorkSessions(store = getKnowledgeStore()): WorkSessionService {
-  return new WorkSessionService(store, undefined, (actorId, projectId) => { resolveProject(actorId, projectId); });
+  return new WorkSessionService(store, undefined, (actorId, projectId) => { resolveProject(actorId, projectId); }, (actorId) => {
+    const actor = db.select({ isAdmin: users.isAdmin, status: users.accountStatus }).from(users).where(eq(users.id, actorId)).get();
+    return actor?.status === "active" && Boolean(actor.isAdmin);
+  });
 }
 
 /** Resolve a shared/deduplicated Evidence row without exposing other projects. */
@@ -428,8 +438,8 @@ function knowledgeReviewAllowed(store: ReturnType<typeof getKnowledgeStore>, use
 }
 
 function knowledgeUserEnabled(userId: number): boolean {
-  const row = db.select({ enabled: users.knowledgeEnabled }).from(users).where(eq(users.id, userId)).get();
-  return row !== undefined && row.enabled === true;
+  const row = db.select({ enabled: users.knowledgeEnabled, isAdmin: users.isAdmin, status: users.accountStatus }).from(users).where(eq(users.id, userId)).get();
+  return row?.status === "active" && Boolean(row.enabled || row.isAdmin);
 }
 
 function webMemoryAccess(user: { id: number; isAdmin?: boolean }): MemoryAccess {
@@ -996,7 +1006,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
     try {
       if (body.data.projectId) resolveProject(request.user.id,body.data.projectId);
-      const root = body.data.root ?? (() => { const project = db.select().from(projects).where(and(eq(projects.id, body.data.projectId!), eq(projects.userId, request.user.id))).get(); if (!project) throw new Error("Project not found"); return resolveWorkspacePath(project.workspacePath, body.data.path!, { mustExist: true }); })();
+      const root = body.data.root ?? (() => { const project = resolveProject(request.user.id, body.data.projectId!).project; return resolveWorkspacePath(project.workspacePath, body.data.path!, { mustExist: true }); })();
       if (!existsSync(root)) return reply.status(403).send({ error: "An existing source file or directory is required" });
       const store = getKnowledgeStore(); const key = idempotencyKey(request);
       const report = replayOrRun(store, request.user.id, "product-documents:import", key, () => enqueueProductImport(store, { ...body.data, root, sourceProjectId: body.data.projectId ? String(body.data.projectId) : undefined, sampleManagerVersion: body.data.sampleManagerVersion ?? "", idempotencyKey: key }), body.data);
@@ -1384,7 +1394,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
     try {
       if (body.data.projectId) resolveProject(request.user.id,body.data.projectId);
-      const root = body.data.root ?? (() => { const project = db.select().from(projects).where(and(eq(projects.id, body.data.projectId!), eq(projects.userId, request.user.id))).get(); if (!project) throw new Error("Project not found"); return resolveWorkspacePath(project.workspacePath, body.data.path!, { mustExist: true }); })();
+      const root = body.data.root ?? (() => { const project = resolveProject(request.user.id, body.data.projectId!).project; return resolveWorkspacePath(project.workspacePath, body.data.path!, { mustExist: true }); })();
       if (!existsSync(root)) return reply.status(403).send({ error: "An existing source directory or ZIP is required" });
       const store = getKnowledgeStore(); const key = idempotencyKey(request);
       const report = replayOrRun(store, request.user.id, "product-documents:import", key, () => enqueueProductImport(store, { ...body.data, root, sourceProjectId: body.data.projectId ? String(body.data.projectId) : undefined, sampleManagerVersion: body.data.sampleManagerVersion ?? "", idempotencyKey: key }), body.data);
@@ -1503,7 +1513,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
   app.get("/api/knowledge/operations/capture/events", { onRequest: [app.authenticate] }, async (request, reply) => {
     const query = request.query as Record<string, unknown>; const store = getKnowledgeStore(); const projectId = query.projectId ? resolveProject(request.user.id, query.projectId).projectId : undefined; const limit = parseBoundedInt(query.limit, 100, 1, 500); const params: unknown[] = [];
     const where = ["1=1"]; if (projectId) { where.push("project_id=?"); params.push(projectId); } else {
-      const owned = db.select({ id: projects.id }).from(projects).where(eq(projects.userId, request.user.id)).all().map((row) => String(row.id));
+      const owned = userProjectIds(request.user.id);
       if (!owned.length) return reply.send({ events: [], page: { limit, offset: 0, total: 0 } });
       where.push(`project_id IN (${owned.map(() => "?").join(",")})`); params.push(...owned);
     }
@@ -1564,7 +1574,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
       const eventProjectId = projectId ?? (event as KnowledgeRow | undefined)?.project_id;
       const candidateCount = eventProjectId ? Number((store.db.prepare("SELECT COUNT(*) AS count FROM knowledge_documents WHERE kind='candidate' AND project_id=?").get(eventProjectId) as { count?: number }).count ?? 0) : 0;
       const evidenceCount = eventProjectId ? Number((store.db.prepare("SELECT COUNT(*) AS count FROM knowledge_evidence WHERE project_id=? AND deleted_at IS NULL").get(eventProjectId) as { count?: number }).count ?? 0) : 0;
-      const candidateForEvent = eventProjectId && event ? Number((store.db.prepare("SELECT COUNT(*) AS count FROM knowledge_candidates WHERE project_id=? AND (event_id=? OR job_id=? OR deployment_id=?)").get(eventProjectId, (event as KnowledgeRow).id, (event as KnowledgeRow).job_id ?? null, (event as KnowledgeRow).deployment_id ?? null) as { count?: number }).count ?? 0) : 0;
+      const candidateForEvent = eventProjectId && event ? Number((store.db.prepare("SELECT COUNT(*) AS count FROM knowledge_candidates c JOIN knowledge_documents d ON d.id=c.id WHERE d.project_id=? AND (c.event_id=? OR c.job_id=? OR c.deployment_id=?)").get(eventProjectId, (event as KnowledgeRow).id, (event as KnowledgeRow).job_id ?? null, (event as KnowledgeRow).deployment_id ?? null) as { count?: number }).count ?? 0) : 0;
       const observationForEvent = eventProjectId && event ? Number((store.db.prepare("SELECT COUNT(*) AS count FROM knowledge_observations WHERE project_id=? AND event_id=?").get(eventProjectId,(event as KnowledgeRow).id) as {count?:number}).count ?? 0) : 0;
       const evidenceForEvent = eventProjectId && event ? Number((store.db.prepare("SELECT COUNT(*) AS count FROM knowledge_evidence WHERE project_id=? AND deleted_at IS NULL AND (source_locator LIKE ? OR source_locator LIKE ? OR source_locator LIKE ?)").get(eventProjectId, `%${String((event as KnowledgeRow).id)}%`, `%${String((event as KnowledgeRow).job_id ?? "__no_job__")}%`, `%${String((event as KnowledgeRow).deployment_id ?? "__no_deployment__")}%`) as { count?: number }).count ?? 0) : 0;
       const eventSummary = event ? { id: (event as KnowledgeRow).id, type: (event as KnowledgeRow).type, occurredAt: (event as KnowledgeRow).occurred_at, projectId: (event as KnowledgeRow).project_id, jobId: (event as KnowledgeRow).job_id, deploymentId: (event as KnowledgeRow).deployment_id } : undefined;
@@ -1746,7 +1756,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
       return reply.status(insight.persisted ? 201 : 200).send({ insight });
     } catch (error) { return sendError(reply, error, 400); }
   });
-  app.get("/api/knowledge/candidate-insight-jobs/:id", { onRequest: [app.authenticate] }, async (request, reply) => { try { const job=getCandidateInsightJob(getKnowledgeStore(),{actorId:request.user.id,id:String((request.params as {id:string}).id)});scopedWorkSessions().get({actorId:request.user.id,sessionId:job.workSessionId});return reply.send({job}); } catch(error) {return sendError(reply,error,404);} });
+  app.get("/api/knowledge/candidate-insight-jobs/:id", { onRequest: [app.authenticate] }, async (request, reply) => { try { const store=getKnowledgeStore(); const job=getCandidateInsightJob(store,{actorId:request.user.id,id:String((request.params as {id:string}).id)},scopedWorkSessions(store));return reply.send({job}); } catch(error) {return sendError(reply,error,404);} });
   app.get("/api/knowledge/candidate-insights/:id", { onRequest: [app.authenticate] }, async (request, reply) => {
     try {
       const store=getKnowledgeStore(), insight=new CandidateInsightReviewService(store,undefined,Boolean(request.user.isAdmin)).get({actorId:request.user.id,id:String((request.params as {id:string}).id)});
@@ -1877,8 +1887,8 @@ export async function knowledgeRoutes(app: FastifyInstance) {
           page.provider,page.publication_status,page.classification,page.reviewed_by,page.reason,page.classified_at FROM page
         ORDER BY CASE WHEN page.classification='pending' THEN 0 ELSE 1 END,page.title,page.id`, params: [limit, offset], mode: "all" });
     const [counts, documents] = await knowledgeRead(reply, store, statements) as [Record<string, number | null>, KnowledgeRow[] | undefined];
-    const currentUser = db.select({ isAdmin: users.isAdmin, enabled: users.knowledgeEnabled }).from(users).where(eq(users.id, request.user.id)).get();
-    if (!currentUser?.isAdmin || !currentUser.enabled) return reply.status(403).send({ error: "Authorized administrator access is required" });
+    const currentUser = db.select({ isAdmin: users.isAdmin, status: users.accountStatus }).from(users).where(eq(users.id, request.user.id)).get();
+    if (!currentUser?.isAdmin || currentUser.status !== "active") return reply.status(403).send({ error: "Authorized administrator access is required" });
     const report = { totals: { total: counts.total ?? 0, pending: counts.pending ?? 0, product: counts.product ?? 0, project: counts.project ?? 0 }, documents: documents ?? [] };
     return reply.send({ ...report, page: { limit, offset, total: report.totals.total }, generatedAt: new Date().toISOString() });
   });
@@ -1907,8 +1917,8 @@ export async function knowledgeRoutes(app: FastifyInstance) {
         if (document.documentId!==externalId || document.parseStatus!=="completed" || !document.chunks.length || document.chunks.some(chunk=>chunk.documentId!==externalId || !allowed.includes(chunk.chunkId) || chunk.isEnabled===false || (chunk.indexStatus && chunk.indexStatus!=="ready"))) throw new Error("Source is not verified");
         const current=store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE id=?").get(id) as KnowledgeRow|undefined;
         if (!current || ["status","upstream_verified_at","external_knowledge_base_id","external_document_id","external_chunk_ids_json","normalized_content_sha256","project_id"].some(key=>current[key]!==engineRow[key]) || !pending()) throw new Error("Classification source changed");
-        const user=db.select({isAdmin:users.isAdmin,enabled:users.knowledgeEnabled}).from(users).where(eq(users.id,request.user.id)).get();
-        if (!user?.isAdmin || !user.enabled) return reply.status(403).send({error:"Authorized administrator access is required"});
+        const user=db.select({isAdmin:users.isAdmin,status:users.accountStatus}).from(users).where(eq(users.id,request.user.id)).get();
+        if (!user?.isAdmin || user.status !== "active") return reply.status(403).send({error:"Authorized administrator access is required"});
         body=document.content; title=String(engineRow.title ?? ""); sourceProjectId=engineRow.project_id ? String(engineRow.project_id) : undefined;
       } catch { return reply.status(503).send({error:"A verified preview is currently unavailable"}); }
     }
@@ -2216,8 +2226,8 @@ export async function knowledgeRoutes(app: FastifyInstance) {
       if (body.data.projectId) resolveProject(request.user.id,body.data.projectId);
       const {classification,...input}=body.data;
       const document=await weknoraControlPlane().ingestor.stage(input,{retry:input.retry});
-      const currentUser=db.select({isAdmin:users.isAdmin,enabled:users.knowledgeEnabled}).from(users).where(eq(users.id,request.user.id)).get();
-      if (!currentUser?.isAdmin || !currentUser.enabled) return reply.status(403).send({error:"Authorized administrator access is required"});
+      const currentUser=db.select({isAdmin:users.isAdmin,status:users.accountStatus}).from(users).where(eq(users.id,request.user.id)).get();
+      if (!currentUser?.isAdmin || currentUser.status !== "active") return reply.status(403).send({error:"Authorized administrator access is required"});
       if (input.projectId) resolveProject(request.user.id,input.projectId);
       const store=getKnowledgeStore(), existing=store.db.prepare("SELECT classification FROM knowledge_product_classifications WHERE document_id=?").get(document.id) as {classification?:string}|undefined;
       if (existing && existing.classification !== classification) return reply.status(409).send({error:"Existing document has a different classification"});

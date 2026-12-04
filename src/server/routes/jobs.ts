@@ -31,6 +31,8 @@ function jobTarget(job: JobRecord) {
 function jobMetadata(job: JobRecord) {
   return {
     id: job.id,
+    userId: job.userId,
+    username: job.username,
     project: job.project,
     projectId: job.projectIdSnapshot,
     environment: job.environment,
@@ -53,7 +55,7 @@ export async function jobRoutes(app: FastifyInstance) {
   app.get("/api/jobs", auth, async (request, reply) => {
     const query = querySchema.safeParse(request.query);
     if (!query.success) return reply.code(400).send({ error: "Invalid jobs limit" });
-    const jobs = listJobs(request.user.id, query.data.limit, query.data.project).map(jobMetadata);
+    const jobs = listJobs(request.user.id, query.data.limit, query.data.project, request.user.isAdmin).map(jobMetadata);
     return reply.header("Cache-Control", "no-store").send({ jobs });
   });
 
@@ -61,7 +63,7 @@ export async function jobRoutes(app: FastifyInstance) {
     const params = jobParams.safeParse(request.params);
     if (!params.success) return reply.code(404).send({ error: "Job not found" });
     const job = getJob(params.data.id);
-    if (!job || job.userId !== request.user.id) return reply.code(404).send({ error: "Job not found" });
+    if (!job || (!request.user.isAdmin && job.userId !== request.user.id)) return reply.code(404).send({ error: "Job not found" });
     const logs = (job.logs ?? []).slice(-100).map(({ at, level, message }) => {
       const sanitized = sanitizeAuditArguments(message);
       return { at, level, message: typeof sanitized === "string" ? sanitized.slice(0, 2000) : "[redacted]" };

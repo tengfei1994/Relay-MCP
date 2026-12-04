@@ -75,13 +75,14 @@ test("submissions are idempotent and visible in search only after explicit admin
   const {store,close}=fixture();
   try {
     let general=true;
-    const author=access(7,["1"],()=>general), admin=access(99,[],()=>false,true), other=access(8,["2"],()=>true);
+    const author=access(7,["1"],()=>general), admin=access(99,["1"],()=>true,true), other=access(8,["2"],()=>true);
     const input={idempotencyKey:"candidate-one",requestedScope:"project" as const,projectId:"1",title:"Reconnect after reset",memoryType:"Fact" as const,statement:"Restart the connection after a reset.",objective:"Restore access",unknowns:["Other versions"],sourceRefs:["Project 1: diagnostic note"]};
     const first=submitMemory(store,author,input), duplicate=submitMemory(store,author,input);
     assert.equal(first.id,duplicate.id); assert.equal(first.status,"pending");
     assert.deepEqual(first.evidenceRefs, []);
     assert.equal(getMemorySubmission(store,author,first.id).status,"pending");
     assert.equal(getMemorySubmission(store,admin,first.id).status,"pending");
+    assert.throws(()=>getMemorySubmission(store,access(99,[],()=>true,true),first.id),/denied/,"administrator tokens must honor project scope");
     assert.throws(()=>getMemorySubmission(store,other,first.id),/not found/);
     assert.throws(()=>getMemorySubmission(store,access(7,[],()=>true),first.id),/denied/);
     assert.throws(()=>submitMemory(store,author,{...input,statement:"different"}),/Idempotency/);

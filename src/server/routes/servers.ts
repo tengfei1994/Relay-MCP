@@ -80,13 +80,13 @@ export async function serverRoutes(app: FastifyInstance) {
       const result = db
         .select()
         .from(servers)
-        .where(eq(servers.userId, req.user.id))
+        .where(req.user.isAdmin ? undefined : eq(servers.userId, req.user.id))
         .all();
       // Don't expose private key path
       const now = Date.now();
       const sanitized = result.map(({ privateKeyPath, ...server }) => {
         if (server.connectionMode !== "agent" || !server.agentId) return server;
-        const state = getAgentStore().getAgentState(req.user.id, server.agentId);
+        const state = getAgentStore().getAgentState(server.userId, server.agentId);
         const lastSeenAt = state?.lastSeenAt ?? null;
         const heartbeat = !lastSeenAt ? "never_seen" : agentHeartbeatIsFresh(lastSeenAt, now) ? "online" : "offline";
         return { ...server, heartbeat, lastSeenAt };
@@ -167,7 +167,7 @@ export async function serverRoutes(app: FastifyInstance) {
       const server = db
         .select()
         .from(servers)
-        .where(and(eq(servers.id, Number(id)), eq(servers.userId, req.user.id)))
+        .where(req.user.isAdmin ? eq(servers.id, Number(id)) : and(eq(servers.id, Number(id)), eq(servers.userId, req.user.id)))
         .get();
       if (!server) return reply.status(404).send({ error: "Not found" });
       const { privateKeyPath, ...safe } = server;
@@ -196,7 +196,7 @@ export async function serverRoutes(app: FastifyInstance) {
       const server = db
         .select()
         .from(servers)
-        .where(and(eq(servers.id, Number(id)), eq(servers.userId, req.user.id)))
+        .where(req.user.isAdmin ? eq(servers.id, Number(id)) : and(eq(servers.id, Number(id)), eq(servers.userId, req.user.id)))
         .get();
       if (!server) return reply.status(404).send({ error: "Not found" });
       const nextConnectionMode = body.data.connectionMode ?? server.connectionMode ?? "ssh";
@@ -228,7 +228,7 @@ export async function serverRoutes(app: FastifyInstance) {
       const server = db
         .select()
         .from(servers)
-        .where(and(eq(servers.id, Number(id)), eq(servers.userId, req.user.id)))
+        .where(req.user.isAdmin ? eq(servers.id, Number(id)) : and(eq(servers.id, Number(id)), eq(servers.userId, req.user.id)))
         .get();
       if (!server) return reply.status(404).send({ error: "Not found" });
       if ((server.connectionMode ?? "ssh") === "agent") {
@@ -276,7 +276,7 @@ export async function serverRoutes(app: FastifyInstance) {
       const server = db
         .select()
         .from(servers)
-        .where(and(eq(servers.id, Number(id)), eq(servers.userId, req.user.id)))
+        .where(req.user.isAdmin ? eq(servers.id, Number(id)) : and(eq(servers.id, Number(id)), eq(servers.userId, req.user.id)))
         .get();
       if (!server) return reply.status(404).send({ error: "Not found" });
       if ((server.connectionMode ?? "ssh") === "agent") {
@@ -320,7 +320,7 @@ export async function serverRoutes(app: FastifyInstance) {
       const server = db
         .select()
         .from(servers)
-        .where(and(eq(servers.id, Number(id)), eq(servers.userId, req.user.id)))
+        .where(req.user.isAdmin ? eq(servers.id, Number(id)) : and(eq(servers.id, Number(id)), eq(servers.userId, req.user.id)))
         .get();
       if (!server) return reply.status(404).send({ error: "Not found" });
       if ((server.connectionMode ?? "ssh") === "agent") {
@@ -401,7 +401,7 @@ export async function serverRoutes(app: FastifyInstance) {
       const server = db
         .select()
         .from(servers)
-        .where(and(eq(servers.id, Number(id)), eq(servers.userId, req.user.id)))
+        .where(req.user.isAdmin ? eq(servers.id, Number(id)) : and(eq(servers.id, Number(id)), eq(servers.userId, req.user.id)))
         .get();
       if (!server) return reply.status(404).send({ error: "Not found" });
 

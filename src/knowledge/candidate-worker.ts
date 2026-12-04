@@ -93,10 +93,10 @@ export function enqueueCandidateInsight(
   }).immediate();
 }
 
-export function getCandidateInsightJob(store: KnowledgeStore, input: {actorId:number;id:string}): CandidateInsightJob {
+export function getCandidateInsightJob(store: KnowledgeStore, input: {actorId:number;id:string}, sessions = new WorkSessionService(store)): CandidateInsightJob {
   const row=store.db.prepare("SELECT * FROM knowledge_candidate_insight_jobs WHERE id=?").get(input.id) as Record<string,unknown>|undefined;
   if(!row) throw new Error("Candidate job not found");
-  new WorkSessionService(store).get({actorId:input.actorId,sessionId:String(row.work_session_id)});
+  sessions.get({actorId:input.actorId,sessionId:String(row.work_session_id)});
   return jobFromRow(row);
 }
 

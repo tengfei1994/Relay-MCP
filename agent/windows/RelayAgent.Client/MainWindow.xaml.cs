@@ -969,8 +969,7 @@ namespace RelayAgent.Client
                     client.DefaultRequestHeaders.Add("X-Relay-Agent-Id", config.AgentId);
                     using (var request = new HttpRequestMessage(
                         HttpMethod.Get,
-                        config.RelayUrl.TrimEnd('/') + "/api/agents/" +
-                        Uri.EscapeDataString(config.AgentId) + "/jobs/next"))
+                        config.RelayUrl.TrimEnd('/') + AgentProtocol.ConnectionStatusPath(config.AgentId)))
                     using (var response = await HttpAuditStore.SendAsync(
                         client,
                         request,
@@ -978,18 +977,13 @@ namespace RelayAgent.Client
                         "",
                         CancellationToken.None))
                     {
-                        var responseBody = await response.Content.ReadAsStringAsync();
-                        var message = (int)response.StatusCode + " " + response.ReasonPhrase;
-                        if (!response.IsSuccessStatusCode && !string.IsNullOrWhiteSpace(responseBody))
-                        {
-                            message += ": " + responseBody;
-                        }
-                        SetFooter("Relay test: " + message);
+                        var hasHeartbeat = await AgentProtocol.ValidateConnectionAsync(response, config.AgentId);
+                        SetFooter("Relay connection verified.");
                         SetConnectionNotice(
-                            response.IsSuccessStatusCode
-                                ? "Relay authentication succeeded (" + message + ")."
-                                : "Relay authentication failed: " + message,
-                            response.IsSuccessStatusCode ? SuccessBrush : DangerBrush);
+                            hasHeartbeat
+                                ? "Relay authentication succeeded. Agent has checked in."
+                                : "Relay authentication succeeded. Agent has not checked in yet; start the service.",
+                            SuccessBrush);
                     }
                 }
                 RefreshAudit();

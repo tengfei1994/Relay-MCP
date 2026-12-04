@@ -43,6 +43,10 @@
 .landing-faq summary svg{flex:none}
 .landing-faq details[open] summary svg{transform:rotate(180deg)}
 .landing-faq details p{padding:0 18px 14px 0}
+.landing-contact{margin-top:24px;scroll-margin-top:20px}
+.landing-contact h3{font-size:18px;font-weight:600}
+.landing-contact a{display:inline-flex;align-items:center;min-height:44px;color:rgb(var(--brand-blue-deep));font-weight:500}
+.landing-contact a:hover{text-decoration:underline}
 .landing-footer{border-block:1px solid var(--line) 0}
 @media(max-width:900px){.landing-hero{grid-template-columns:1fr}.landing-hero h1 br{display:none}}
 @media(max-width:640px){

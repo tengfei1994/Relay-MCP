@@ -155,10 +155,10 @@ export async function instanceRoutes(app: FastifyInstance) {
   app.get("/api/servers/:serverId/instances", { onRequest: [app.authenticate] }, async (req, reply) => {
     const { serverId } = req.params as { serverId: string };
     const server = db.select().from(servers)
-      .where(and(eq(servers.id, Number(serverId)), eq(servers.userId, req.user.id))).get();
+      .where(req.user.isAdmin ? eq(servers.id, Number(serverId)) : and(eq(servers.id, Number(serverId)), eq(servers.userId, req.user.id))).get();
     if (!server) return reply.status(404).send({ error: "Server not found" });
     const rows = db.select().from(limsInstances)
-      .where(and(eq(limsInstances.serverId, server.id), eq(limsInstances.userId, req.user.id))).all();
+      .where(and(eq(limsInstances.serverId, server.id), eq(limsInstances.userId, server.userId))).all();
     return reply.send({ instances: rows.map(mapInstance) });
   });
 
@@ -167,7 +167,7 @@ export async function instanceRoutes(app: FastifyInstance) {
     const body = z.object({ rootHints: z.array(z.string()).max(20).optional() }).safeParse(req.body ?? {});
     if (!body.success) return reply.status(400).send({ error: "Invalid discovery options" });
     const server = db.select().from(servers)
-      .where(and(eq(servers.id, Number(serverId)), eq(servers.userId, req.user.id))).get();
+      .where(req.user.isAdmin ? eq(servers.id, Number(serverId)) : and(eq(servers.id, Number(serverId)), eq(servers.userId, req.user.id))).get();
     if (!server) return reply.status(404).send({ error: "Server not found" });
     if (server.os !== "windows") return reply.status(400).send({ error: "SampleManager discovery requires a Windows server" });
     try {
@@ -196,11 +196,11 @@ export async function instanceRoutes(app: FastifyInstance) {
       return reply.status(400).send({ error: `Invalid instance: ${summary}`, details: body.error.issues });
     }
     const server = db.select().from(servers)
-      .where(and(eq(servers.id, Number(serverId)), eq(servers.userId, req.user.id))).get();
+      .where(req.user.isAdmin ? eq(servers.id, Number(serverId)) : and(eq(servers.id, Number(serverId)), eq(servers.userId, req.user.id))).get();
     if (!server) return reply.status(404).send({ error: "Server not found" });
     const existing = db.select().from(limsInstances)
       .where(and(eq(limsInstances.serverId, server.id), eq(limsInstances.name, body.data.name.trim()))).get();
-    const values = valuesForInstance(req.user.id, server.id, body.data);
+    const values = valuesForInstance(server.userId, server.id, body.data);
     const row = existing
       ? db.update(limsInstances).set(values).where(eq(limsInstances.id, existing.id)).returning().get()
       : db.insert(limsInstances).values(values).returning().get();
@@ -217,10 +217,10 @@ export async function instanceRoutes(app: FastifyInstance) {
       return reply.status(400).send({ error: `Invalid instance: ${summary}`, details: body.error.issues });
     }
     const existing = db.select().from(limsInstances)
-      .where(and(eq(limsInstances.id, Number(id)), eq(limsInstances.userId, req.user.id))).get();
+      .where(req.user.isAdmin ? eq(limsInstances.id, Number(id)) : and(eq(limsInstances.id, Number(id)), eq(limsInstances.userId, req.user.id))).get();
     if (!existing) return reply.status(404).send({ error: "Instance not found" });
     const row = db.update(limsInstances)
-      .set(valuesForInstance(req.user.id, existing.serverId, body.data))
+      .set(valuesForInstance(existing.userId, existing.serverId, body.data))
       .where(eq(limsInstances.id, existing.id)).returning().get();
     return reply.send({ instance: mapInstance(row) });
   });
@@ -228,7 +228,7 @@ export async function instanceRoutes(app: FastifyInstance) {
   app.delete("/api/instances/:id", { onRequest: [app.authenticate] }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const existing = db.select().from(limsInstances)
-      .where(and(eq(limsInstances.id, Number(id)), eq(limsInstances.userId, req.user.id))).get();
+      .where(req.user.isAdmin ? eq(limsInstances.id, Number(id)) : and(eq(limsInstances.id, Number(id)), eq(limsInstances.userId, req.user.id))).get();
     if (!existing) return reply.status(404).send({ error: "Instance not found" });
     db.delete(limsInstances).where(eq(limsInstances.id, existing.id)).run();
     return reply.send({ ok: true });

@@ -1281,6 +1281,7 @@ export function registerSampleManagerTools(context: SampleManagerToolsContext, l
       const { ps, instanceName } = target;
       const run = startDeployment({
         userId: user.id,
+          tokenDbId: user.tokenDbId,
         username: user.username,
         project: resolvedProjectName,
         environment: ps.environment,
@@ -1753,7 +1754,7 @@ export function registerSampleManagerTools(context: SampleManagerToolsContext, l
     },
     async ({ project: projectName, database, path: relPath, environment, serverId, serverName, allowMutation = false, maxRows, offset, includeResultSets, parameters, identifiers }) => {
       const resolvedProjectName = resolveProjectName(projectName);
-      const project = registry.getProject(user.id, resolvedProjectName);
+      const project = registry.getProject(user.id, resolvedProjectName, user.tokenDbId);
       if (!project) throw new Error(`Project '${resolvedProjectName}' not found`);
 
       const fullPath = resolveWorkspacePath(project.workspacePath, relPath, { mustExist: true });
@@ -2000,6 +2001,7 @@ export function registerSampleManagerTools(context: SampleManagerToolsContext, l
           })
         : startDeployment({
             userId: user.id,
+          tokenDbId: user.tokenDbId,
             username: user.username,
             project: resolvedProjectName,
             environment: ps.environment,
@@ -2285,6 +2287,7 @@ export function registerSampleManagerTools(context: SampleManagerToolsContext, l
       if (!run) {
         run = startDeployment({
           userId: user.id,
+          tokenDbId: user.tokenDbId,
           username: user.username,
           project: resolvedProjectName,
           environment: target.ps.environment,
@@ -2548,6 +2551,7 @@ export function registerSampleManagerTools(context: SampleManagerToolsContext, l
           })
         : startDeployment({
             userId: user.id,
+          tokenDbId: user.tokenDbId,
             username: user.username,
             project: resolvedProjectName,
             environment: resolvedEnvironment,

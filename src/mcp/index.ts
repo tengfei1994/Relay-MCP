@@ -5,11 +5,11 @@ import Database from "better-sqlite3";
 import { join } from "path";
 import { registerToolsForUser, RELAY_MCP_VERSION, type McpUser } from "./register-tools.js";
 import { closeSharedProjectRegistry } from "./project-registry.js";
+import { lookupStableProjectId, workSessionValidator } from "./project-identity.js";
 import { writeAudit } from "../shared/job-store.js";
 import { configureJobStore } from "../shared/job-store.js";
 import { configureDeploymentStore } from "../shared/deployment-store.js";
 import { createKnowledgeStore } from "../knowledge/store.js";
-import { WorkSessionService } from "../knowledge/work-session.js";
 import { startCandidateInsightDispatcher } from "../knowledge/candidate-dispatch.js";
 import { captureKnowledgeCandidates, ProjectResolutionUnavailableError } from "../knowledge/capture-worker.js";
 import { drainRelayEventSpool, relayEventSpoolHealth } from "../knowledge/event-sink.js";
@@ -49,21 +49,10 @@ assertKnowledgeDbIsolated(KNOWLEDGE_DB_PATH, DB_PATH);
 // development/test runs; ecosystem.config.cjs sets NODE_ENV=production.
 const JWT_SECRET = requireJwtSecret("relay-mcp");
 if (queryTokenAuthEnabled()) console.warn("[relay-mcp] legacy ?token= authentication is enabled; Authorization: Bearer is recommended and query-token support is a compatibility exception.");
-function lookupStableProjectId(userId: number, projectName: string): number | undefined {
-  let db: Database.Database | undefined;
-  try {
-    db = new Database(DB_PATH, { readonly: true });
-    const row = db.prepare("SELECT id FROM projects WHERE user_id = ? AND name = ?").get(userId, projectName) as { id?: number } | undefined;
-    return row?.id;
-  } finally {
-    db?.close();
-  }
-}
-
 // Operational producers stay failure-isolated when app.db is unavailable;
 // their event snapshot still enters the relay spool for later capture.
-const resolveStableProjectId = (userId: number, projectName: string): number | undefined => {
-  try { return lookupStableProjectId(userId, projectName); }
+const resolveStableProjectId = (userId: number, projectName: string, tokenDbId?: number): number | undefined => {
+  try { return lookupStableProjectId(userId, projectName, tokenDbId); }
   catch { return undefined; }
 };
 
@@ -73,18 +62,7 @@ const resolveStableProjectIdForCapture = (userId: number, projectName: string): 
   try { return lookupStableProjectId(userId, projectName); }
   catch (error) { throw new ProjectResolutionUnavailableError("project resolver unavailable", { cause: error }); }
 };
-// Job/Deployment producers only persist a Work Session reference after this
-// gate proves the session belongs to the caller and matches project scope.
-const workSessionValidator = (store: ReturnType<typeof createKnowledgeStore>) =>
-  (userId: number, projectName: string, sessionId: string, environment?: string): boolean => {
-    try {
-      const projectId = lookupStableProjectId(userId, projectName);
-      new WorkSessionService(store).assertSessionUsable({ actorId: userId, sessionId, projectId: projectId === undefined ? undefined : String(projectId), environment });
-      return true;
-    } catch {
-      return false;
-    }
-  };
+
 let knowledgeStatus: { available: boolean; error?: string } = { available: false, error: "not initialized" };
 let knowledge: ReturnType<typeof createKnowledgeStore> | undefined;
 let recoveryRunning = false;
@@ -183,7 +161,7 @@ function verifyToken(req: express.Request): McpUser {
     if (!current || current.account_status !== "active") throw new Error("MCP user is disabled or not found");
     payload.username = current.username ?? payload.username;
     payload.isAdmin = Boolean(current.is_admin);
-    payload.knowledgeEnabled = current.knowledge_enabled === 1;
+    payload.knowledgeEnabled = Boolean(current.is_admin || current.knowledge_enabled);
     const row = db.prepare(`SELECT mt.id, mt.project_id, mt.project_server_id, mt.environment, mt.allow_all_projects, mt.can_create_projects, p.name AS project_name, mt.default_server_id FROM mcp_tokens mt LEFT JOIN projects p ON p.id = mt.project_id WHERE mt.token_id = ? AND mt.user_id = ? AND mt.active = 1`).get(payload.tokenId, payload.id) as Record<string, unknown> | undefined;
     if (!row) throw new Error("MCP token is disabled or not found");
     db.prepare("UPDATE mcp_tokens SET last_used_at = datetime('now') WHERE token_id = ?").run(payload.tokenId);

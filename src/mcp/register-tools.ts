@@ -79,11 +79,23 @@ export function registerToolsForUser(user: McpUser, dependencies: ToolRegistrati
     // Never fall back to it when a scoped token has no matching project-scope
     // rows; doing so would turn a stale/malformed token into an access grant.
     if (projects.length === 0 && user.defaultProject && (!user.tokenDbId || current.allowAllProjects)) {
-      const defaultProject = registry.getProject(user.id, user.defaultProject);
+      const defaultProject = registry.getProject(user.id, user.defaultProject, user.tokenDbId);
       return defaultProject ? [defaultProject] : [];
     }
     return projects;
   }
+
+  // A shared Knowledge store cannot infer a particular token's scopes. Wrap
+  // its project check per connection and never persist the administrator grant.
+  const scopedKnowledge = dependencies.knowledge && new Proxy(dependencies.knowledge, {
+    get(target, property, receiver) {
+      if (property === "canRead") return (actorId: number, projectId: string | undefined) => {
+        if (actorId !== user.id || !projectId || !listAllowedProjects().some((project) => String(project.id) === projectId)) return false;
+        return Boolean(livePrincipal().isAdmin || target.canRead(actorId, projectId));
+      };
+      return Reflect.get(target, property, receiver);
+    },
+  });
 
   function listAllowedServerIds() {
     livePrincipal();
@@ -99,7 +111,7 @@ export function registerToolsForUser(user: McpUser, dependencies: ToolRegistrati
 
   function resolveProjectName(projectName?: string) {
     const allowedProjects = listAllowedProjects();
-    const resolved = projectName || user.defaultProject || (allowedProjects.length === 1 ? allowedProjects[0].name : undefined);
+    const resolved = projectName || (user.defaultProjectId ? `id:${user.defaultProjectId}` : user.defaultProject) || (allowedProjects.length === 1 ? allowedProjects[0].name : undefined);
     if (!resolved) {
       throw new Error(
         JSON.stringify({
@@ -114,10 +126,10 @@ export function registerToolsForUser(user: McpUser, dependencies: ToolRegistrati
         })
       );
     }
-    if (!livePrincipal().allowAllProjects && user.tokenDbId) {
-      const allowed = allowedProjects.some((project) => project.name === resolved);
-      if (!allowed) throw new Error(`Project '${resolved}' is not allowed for this MCP token`);
-    }
+    const id = /^id:(\d+)$/.exec(resolved)?.[1];
+    const matches = allowedProjects.filter((project) => id ? String(project.id) === id : project.name === resolved);
+    if (!matches.length) throw new Error(`Project '${resolved}' is not allowed for this MCP token`);
+    if (matches.length > 1) throw new Error(`Project '${resolved}' is ambiguous; select a project using id:<project id>`);
     return resolved;
   }
 
@@ -127,7 +139,7 @@ export function registerToolsForUser(user: McpUser, dependencies: ToolRegistrati
     selector: ProjectSelector = {}
   ): RunnerConnection {
     const resolvedProjectName = resolveProjectName(projectName);
-    const project = registry.getProject(user.id, resolvedProjectName);
+    const project = registry.getProject(user.id, resolvedProjectName, user.tokenDbId);
     if (!project) throw new Error(`Project '${resolvedProjectName}' not found`);
 
     const allProjectServers = registry.getProjectServers(project.id);
@@ -147,7 +159,7 @@ export function registerToolsForUser(user: McpUser, dependencies: ToolRegistrati
           if (!ps.server.agentId) {
             throw new Error(`Agent link exists for project '${resolvedProjectName}', but server '${ps.server.name}' has no Agent ID`);
           }
-          return new AgentRemoteRunner(user.id, ps.server.agentId, ps.server.os);
+          return new AgentRemoteRunner(ps.server.userId ?? project.userId, ps.server.agentId, ps.server.os);
         })()
       : (() => {
           if (ps.server.status !== "connected") {
@@ -245,13 +257,13 @@ export function registerToolsForUser(user: McpUser, dependencies: ToolRegistrati
       }));
   }
 
-  registerProjectTools({ server, user, registry, listAllowedProjects, projectLinkSummaries, resolveProjectName, getRunner, assertServerAllowed, relayRoute, relayMcpVersion: RELAY_MCP_VERSION, mcpPort: MCP_PORT });
+  registerProjectTools({ server, user, registry, listAllowedProjects, projectLinkSummaries, resolveProjectName, getRunner, assertServerAllowed, canCreateProjects: () => Boolean(livePrincipal().canCreateProjects), allowsAllProjects: () => Boolean(livePrincipal().allowAllProjects), relayRoute, relayMcpVersion: RELAY_MCP_VERSION, mcpPort: MCP_PORT });
   const domainContext = { server, user, resolveProjectName, getRunner, relayRoute };
   registerRemoteTools({
     ...domainContext, executionForJob, waitForTrackedJob, getSampleManagerDatabaseTarget,
     assertWorkSession: ({ workSessionId, projectId, environment }) => {
-      if (!dependencies.knowledge) throw new Error("Knowledge Plane is unavailable");
-      new WorkSessionService(dependencies.knowledge).assertSessionUsable({
+      if (!scopedKnowledge) throw new Error("Knowledge Plane is unavailable");
+      new WorkSessionService(scopedKnowledge).assertSessionUsable({
         actorId: user.id, sessionId: workSessionId, projectId, environment,
       });
     },
@@ -262,22 +274,36 @@ export function registerToolsForUser(user: McpUser, dependencies: ToolRegistrati
   registerDeploymentTools(domainContext);
   registerDeploymentLogTools({ server, user, resolveProjectName, getRunner });
 
-  registerJobTools({ server, user, resolveProjectName });
+  registerJobTools({
+    server, user, resolveProjectName, canListAllJobs: () => Boolean(livePrincipal().isAdmin),
+    canAccessJob: (job) => {
+      const current = livePrincipal();
+      if (job.userId !== user.id && !current.isAdmin) return false;
+      if (!job.projectIdSnapshot && !job.project) return job.userId === user.id;
+      const allowed = listAllowedProjects();
+      if (job.projectIdSnapshot) return allowed.some((project) => String(project.id) === String(job.projectIdSnapshot));
+      // Legacy jobs without an ID are only attributable by both their owner
+      // and name; different users may have projects with the same name.
+      const matches = allowed.filter((project) => project.userId === job.userId && (project.name === job.project || `id:${project.id}` === job.project));
+      return matches.length === 1;
+    },
+  });
 
-  registerDiagnosticTools({ server, user, knowledge: dependencies.knowledge, resolveProjectName, getRunner, registry, knowledgeAvailable: () => livePrincipal().knowledgeEnabled !== false, currentIsAdmin: () => Boolean(livePrincipal().isAdmin) });
+  registerDiagnosticTools({ server, user, knowledge: scopedKnowledge, resolveProjectName, getRunner, registry, knowledgeAvailable: () => livePrincipal().knowledgeEnabled !== false, currentIsAdmin: () => Boolean(livePrincipal().isAdmin) });
   registerKnowledgeTools({
-    server, user, knowledge: dependencies.knowledge, resolveProjectName,
+    server, user, knowledge: scopedKnowledge, resolveProjectName,
     knowledgeAvailable: () => livePrincipal().knowledgeEnabled !== false,
     currentIsAdmin: () => Boolean(livePrincipal().isAdmin),
     resolveProjectNameToId: (name) => {
-      const project = registry.getProject(user.id, resolveProjectName(name));
+      const project = registry.getProject(user.id, resolveProjectName(name), user.tokenDbId);
       if (!project) throw new Error("Project is not allowed for this MCP token");
       return String(project.id);
     },
     resolveProjectId: (projectId) => {
-      const project = listAllowedProjects().find((candidate) => String(candidate.id) === projectId || candidate.name === projectId);
-      if (!project) throw new Error("Project is not allowed for this MCP token");
-      return String(project.id);
+      const matches = listAllowedProjects().filter((candidate) => String(candidate.id) === projectId || candidate.name === projectId);
+      if (!matches.length) throw new Error("Project is not allowed for this MCP token");
+      if (matches.length > 1) throw new Error("Project name is ambiguous; provide the project ID");
+      return String(matches[0].id);
     },
   });
   return server;

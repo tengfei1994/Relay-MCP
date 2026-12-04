@@ -2,6 +2,8 @@ import { buildKnowledgeScope, withKnowledgeScope, type KnowledgeScope } from "..
 
 export interface RelayJob {
   id: string;
+  userId?: number;
+  username?: string;
   project: string;
   projectId?: string;
   environment?: string;

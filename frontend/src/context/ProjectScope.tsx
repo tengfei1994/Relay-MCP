@@ -5,6 +5,7 @@ import { api } from "../api/client";
 export interface Project {
   id: number;
   name: string;
+  ownerUsername?: string;
   description?: string;
 }
 

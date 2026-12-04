@@ -61,11 +61,15 @@ test("real isolated Web and MCP servers enforce the Memory review and withdrawal
     const headers = { authorization: `Bearer ${admin.token}`, "content-type": "application/json" };
     await request(`${web}/api/users/${admin.user.id}/knowledge`, { method: "PATCH", headers, body: JSON.stringify({ knowledgeEnabled: true }) });
     const token = await request(`${web}/api/tokens`, { method: "POST", headers, body: JSON.stringify({ name: "Synthetic acceptance", projectIds: [], serverIds: [] }) });
+    const regular = await request(`${web}/api/users`, { method: "POST", headers, body: JSON.stringify({ username: "fixture-user", password: "fixture-password", knowledgeEnabled: true }) });
+    const regularLogin = await request(`${web}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "fixture-user", password: "fixture-password" }) });
+    const regularHeaders = { authorization: `Bearer ${regularLogin.token}`, "content-type": "application/json" };
+    const regularToken = await request(`${web}/api/tokens`, { method: "POST", headers: regularHeaders, body: JSON.stringify({ name: "Regular user", projectIds: [], serverIds: [] }) });
     mcpProcess = spawn(process.execPath, ["--import", "tsx", "src/mcp/index.ts"], { env, stdio: "ignore" });
     await waitForServer(`${mcp}/mcp/health/live`, mcpProcess);
     let id = 0;
-    const rpc = async (name: string, args: Record<string, unknown>) => {
-      const response = await fetch(`${mcp}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token.token}`, "mcp-protocol-version": "2025-06-18" }, body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args } }) });
+    const rpc = async (name: string, args: Record<string, unknown>, credential = token.token) => {
+      const response = await fetch(`${mcp}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${credential}`, "mcp-protocol-version": "2025-06-18" }, body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args } }) });
       const raw = await response.text();
       const data = (response.headers.get("content-type") ?? "").includes("text/event-stream") ? raw.split(/\r?\n/).find(line => line.startsWith("data:"))?.slice(5).trim() : raw;
       if (!data) throw new Error("MCP returned no response");
@@ -87,9 +91,14 @@ test("real isolated Web and MCP servers enforce the Memory review and withdrawal
     assert.equal(found.results.length, 1);
     assert.equal((await rpc("knowledge_confirmed_memory_get", { memoryId: found.results[0].id })).memory.id, found.results[0].id);
     await request(`${web}/api/users/${admin.user.id}/knowledge`, { method: "PATCH", headers, body: JSON.stringify({ knowledgeEnabled: false }) });
-    await assert.rejects(() => rpc("memory_search", { scope: "general", query }));
-    await request(`${web}/api/users/${admin.user.id}/knowledge`, { method: "PATCH", headers, body: JSON.stringify({ knowledgeEnabled: true }) });
-    assert.equal((await rpc("memory_search", { scope: "general", query })).results.length, 1);
+    assert.equal((await rpc("memory_search", { scope: "general", query })).results.length, 1, "an administrator retains implicit Knowledge access");
+    assert.equal((await rpc("memory_search", { scope: "general", query }, regularToken.token)).results.length, 1);
+    await request(`${web}/api/users/${regular.user.id}/knowledge`, { method: "PATCH", headers, body: JSON.stringify({ knowledgeEnabled: false }) });
+    await assert.rejects(() => rpc("memory_search", { scope: "general", query }, regularToken.token));
+    await request(`${web}/api/users/${regular.user.id}/knowledge`, { method: "PATCH", headers, body: JSON.stringify({ knowledgeEnabled: true }) });
+    assert.equal((await rpc("memory_search", { scope: "general", query }, regularToken.token)).results.length, 1);
+    await request(`${web}/api/tokens/${regularToken.profile.id}`, { method: "DELETE", headers });
+    await assert.rejects(() => rpc("memory_search", { scope: "general", query }, regularToken.token));
     await request(`${web}/api/tokens/${token.profile.id}`, { method: "DELETE", headers });
     await assert.rejects(() => rpc("memory_search", { scope: "general", query }));
   } finally {

@@ -9,9 +9,9 @@ const WORKSPACE_ROOT = process.env.WORKSPACE_ROOT ?? "/workspace";
 const STATE_ROOT = process.env.RELAY_STATE_ROOT ?? join(WORKSPACE_ROOT, ".relay-mcp");
 const DEPLOYMENT_ROOT = join(STATE_ROOT, "deployments");
 let eventSink: RelayEventSink | undefined;
-let resolveProjectId: ((userId: number, projectName: string) => number | undefined) | undefined;
+let resolveProjectId: ((userId: number, projectName: string, tokenDbId?: number) => number | undefined) | undefined;
 /** Composition-root hook proving a Work Session belongs to the caller and scope. */
-let validateWorkSession: ((userId: number, projectName: string, sessionId: string, environment?: string) => boolean) | undefined;
+let validateWorkSession: ((userId: number, projectName: string, sessionId: string, environment?: string, tokenDbId?: number) => boolean) | undefined;
 
 function boundedRef(value: unknown, max: number): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -25,11 +25,11 @@ function boundedRef(value: unknown, max: number): string | undefined {
  * Without a validator no session claim can be trusted, so it is rejected
  * rather than letting a forged session reach Deployment records and events.
  */
-function resolveWorkSessionCorrelation(input: { workSessionId?: unknown; intentStep?: unknown; objectiveRef?: unknown; acceptanceCriterionRef?: unknown; environment?: unknown }, userId: number, project: string): Pick<DeploymentRecord, "workSessionId" | "intentStep" | "objectiveRef" | "acceptanceCriterionRef"> {
+function resolveWorkSessionCorrelation(input: { workSessionId?: unknown; intentStep?: unknown; objectiveRef?: unknown; acceptanceCriterionRef?: unknown; environment?: unknown }, userId: number, project: string, tokenDbId?: number): Pick<DeploymentRecord, "workSessionId" | "intentStep" | "objectiveRef" | "acceptanceCriterionRef"> {
   const workSessionId = boundedRef(input.workSessionId, 200);
   if (!workSessionId) return {};
   const environment = boundedRef(input.environment, 200);
-  if (!validateWorkSession || !validateWorkSession(userId, project, workSessionId, environment)) {
+  if (!validateWorkSession || !validateWorkSession(userId, project, workSessionId, environment, tokenDbId)) {
     throw new Error(`Work Session '${workSessionId}' is not usable for this caller, project, and environment`);
   }
   return {
@@ -147,9 +147,9 @@ export interface DeploymentReuseTarget {
   databaseName?: string;
 }
 
-function resolveProjectIdSnapshot(userId: number, projectName: string): string | undefined {
+function resolveProjectIdSnapshot(userId: number, projectName: string, tokenDbId?: number): string | undefined {
   try {
-    const projectId = resolveProjectId?.(userId, projectName);
+    const projectId = resolveProjectId?.(userId, projectName, tokenDbId);
     return projectId === undefined ? undefined : String(projectId);
   } catch {
     // Project resolution is advisory for operational state. The event keeps
@@ -296,7 +296,7 @@ export function recoverUnemittedStartedDeploymentEvents(): number {
 }
 
 /** Composition-root injection point; never required for deployment availability. */
-export function configureDeploymentStore(options: { eventSink?: RelayEventSink; resolveProjectId?: (userId: number, projectName: string) => number | undefined; validateWorkSession?: (userId: number, projectName: string, sessionId: string, environment?: string) => boolean } = {}): void {
+export function configureDeploymentStore(options: { eventSink?: RelayEventSink; resolveProjectId?: (userId: number, projectName: string, tokenDbId?: number) => number | undefined; validateWorkSession?: (userId: number, projectName: string, sessionId: string, environment?: string, tokenDbId?: number) => boolean } = {}): void {
   eventSink = options.eventSink;
   resolveProjectId = options.resolveProjectId;
   validateWorkSession = options.validateWorkSession;
@@ -320,8 +320,9 @@ function save(record: DeploymentRecord): DeploymentRecord {
 
 export function startDeployment(input: Omit<DeploymentRecord, "id" | "status" | "startedAt" | "rollback"> & {
   rollbackRequested: boolean;
+  tokenDbId?: number;
 }): DeploymentRecord {
-  const projectIdSnapshot = resolveProjectIdSnapshot(input.userId, input.project);
+  const projectIdSnapshot = resolveProjectIdSnapshot(input.userId, input.project, input.tokenDbId);
   const record = save({
     id: `deploy-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     userId: input.userId,
@@ -338,7 +339,7 @@ export function startDeployment(input: Omit<DeploymentRecord, "id" | "status" | 
     status: "running",
     startedAt: new Date().toISOString(),
     ...(projectIdSnapshot !== undefined ? { projectIdSnapshot } : {}),
-    ...resolveWorkSessionCorrelation(input, input.userId, input.project),
+    ...resolveWorkSessionCorrelation(input, input.userId, input.project, input.tokenDbId),
     rollback: {
       requested: input.rollbackRequested,
       attempted: false,

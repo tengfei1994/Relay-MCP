@@ -7,6 +7,8 @@ import { UserMenu } from "./UserMenu";
 export function TopBar({ openNavigation }: { openNavigation: () => void }) {
   const { projects, projectId, setProjectId, loading, error } = useProjectScope();
   const health = useRelayHealth();
+  const projectLabel = (project: typeof projects[number]) => projects.filter((other) => other.name === project.name).length > 1
+    ? `${project.name} · ${project.ownerUsername ?? `#${project.id}`}` : project.name;
 
   return (
     <header className="shell-topbar">
@@ -16,14 +18,14 @@ export function TopBar({ openNavigation }: { openNavigation: () => void }) {
       </button>
       {projects.length >= 8 ? <div className="shell-project-field shell-project-search">
         <Combobox label="Project" value={String(projectId ?? "")}
-          options={projects.map((project) => ({ value: String(project.id), label: project.name }))}
+          options={projects.map((project) => ({ value: String(project.id), label: projectLabel(project) }))}
           onChange={(value) => setProjectId(Number(value))} />
       </div> : <label className="shell-project-field">
         <span>Project</span>
         <select aria-label="Project" value={projectId ?? ""} disabled={!projects.length}
           onChange={(event) => setProjectId(Number(event.target.value))}>
           {!projects.length && <option value="">{loading ? "Loading…" : error ? "Unavailable" : "No projects"}</option>}
-          {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+          {projects.map((project) => <option key={project.id} value={project.id}>{projectLabel(project)}</option>)}
         </select>
       </label>}
       <div className="shell-topbar-right">

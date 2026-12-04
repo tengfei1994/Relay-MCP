@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { eq, and, or, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { limsInstances, projectFileTargets, projectServers, projects, servers } from "../db/schema.js";
+import { limsInstances, projectFileTargets, projectServers, projects, servers, users } from "../db/schema.js";
 import { z } from "zod";
 import { unzipSync } from "fflate";
 import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "fs";
@@ -45,11 +45,11 @@ function sendPathError(reply: FastifyReply, error: unknown) {
   return reply.status(400).send({ error: error instanceof Error ? error.message : "Invalid project path" });
 }
 
-function projectForUser(id: number, userId: number) {
+function projectForUser(id: number, userId: number, isAdmin: boolean) {
   return db
     .select()
     .from(projects)
-    .where(and(eq(projects.id, id), eq(projects.userId, userId)))
+    .where(isAdmin ? eq(projects.id, id) : and(eq(projects.id, id), eq(projects.userId, userId)))
     .get();
 }
 
@@ -96,9 +96,10 @@ export async function projectRoutes(app: FastifyInstance) {
     async (req, reply) => {
       const userId = req.user.id;
       const result = db
-        .select({ id: projects.id, name: projects.name, description: projects.description, createdAt: projects.createdAt })
+        .select({ id: projects.id, userId: projects.userId, ownerUsername: users.username, name: projects.name, description: projects.description, createdAt: projects.createdAt })
         .from(projects)
-        .where(eq(projects.userId, userId))
+        .leftJoin(users, eq(projects.userId, users.id))
+        .where(req.user.isAdmin ? undefined : eq(projects.userId, userId))
         .all();
       return reply.send({ projects: result });
     }
@@ -149,7 +150,7 @@ export async function projectRoutes(app: FastifyInstance) {
       const { id } = req.params as { id: string };
       const userId = req.user.id;
 
-      const project = projectForUser(Number(id), userId);
+      const project = projectForUser(Number(id), userId, req.user.isAdmin);
 
       if (!project) {
         return reply.status(404).send({ error: "Project not found" });
@@ -167,7 +168,7 @@ export async function projectRoutes(app: FastifyInstance) {
       const { id } = req.params as { id: string };
       const userId = req.user.id;
 
-      const project = projectForUser(Number(id), userId);
+      const project = projectForUser(Number(id), userId, req.user.isAdmin);
 
       if (!project) {
         return reply.status(404).send({ error: "Project not found" });
@@ -189,7 +190,7 @@ export async function projectRoutes(app: FastifyInstance) {
       const { path: relPath = "" } = req.query as { path?: string };
       const userId = req.user.id;
 
-      const project = projectForUser(Number(id), userId);
+      const project = projectForUser(Number(id), userId, req.user.isAdmin);
 
       if (!project) {
         return reply.status(404).send({ error: "Project not found" });
@@ -216,7 +217,7 @@ export async function projectRoutes(app: FastifyInstance) {
         environment: projectServers.environment,
       }).from(projectFileTargets)
         .innerJoin(projectServers, and(eq(projectFileTargets.projectServerId, projectServers.id), eq(projectServers.projectId, project.id)))
-        .innerJoin(servers, and(eq(projectServers.serverId, servers.id), eq(servers.userId, userId)))
+        .innerJoin(servers, and(eq(projectServers.serverId, servers.id), eq(servers.userId, project.userId)))
         .leftJoin(limsInstances, and(eq(projectServers.limsInstanceId, limsInstances.id), eq(limsInstances.serverId, servers.id)))
         .where(eq(projectFileTargets.projectId, project.id)).all().map((target) => [target.path, target]));
       let inherited: ReturnType<typeof targets.get>;
@@ -250,7 +251,7 @@ export async function projectRoutes(app: FastifyInstance) {
       const projectId = Number((req.params as { id: string }).id);
       const query = z.object({ path: z.string().min(1) }).safeParse(req.query);
       if (!query.success) return reply.status(400).send({ error: "A file path is required" });
-      const project = projectForUser(projectId, req.user.id);
+      const project = projectForUser(projectId, req.user.id, req.user.isAdmin);
       if (!project) return reply.status(404).send({ error: "Project not found" });
       let filePath: string;
       try { filePath = resolveWorkspacePath(project.workspacePath, query.data.path, { mustExist: true }); }
@@ -274,7 +275,7 @@ export async function projectRoutes(app: FastifyInstance) {
       const projectId = Number((req.params as { id: string }).id);
       const query = z.object({ path: z.string().min(1) }).safeParse(req.query);
       if (!query.success) return reply.status(400).send({ error: "A file path is required" });
-      const project = projectForUser(projectId, req.user.id);
+      const project = projectForUser(projectId, req.user.id, req.user.isAdmin);
       if (!project) return reply.status(404).send({ error: "Project not found" });
       let filePath: string;
       try { filePath = resolveWorkspacePath(project.workspacePath, query.data.path, { mustExist: true }); }
@@ -297,7 +298,7 @@ export async function projectRoutes(app: FastifyInstance) {
       const projectId = Number((req.params as { id: string }).id);
       const query = z.object({ path: z.string().min(1) }).safeParse(req.query);
       if (!query.success) return reply.status(400).send({ error: "An archive path is required" });
-      const project = projectForUser(projectId, req.user.id);
+      const project = projectForUser(projectId, req.user.id, req.user.isAdmin);
       if (!project) return reply.status(404).send({ error: "Project not found" });
       let archivePath: string;
       try { archivePath = resolveWorkspacePath(project.workspacePath, query.data.path, { mustExist: true }); }
@@ -317,7 +318,7 @@ export async function projectRoutes(app: FastifyInstance) {
     "/api/projects/:id/file-target",
     { onRequest: [app.authenticate] },
     async (req, reply) => {
-      const project = projectForUser(Number((req.params as { id: string }).id), req.user.id);
+      const project = projectForUser(Number((req.params as { id: string }).id), req.user.id, req.user.isAdmin);
       if (!project) return reply.status(404).send({ error: "Project not found" });
       const body = z.object({ path: z.string().min(1).max(4096), linkId: z.number().int().positive().nullable() }).safeParse(req.body);
       if (!body.success) return reply.status(400).send({ error: "Invalid file target" });
@@ -332,7 +333,7 @@ export async function projectRoutes(app: FastifyInstance) {
           return true;
         }
         const link = tx.select({ id: projectServers.id }).from(projectServers)
-          .innerJoin(servers, and(eq(servers.id, projectServers.serverId), eq(servers.userId, req.user.id)))
+          .innerJoin(servers, and(eq(servers.id, projectServers.serverId), eq(servers.userId, project.userId)))
           .where(and(eq(projectServers.projectId, project.id), eq(projectServers.id, linkId))).get();
         if (!link) return false;
         tx.insert(projectFileTargets).values({ projectId: project.id, path: key, projectServerId: link.id })
@@ -352,7 +353,7 @@ export async function projectRoutes(app: FastifyInstance) {
       const projectId = Number((req.params as { id: string }).id);
       const body = z.object({ path: z.string().min(1), name: z.string().trim().min(1).max(255).regex(/^[^\\/]+$/).refine((value) => value !== "." && value !== "..", "Invalid file name") }).safeParse(req.body);
       if (!body.success) return reply.status(400).send({ error: "A valid file name is required", details: body.error.issues });
-      const project = projectForUser(projectId, req.user.id);
+      const project = projectForUser(projectId, req.user.id, req.user.isAdmin);
       if (!project) return reply.status(404).send({ error: "Project not found" });
       let sourcePath: string, destinationPath: string;
       try {
@@ -386,7 +387,7 @@ export async function projectRoutes(app: FastifyInstance) {
       const projectId = Number((req.params as { id: string }).id);
       const query = z.object({ path: z.string().min(1) }).safeParse(req.query);
       if (!query.success) return reply.status(400).send({ error: "A file path is required" });
-      const project = projectForUser(projectId, req.user.id);
+      const project = projectForUser(projectId, req.user.id, req.user.isAdmin);
       if (!project) return reply.status(404).send({ error: "Project not found" });
       let targetPath: string;
       try { targetPath = resolveWorkspacePath(project.workspacePath, query.data.path, { mustExist: true }); }

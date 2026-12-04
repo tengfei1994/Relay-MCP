@@ -47,7 +47,7 @@ export async function uploadRoutes(app: FastifyInstance) {
       const project = db
         .select()
         .from(projects)
-        .where(and(eq(projects.id, projectId), eq(projects.userId, req.user.id)))
+        .where(req.user.isAdmin ? eq(projects.id, projectId) : and(eq(projects.id, projectId), eq(projects.userId, req.user.id)))
         .get();
       if (!project) return reply.status(404).send({ error: "Project not found" });
 
@@ -78,9 +78,11 @@ export async function uploadRoutes(app: FastifyInstance) {
     { onRequest: [app.authenticate] },
     async (req, reply) => {
       const session = getUploadSession((req.params as { id: string }).id);
-      if (!session || session.userId !== req.user.id) {
+      if (!session || (session.userId !== req.user.id && !req.user.isAdmin)) {
         return reply.status(404).send({ error: "Upload session not found" });
       }
+      try { authorizeTransfer(req.user.id, session.projectId, undefined, "web"); }
+      catch { return reply.status(404).send({ error: "Upload session not found" }); }
       return reply.send({ upload: publicUploadSession(session) });
     }
   );

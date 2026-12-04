@@ -225,6 +225,9 @@ export interface KnowledgeStoreOptions {
   casebookRoot?: string;
   evidenceRoot?: string;
   clock?: () => Date;
+  /** Optional live control-plane grant, evaluated without persisting an ACL. */
+  canReadProjectOverride?: (userId: number, projectId: string) => boolean;
+  onClose?: () => void;
   /** Open without running schema migrations; used by the offline migrator. */
   skipMigrations?: boolean;
 }
@@ -248,6 +251,8 @@ export class KnowledgeStore {
   readonly casebookRoot?: string;
   readonly evidenceRoot?: string;
   private readonly now: () => Date;
+  private readonly canReadProjectOverride?: (userId: number, projectId: string) => boolean;
+  private readonly onClose?: () => void;
 
   constructor(options: KnowledgeStoreOptions) {
     const appDbPath = options.appDbPath ?? process.env.DB_PATH ?? "./data/app.db";
@@ -264,6 +269,8 @@ export class KnowledgeStore {
       this.casebookRoot = options.casebookRoot;
       this.evidenceRoot = options.evidenceRoot;
       this.now = options.clock ?? (() => new Date());
+      this.canReadProjectOverride = options.canReadProjectOverride;
+      this.onClose = options.onClose;
       if (!options.skipMigrations) this.migrate();
     } catch (error) {
       // A constructor that throws cannot be closed by its caller. Release the
@@ -969,7 +976,7 @@ export class KnowledgeStore {
   canRead(userId: number, projectId: string | undefined): boolean {
     if (!projectId) return false;
     const row = this.db.prepare("SELECT can_read FROM knowledge_acl WHERE project_id = ? AND user_id = ?").get(projectId, userId) as { can_read?: number } | undefined;
-    return row?.can_read === 1;
+    return row?.can_read === 1 || Boolean(this.canReadProjectOverride?.(userId, projectId));
   }
 
   grantAcl(projectId: string, userId: number, canReview = false): void {
@@ -990,7 +997,7 @@ export class KnowledgeStore {
     return rows.map((row) => ({ id: String(row.id), kind: row.kind as KnowledgeDocument["kind"], title: String(row.title), body: String(row.body), lifecycle: row.lifecycle as KnowledgeLifecycle, projectId: String(row.project_id), projectNameSnapshot: row.project_name_snapshot ? String(row.project_name_snapshot) : undefined, sampleManagerVersion: row.samplemanager_version ? String(row.samplemanager_version) : undefined, solution: row.solution ? String(row.solution) : undefined, module: row.module ? String(row.module) : undefined, environment: row.environment ? String(row.environment) : undefined, locator: String(row.source_locator), commit: row.source_commit ? String(row.source_commit) : undefined, sha256: row.source_sha256 ? String(row.source_sha256) : undefined, createdAt: String(row.created_at), updatedAt: String(row.updated_at) }));
   }
 
-  close(): void { this.db.close(); }
+  close(): void { try { this.db.close(); } finally { this.onClose?.(); } }
 }
 
 export function createKnowledgeStore(options: KnowledgeStoreOptions): KnowledgeStore { return new KnowledgeStore(options); }

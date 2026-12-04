@@ -15,6 +15,7 @@ export interface ProjectInfo {
 
 export interface ServerInfo {
   id: number;
+  userId?: number;
   host: string;
   port: number;
   sshUser: string;
@@ -84,18 +85,18 @@ export class ProjectRegistry {
   getMcpPrincipal(userId: number, tokenDbId?: number): { isAdmin: boolean; knowledgeEnabled: boolean; allowAllProjects?: boolean; canCreateProjects?: boolean } | undefined {
     const user = this.db.prepare("SELECT is_admin,knowledge_enabled,account_status FROM users WHERE id=?").get(userId) as { is_admin?: number; knowledge_enabled?: number; account_status?: string } | undefined;
     if (!user || user.account_status !== "active") return undefined;
-    if (!tokenDbId) return { isAdmin: Boolean(user.is_admin), knowledgeEnabled: user.knowledge_enabled === 1 };
+    if (!tokenDbId) return { isAdmin: Boolean(user.is_admin), knowledgeEnabled: Boolean(user.is_admin || user.knowledge_enabled) };
     const token = this.db.prepare("SELECT active,allow_all_projects,can_create_projects FROM mcp_tokens WHERE id=? AND user_id=?").get(tokenDbId, userId) as { active?: number; allow_all_projects?: number; can_create_projects?: number } | undefined;
     if (!token?.active) return undefined;
-    const hasProjectScope = Boolean(token.allow_all_projects) || Boolean(this.db.prepare(`SELECT 1 FROM mcp_token_project_scopes s JOIN projects p ON p.id=s.project_id WHERE s.token_id=? AND p.user_id=? LIMIT 1`).get(tokenDbId, userId));
-    return { isAdmin: Boolean(user.is_admin), knowledgeEnabled: user.knowledge_enabled === 1, allowAllProjects: Boolean(token.allow_all_projects), canCreateProjects: Boolean(token.can_create_projects) && hasProjectScope };
+    const hasProjectScope = Boolean(token.allow_all_projects) || Boolean(this.db.prepare(`SELECT 1 FROM mcp_token_project_scopes s JOIN projects p ON p.id=s.project_id WHERE s.token_id=? AND (p.user_id=? OR ?=1) LIMIT 1`).get(tokenDbId, userId, user.is_admin ? 1 : 0));
+    return { isAdmin: Boolean(user.is_admin), knowledgeEnabled: Boolean(user.is_admin || user.knowledge_enabled), allowAllProjects: Boolean(token.allow_all_projects), canCreateProjects: Boolean(token.can_create_projects) && hasProjectScope };
   }
 
-  getProject(userId: number, projectName: string): ProjectInfo | undefined {
-    const row = this.db
-      .prepare("SELECT * FROM projects WHERE user_id = ? AND name = ?")
-      .get(userId, projectName) as any;
-    return row ? mapProject(row) : undefined;
+  getProject(userId: number, selector: string, tokenDbId?: number): ProjectInfo | undefined {
+    const id = /^id:(\d+)$/.exec(selector)?.[1];
+    const matches = this.listScopedProjects(userId, tokenDbId).filter((project) => id ? String(project.id) === id : project.name === selector);
+    if (matches.length > 1) throw new Error(`Project '${selector}' is ambiguous; select a project using id:<project id>`);
+    return matches[0];
   }
 
   listProjects(userId: number): ProjectInfo[] {
@@ -106,20 +107,26 @@ export class ProjectRegistry {
   }
 
   listScopedProjects(userId: number, tokenDbId?: number, allowAllProjects = false): ProjectInfo[] {
-    if (!tokenDbId || allowAllProjects) return this.listProjects(userId);
+    void allowAllProjects; // The current token row, rather than a stale argument, is authoritative.
+    const principal = this.getMcpPrincipal(userId, tokenDbId);
+    if (!principal) return [];
+    if (!tokenDbId || principal.allowAllProjects) {
+      const rows = principal.isAdmin ? this.db.prepare("SELECT * FROM projects").all() : this.db.prepare("SELECT * FROM projects WHERE user_id = ?").all(userId);
+      return (rows as any[]).map(mapProject);
+    }
     const rows = this.db
       .prepare(`
         SELECT p.*
         FROM projects p
         JOIN mcp_token_project_scopes scope ON scope.project_id = p.id
-        WHERE p.user_id = ? AND scope.token_id = ?
+        WHERE scope.token_id = ? AND (p.user_id = ? OR ? = 1)
       `)
-      .all(userId, tokenDbId) as any[];
+      .all(tokenDbId, userId, principal.isAdmin ? 1 : 0) as any[];
     return rows.map(mapProject);
   }
 
   createProject(userId: number, _username: string, name: string, description = ""): ProjectInfo {
-    const existing = this.getProject(userId, name);
+    const existing = this.db.prepare("SELECT id FROM projects WHERE user_id = ? AND name = ?").get(userId, name);
     if (existing) throw new Error(`Project '${name}' already exists`);
 
     const workspacePath = createProjectWorkspace(WORKSPACE_ROOT);
@@ -140,10 +147,10 @@ export class ProjectRegistry {
   }
 
   listScopedServerIds(userId: number, tokenDbId?: number, allowAllServers = false): number[] {
+    const principal = this.getMcpPrincipal(userId, tokenDbId);
+    if (!principal) return [];
     if (!tokenDbId || allowAllServers) {
-      const rows = this.db
-        .prepare("SELECT id FROM servers WHERE user_id = ?")
-        .all(userId) as any[];
+      const rows = (principal.isAdmin ? this.db.prepare("SELECT id FROM servers").all() : this.db.prepare("SELECT id FROM servers WHERE user_id = ?").all(userId)) as any[];
       return rows.map((row) => row.id);
     }
     const rows = this.db
@@ -151,9 +158,9 @@ export class ProjectRegistry {
         SELECT s.id
         FROM servers s
         JOIN mcp_token_server_scopes scope ON scope.server_id = s.id
-        WHERE s.user_id = ? AND scope.token_id = ?
+        WHERE scope.token_id = ? AND (s.user_id = ? OR ? = 1)
       `)
-      .all(userId, tokenDbId) as any[];
+      .all(tokenDbId, userId, principal.isAdmin ? 1 : 0) as any[];
     return rows.map((row) => row.id);
   }
 
@@ -164,6 +171,7 @@ export class ProjectRegistry {
     if (!row) return undefined;
     return {
       id: row.id,
+      userId: row.user_id,
       host: row.host,
       port: row.port,
       sshUser: row.ssh_user,
@@ -210,6 +218,7 @@ export class ProjectRegistry {
       id: r.project_server_id,
       server: {
         id: r.id,
+        userId: r.user_id,
         host: r.host,
         port: r.port,
         sshUser: r.ssh_user,

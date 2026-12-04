@@ -49,8 +49,8 @@ export function registerWorkspaceTools(context: WorkspaceToolsContext, legacy?: 
     if (existsSync(destination) && !overwrite) throw new Error(`Relay workspace destination already exists: ${relPath}`); mkdirSync(dirname(destination), { recursive: true }); let bytes: number;
     if (ps.connectionMode === "agent") {
       if (!ps.server.agentId) throw new Error(`Agent server '${ps.server.name}' has no Agent ID`);
-      const upload = createUploadSession({ userId: user.id, projectId: project.id, origin: "mcp", mcpTokenDbId: user.tokenDbId, project: project.name, path: relPath, maxBytes: Number(process.env.RELAY_ARTIFACT_MAX_BYTES ?? 4 * 1024 * 1024 * 1024), ttlMs: timeoutMs + 60_000 }); const agentStore = getAgentStore(); agentStore.assertOnline(user.id, ps.server.agentId);
-      const agentJob = agentStore.enqueueJob(user.id, ps.server.agentId, "artifact-upload", { remotePath, uploadPath: `/api/uploads/${upload.session.id}`, uploadToken: upload.token }, timeoutMs); const completed = await agentStore.waitForJob(agentJob.id, timeoutMs); const finalUpload = getUploadSession(upload.session.id);
+      const upload = createUploadSession({ userId: user.id, projectId: project.id, origin: "mcp", mcpTokenDbId: user.tokenDbId, project: project.name, path: relPath, maxBytes: Number(process.env.RELAY_ARTIFACT_MAX_BYTES ?? 4 * 1024 * 1024 * 1024), ttlMs: timeoutMs + 60_000 }); const agentStore = getAgentStore(); agentStore.assertOnline(ps.server.userId ?? project.userId, ps.server.agentId);
+      const agentJob = agentStore.enqueueJob(ps.server.userId ?? project.userId, ps.server.agentId, "artifact-upload", { remotePath, uploadPath: `/api/uploads/${upload.session.id}`, uploadToken: upload.token }, timeoutMs); const completed = await agentStore.waitForJob(agentJob.id, timeoutMs); const finalUpload = getUploadSession(upload.session.id);
       if (completed.status !== "completed" || finalUpload?.status !== "completed") throw new Error(`Agent artifact transfer failed; jobId=${agentJob.id}; jobStatus=${completed.status}; uploadStatus=${finalUpload?.status ?? "missing"}`); bytes = finalUpload.bytesWritten ?? 0;
     } else { const tempPath = `${destination}.relay-download-${Date.now()}.tmp`; try { ({ bytes } = await runner.downloadFile(remotePath, tempPath)); if (existsSync(destination)) rmSync(destination, { force: true }); renameSync(tempPath, destination); } catch (error) { if (existsSync(tempPath)) rmSync(tempPath, { force: true }); throw error; } }
     const staged = statSync(destination); if (!staged.isFile() || staged.size !== bytes) throw new Error(`Staged artifact size mismatch: reported=${bytes}, actual=${staged.size}`); const digest = createHash("sha256"); for await (const chunk of createReadStream(destination)) digest.update(chunk); const sha256 = digest.digest("hex");
@@ -73,7 +73,7 @@ export function registerWorkspaceTools(context: WorkspaceToolsContext, legacy?: 
     },
     async ({ project: projectName, path: relPath }) => {
       const resolvedProjectName = resolveProjectName(projectName);
-      const project = registry.getProject(user.id, resolvedProjectName);
+      const project = registry.getProject(user.id, resolvedProjectName, user.tokenDbId);
       if (!project) throw new Error(`Project '${resolvedProjectName}' not found`);
 
       const fullPath = resolveWorkspacePath(project.workspacePath, relPath, { mustExist: true });
@@ -93,7 +93,7 @@ export function registerWorkspaceTools(context: WorkspaceToolsContext, legacy?: 
     },
     async ({ project: projectName, path: relPath = "", maxDepth = 2, maxEntries = 200 }) => {
       const resolvedProjectName = resolveProjectName(projectName);
-      const project = registry.getProject(user.id, resolvedProjectName);
+      const project = registry.getProject(user.id, resolvedProjectName, user.tokenDbId);
       if (!project) throw new Error(`Project '${resolvedProjectName}' not found`);
       const root = resolveWorkspacePath(project.workspacePath, relPath);
       const entries: Array<{ path: string; type: "file" | "directory"; bytes?: number; modifiedAt: string }> = [];
@@ -260,7 +260,7 @@ export function registerWorkspaceTools(context: WorkspaceToolsContext, legacy?: 
     },
     async ({ project: projectName, path: relPath, content, append = false }) => {
       const resolvedProjectName = resolveProjectName(projectName);
-      const project = registry.getProject(user.id, resolvedProjectName);
+      const project = registry.getProject(user.id, resolvedProjectName, user.tokenDbId);
       if (!project) throw new Error(`Project '${resolvedProjectName}' not found`);
 
       const fullPath = resolveWorkspacePath(project.workspacePath, relPath);
@@ -285,7 +285,7 @@ export function registerWorkspaceTools(context: WorkspaceToolsContext, legacy?: 
     },
     async ({ project: projectName, path: relPath, base64 }) => {
       const resolvedProjectName = resolveProjectName(projectName);
-      const project = registry.getProject(user.id, resolvedProjectName);
+      const project = registry.getProject(user.id, resolvedProjectName, user.tokenDbId);
       if (!project) throw new Error(`Project '${resolvedProjectName}' not found`);
       const content = Buffer.from(base64, "base64");
       const limit = Number(process.env.MCP_BINARY_WRITE_LIMIT ?? 8 * 1024 * 1024);
@@ -319,7 +319,7 @@ export function registerWorkspaceTools(context: WorkspaceToolsContext, legacy?: 
     },
     async ({ project: projectName, path: relPath = "", recursive = false, maxEntries = 500 }) => {
       const resolvedProjectName = resolveProjectName(projectName);
-      const project = registry.getProject(user.id, resolvedProjectName);
+      const project = registry.getProject(user.id, resolvedProjectName, user.tokenDbId);
       if (!project) throw new Error(`Project '${resolvedProjectName}' not found`);
       const root = resolveWorkspacePath(project.workspacePath, relPath, { allowRoot: true, mustExist: true });
       const rootStat = statSync(root);
@@ -357,7 +357,7 @@ export function registerWorkspaceTools(context: WorkspaceToolsContext, legacy?: 
     },
     async ({ project: projectName, path: relPath, sha256 = false }) => {
       const resolvedProjectName = resolveProjectName(projectName);
-      const project = registry.getProject(user.id, resolvedProjectName);
+      const project = registry.getProject(user.id, resolvedProjectName, user.tokenDbId);
       if (!project) throw new Error(`Project '${resolvedProjectName}' not found`);
       const fullPath = resolveWorkspacePath(project.workspacePath, relPath, { mustExist: true });
       const stat = statSync(fullPath);
@@ -394,7 +394,7 @@ export function registerWorkspaceTools(context: WorkspaceToolsContext, legacy?: 
     },
     async ({ project: projectName, from, to, overwrite = false }) => {
       const resolvedProjectName = resolveProjectName(projectName);
-      const project = registry.getProject(user.id, resolvedProjectName);
+      const project = registry.getProject(user.id, resolvedProjectName, user.tokenDbId);
       if (!project) throw new Error(`Project '${resolvedProjectName}' not found`);
       const source = resolveWorkspacePath(project.workspacePath, from, { mustExist: true });
       const destination = resolveWorkspacePath(project.workspacePath, to);
@@ -418,7 +418,7 @@ export function registerWorkspaceTools(context: WorkspaceToolsContext, legacy?: 
     },
     async ({ project: projectName, path: relPath, recursive = false }) => {
       const resolvedProjectName = resolveProjectName(projectName);
-      const project = registry.getProject(user.id, resolvedProjectName);
+      const project = registry.getProject(user.id, resolvedProjectName, user.tokenDbId);
       if (!project) throw new Error(`Project '${resolvedProjectName}' not found`);
       const fullPath = resolveWorkspacePath(project.workspacePath, relPath, { mustExist: true });
       const stat = statSync(fullPath);
@@ -442,7 +442,7 @@ export function registerWorkspaceTools(context: WorkspaceToolsContext, legacy?: 
     },
     async ({ project: projectName, path: relPath, maxBytes, expectedSha256, ttlSeconds }) => {
       const resolvedProjectName = resolveProjectName(projectName);
-      const project = registry.getProject(user.id, resolvedProjectName);
+      const project = registry.getProject(user.id, resolvedProjectName, user.tokenDbId);
       if (!project) throw new Error(`Project '${resolvedProjectName}' not found`);
       resolveWorkspacePath(project.workspacePath, relPath);
       const { session, token } = createUploadSession({
@@ -484,7 +484,7 @@ export function registerWorkspaceTools(context: WorkspaceToolsContext, legacy?: 
     },
     async ({ project: projectName, olderThanMinutes = 1440, dryRun = true }) => {
       const resolvedProjectName = resolveProjectName(projectName);
-      const project = registry.getProject(user.id, resolvedProjectName);
+      const project = registry.getProject(user.id, resolvedProjectName, user.tokenDbId);
       if (!project) throw new Error(`Project '${resolvedProjectName}' not found`);
       const staging = resolveWorkspacePath(project.workspacePath, ".relay-staging");
       if (!existsSync(staging)) {

@@ -91,7 +91,7 @@ export default function AdminOverview() {
         {users.length ? users.map((item) => (
           <Link key={item.id} to={"/admin?view=users&user=" + item.id} className="admin-person-row">
             <span><strong>{item.username}</strong></span><span>{item.isAdmin ? "Admin" : "User"}</span>
-            <span>{item.knowledgeEnabled ? "On" : "Off"}</span><span className={item.accountStatus === "active" ? "is-good" : "is-warn"}>{item.accountStatus || "pending"}</span>
+            <span>{item.isAdmin ? "On (admin)" : item.knowledgeEnabled ? "On" : "Off"}</span><span className={item.accountStatus === "active" ? "is-good" : "is-warn"}>{item.accountStatus || "pending"}</span>
           </Link>
         )) : <div className="admin-list-empty">{loading ? "Loading accounts..." : "No users found."}</div>}
       </div>

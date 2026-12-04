@@ -49,6 +49,7 @@ import { UNIFIED_PRODUCT_WIKI_MIGRATION } from "./migrations/052-unified-product
 import { WIKI_GENERATION_CONTROLS_MIGRATION } from "./migrations/053-wiki-generation-controls.js";
 import { WIKI_DIRECTORY_ASSIGNMENTS_MIGRATION } from "./migrations/054-wiki-directory-assignments.js";
 import { KNOWLEDGE_ACCESS_MIGRATION } from "./migrations/055-knowledge-access.js";
+import { KNOWLEDGE_OVERVIEW_INDEXES_MIGRATION } from "./migrations/056-knowledge-overview-indexes.js";
 import { PROVIDER_SECRETS_MIGRATION } from "./migrations/039-provider-secrets.js";
 import { WEKNORA_DOCUMENT_MIGRATION } from "./migrations/031-weknora-documents.js";
 import { WORK_SESSION_MIGRATION } from "./migrations/029-work-sessions.js";
@@ -130,6 +131,7 @@ const KNOWLEDGE_MIGRATIONS: Array<{ version: string; sql: string; requiresForeig
   WIKI_GENERATION_CONTROLS_MIGRATION,
   WIKI_DIRECTORY_ASSIGNMENTS_MIGRATION,
   KNOWLEDGE_ACCESS_MIGRATION,
+  KNOWLEDGE_OVERVIEW_INDEXES_MIGRATION,
 ];
 
 const KNOWLEDGE_BUSY_TIMEOUT_MS = parseBoundedNumber(

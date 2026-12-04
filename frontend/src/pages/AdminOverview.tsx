@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowRight, CircleAlert, FolderPlus, KeyRound, RefreshCw } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import { api } from "../api/client";
@@ -26,22 +26,31 @@ export default function AdminOverview() {
   const [providerCount, setProviderCount] = useState<number>();
   const health = useRelayHealth();
   const [loading, setLoading] = useState(true);
+  const [reviewLoading, setReviewLoading] = useState(true);
   const [error, setError] = useState("");
+  const requestRef = useRef<AbortController>();
 
   const load = async () => {
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
+    const current = () => requestRef.current === controller && !controller.signal.aborted;
     setLoading(true); setError("");
-    const [userResult, candidatesResult, submissionsResult, classificationResult, providerResult] = await Promise.allSettled([
-      api.listUsers(), user?.knowledgeEnabled ? api.legacyCandidatesForReview(0) : Promise.resolve(undefined), user?.knowledgeEnabled ? api.memorySubmissions(0, "pending", 1) : Promise.resolve(undefined), user?.knowledgeEnabled ? api.productClassificationReport(0) : Promise.resolve(undefined), api.knowledgeManagedProviders(),
-    ]);
-    if (userResult.status === "fulfilled") setUsers(usersFrom(userResult.value.users)); else setError("Account data is unavailable. Try again.");
-    if (candidatesResult.status === "fulfilled" && candidatesResult.value) setPendingCandidates(Array.isArray(candidatesResult.value.candidates) ? candidatesResult.value.candidates.length : 0);
-    if (submissionsResult.status === "fulfilled" && submissionsResult.value) setPendingSubmissions(submissionsResult.value.page?.total ?? 0);
-    if (classificationResult.status === "fulfilled" && classificationResult.value) setPendingClassification(Number(record(classificationResult.value.totals).pending ?? 0));
-    if (providerResult.status === "fulfilled") setProviderCount(Array.isArray(providerResult.value.providers) ? providerResult.value.providers.length : 0);
-    setLoading(false);
+    setReviewLoading(true);
+    void api.listUsers().then(result => { if (current()) setUsers(usersFrom(result.users)); })
+      .catch(() => { if (current()) setError("Account data is unavailable. Try again."); })
+      .finally(() => { if (current()) setLoading(false); });
+    void api.knowledgeManagedProviders().then(result => { if (current()) setProviderCount(Array.isArray(result.providers) ? result.providers.length : 0); }).catch(() => undefined);
+    const reviews = user?.knowledgeEnabled ? [
+      api.legacyCandidatesForReview(0).then(result => { if (current()) setPendingCandidates(Array.isArray(result.candidates) ? result.candidates.length : 0); }),
+      api.memorySubmissions(0, "pending", 1, { signal: controller.signal }).then(result => { if (current()) setPendingSubmissions(result.page?.total ?? 0); }),
+      api.productClassificationReport(0, { summaryOnly: true, signal: controller.signal }).then(result => { if (current()) setPendingClassification(Number(record(result.totals).pending ?? 0)); }),
+    ] : [];
+    await Promise.allSettled(reviews);
+    if (current()) setReviewLoading(false);
   };
 
-  useEffect(() => { if (showOverview) void load(); }, [showOverview, user?.knowledgeEnabled]);
+  useEffect(() => { if (showOverview) void load(); return () => requestRef.current?.abort(); }, [showOverview, user?.knowledgeEnabled]);
   useEffect(() => { const previous = document.title; document.title = adminView === "users" ? "Relay MCP — User administration" : adminView === "tokens" ? "Relay MCP — Token management" : "Relay MCP — Administrator overview"; return () => { document.title = previous; }; }, [adminView]);
   const pendingAccounts = users.filter((item) => item.accountStatus === "pending").length;
   const activeAccounts = users.filter((item) => (item.accountStatus ?? "active") === "active").length;
@@ -69,7 +78,7 @@ export default function AdminOverview() {
       <div><span>System</span><strong className={runtimeState === "Healthy" ? "is-good" : health === "degraded" || health === "offline" ? "is-warn" : ""}>{runtimeState}</strong></div>
       <div><span>Users</span><strong>{loading ? "-" : users.length}</strong><small>{activeAccounts} active</small></div>
       <div><span>Access requests</span><strong>{loading ? "-" : pendingAccounts}</strong><small>waiting</small></div>
-      <div><span>Knowledge review</span><strong>{loading ? "-" : knowledgeQueue}</strong><small>{providerCount === undefined ? "status unavailable" : providerCount + " providers"}</small></div>
+      <div><span>Knowledge review</span><strong>{reviewLoading ? "-" : knowledgeQueue}</strong><small>{providerCount === undefined ? "status unavailable" : providerCount + " providers"}</small></div>
     </section>
 
     <section className="admin-workbench" aria-label="People workbench">

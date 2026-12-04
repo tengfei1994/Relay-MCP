@@ -24,10 +24,11 @@ interface CaptureData {
 interface OverviewSnapshot {
   projectId: number | undefined;
   index: IndexData;
-  indexAvailable: boolean;
+  indexState: "loading" | "ready" | "error";
   reviewQueues: { label: string; to: string; value: number | string | undefined }[];
   capture: CaptureData | undefined;
   runs: IngestRun[] | undefined;
+  runsState: "loading" | "ready" | "error";
   productDocumentCount: number | undefined;
   unlinkedEvidence: number | undefined;
 }
@@ -89,7 +90,6 @@ export default function KnowledgeOverview() {
   const { user } = useAuth();
   const { projectId, loading: scopeLoading, error: scopeError } = useProjectScope();
   const [snapshot, setSnapshot] = useState<OverviewSnapshot>();
-  const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const hasKnowledge = Boolean(user?.knowledgeEnabled || user?.isAdmin);
   const isAdmin = user?.isAdmin === true;
@@ -101,67 +101,43 @@ export default function KnowledgeOverview() {
     const controller = new AbortController();
     requestRef.current = controller;
     setLoading(true);
-    setError("");
-    try {
-      const [captureResult, indexResult, productResult, submissions] = await Promise.all([
-        api.knowledgeOperationsCapture().catch(() => undefined),
-        api.knowledgeOperationsIndex().catch(() => undefined),
-        api.productDocumentsList({ limit: 1 }).catch(() => undefined),
-        api.memorySubmissions(0, "pending", 1).catch(() => undefined),
-      ]);
+    const candidateQueue = (status: "draft" | "edited") => ({
+      label: (status === "draft" ? "Draft candidate insights" : "Edited candidate insights") + (projectId ? " (current project)" : " (all projects)"),
+      to: "/knowledge/memory-submissions?" + new URLSearchParams({ source: "insights", status, ...(projectId ? { projectId: String(projectId) } : {}) }),
+      value: undefined as number | string | undefined,
+    });
+    setSnapshot({ projectId, index: indexData(undefined), indexState: "loading", capture: undefined, runs: undefined, runsState: "loading", productDocumentCount: undefined, unlinkedEvidence: undefined,
+      reviewQueues: [
+        { label: isAdmin ? "Pending Memory submissions (all projects)" : "My pending Memory submissions", to: "/knowledge/memory-submissions?source=submissions&status=pending", value: undefined },
+        ...(isAdmin ? [candidateQueue("draft"), candidateQueue("edited")] : []),
+      ],
+    });
+    const update = (change: (current: OverviewSnapshot) => OverviewSnapshot) => {
       if (requestRef.current !== controller || controller.signal.aborted) return;
-      const candidateQueue = (status: "draft" | "edited", count?: number) => ({
-        label: (status === "draft" ? "Draft candidate insights" : "Edited candidate insights") + (projectId ? " (current project)" : " (all projects)"),
-        to: "/knowledge/memory-submissions?" + new URLSearchParams({ source: "insights", status, ...(projectId ? { projectId: String(projectId) } : {}) }),
-        value: count === 101 ? "100+" : count,
-      });
-      setSnapshot({
-        projectId,
-        index: indexData(indexResult),
-        indexAvailable: indexResult !== undefined,
-        reviewQueues: [
-          { label: isAdmin ? "Pending Memory submissions (all projects)" : "My pending Memory submissions", to: "/knowledge/memory-submissions?source=submissions&status=pending", value: submissions?.page?.total },
-          ...(isAdmin ? [candidateQueue("draft"), candidateQueue("edited")] : []),
-        ],
-        capture: captureData(captureResult),
-        runs: [],
-        productDocumentCount: pageTotal(productResult),
-        unlinkedEvidence: undefined,
-      });
-      void Promise.all([
-        api.knowledgeOperationsIngestRuns(8).catch(() => undefined),
-        isAdmin ? api.knowledgeCandidateInsights(projectId, { status: "draft", limit: 101 }).catch(() => undefined) : undefined,
-        isAdmin ? api.knowledgeCandidateInsights(projectId, { status: "edited", limit: 101 }).catch(() => undefined) : undefined,
-      ]).then(([runResult, draft, edited]) => {
-        if (requestRef.current !== controller || controller.signal.aborted) return;
-        setSnapshot((current) => current ? {
-          ...current,
-          runs: runList(runResult),
-          reviewQueues: [
-            { label: isAdmin ? "Pending Memory submissions (all projects)" : "My pending Memory submissions", to: "/knowledge/memory-submissions?source=submissions&status=pending", value: submissions?.page?.total },
-            ...(isAdmin ? [candidateQueue("draft", draft?.insights.length), candidateQueue("edited", edited?.insights.length)] : []),
-          ],
-        } : current);
-      });
-      if (projectId !== undefined) {
-        void api.knowledgeEvidenceList(projectId, { unlinked: "true", limit: 1 }, { signal: controller.signal })
-          .then((result) => {
-            if (requestRef.current !== controller || controller.signal.aborted) return;
-            setSnapshot((current) => current && current.projectId === projectId
-              ? { ...current, unlinkedEvidence: pageTotal(result) }
-              : current);
-          })
-          .catch(() => {
-            // The optional attention count must not block the usable overview.
-          });
-      }
-    } catch (reason: unknown) {
-      if (requestRef.current === controller && !controller.signal.aborted) {
-        setError(reason instanceof Error ? reason.message : "Unable to load Knowledge overview");
-      }
-    } finally {
-      if (requestRef.current === controller) setLoading(false);
+      setSnapshot(current => current && current.projectId === projectId ? change(current) : current);
+    };
+    const setQueue = (index: number, value: number | string | undefined) => update(current => ({
+      ...current, reviewQueues: current.reviewQueues.map((queue, position) => position === index ? { ...queue, value } : queue),
+    }));
+    const options = { signal: controller.signal };
+    const work: Promise<unknown>[] = [
+      api.knowledgeOperationsCapture(options).then(result => update(current => ({ ...current, capture: captureData(result) }))),
+      api.knowledgeOperationsIndex(options).then(result => update(current => ({ ...current, index: indexData(result), indexState: "ready" })))
+        .catch(() => update(current => ({ ...current, indexState: "error" }))),
+      api.productDocumentsList({ limit: 1, countOnly: "true" }, options).then(result => update(current => ({ ...current, productDocumentCount: pageTotal(result) }))),
+      api.memorySubmissions(0, "pending", 1, options).then(result => setQueue(0, result.page?.total)),
+      api.knowledgeOperationsIngestRuns(8, options).then(result => {
+        const runs = runList(result);
+        update(current => ({ ...current, runs, runsState: runs ? "ready" : "error" }));
+      }).catch(() => update(current => ({ ...current, runsState: "error" }))),
+    ];
+    if (isAdmin) for (const [index, status] of ([ [1, "draft"], [2, "edited"] ] as const)) {
+      work.push(api.knowledgeCandidateInsights(projectId, { status, limit: 101 }, options).then(result => setQueue(index, result.insights.length === 101 ? "100+" : result.insights.length)));
     }
+    if (projectId !== undefined) work.push(api.knowledgeEvidenceList(projectId, { unlinked: "true", limit: 1 }, options)
+      .then(result => update(current => ({ ...current, unlinkedEvidence: pageTotal(result) }))));
+    await Promise.allSettled(work);
+    if (requestRef.current === controller && !controller.signal.aborted) setLoading(false);
   }, [projectId, scopeLoading, hasKnowledge, isAdmin]);
 
   useEffect(() => {
@@ -169,24 +145,21 @@ export default function KnowledgeOverview() {
     return () => requestRef.current?.abort();
   }, [load, scopeLoading]);
 
-  const failedRuns = snapshot?.runs?.filter((run) => /failed|partial/i.test(String(run.status ?? ""))).length;
-  const index = snapshot?.indexAvailable ? snapshot.index : undefined;
-  const statusLabel = loading && !snapshot ? "Checking" : !index ? "Unavailable" : index.stale
+  const current = snapshot?.projectId === projectId ? snapshot : undefined;
+  const failedRuns = current?.runs?.filter((run) => /failed|partial/i.test(String(run.status ?? ""))).length;
+  const index = current?.indexState === "ready" ? current.index : undefined;
+  const statusLabel = !current || current.indexState === "loading" ? "Checking" : !index ? "Unavailable" : index.stale
     ? "Stale" : index.documents === 0 ? "Empty" : "Ready";
   const coverage = index && index.documents > 0 ? Math.min(100, Math.round(index.indexedDocuments / index.documents * 100)) : undefined;
-  const captureStatus = snapshot?.capture?.status ? snapshot.capture.status.toLowerCase() : "unknown";
+  const captureStatus = current?.capture?.status ? current.capture.status.toLowerCase() : "unknown";
 
   if (!hasKnowledge) return <StandardPage><ErrorState message="Knowledge access is off" description="Ask your Relay administrator to enable Knowledge for your account." /></StandardPage>;
-
-  if (error && !snapshot) {
-    return <StandardPage className="overview-page"><ErrorState message={error} description="Check the Knowledge service and retry the overview." onRetry={() => void load()} /></StandardPage>;
-  }
 
   return (
     <StandardPage className="overview-page">
       <header className="knowledge-summary-heading">
         <h1>Knowledge</h1>
-        <Button variant="ghost" loading={loading} onClick={() => void load()}><RefreshCw size={15} aria-hidden="true" />Refresh</Button>
+        <Button variant="ghost" loading={loading && !current} onClick={() => void load()}><RefreshCw size={15} aria-hidden="true" />Refresh</Button>
       </header>
       {scopeError && <p className="mb-3 text-sm text-coral" role="status">Project data is unavailable. Account-level Knowledge is shown below.</p>}
       <section className="knowledge-summary" aria-label="Knowledge overview">
@@ -194,7 +167,7 @@ export default function KnowledgeOverview() {
           <div className="knowledge-summary-section-heading"><h2>Index coverage</h2>
             <strong data-index={statusLabel.toLowerCase()} role="status">{statusLabel}</strong>
           </div>
-          {loading && !snapshot ? <Skeleton width="100%" height="46px" /> : index ? (
+          {!current || current.indexState === "loading" ? <Skeleton width="100%" height="46px" /> : index ? (
             <>
               <p>{index.indexedDocuments.toLocaleString()} of {index.documents.toLocaleString()} documents indexed</p>
               {coverage !== undefined && <progress value={coverage} max={100} aria-label="Document index coverage">{coverage}%</progress>}
@@ -204,19 +177,19 @@ export default function KnowledgeOverview() {
         </div>
         <div className="knowledge-summary-attention">
           <div className="knowledge-summary-section-heading"><h2>Review queues</h2></div>
-          {snapshot ? <AttentionList reviewQueues={snapshot.projectId === projectId ? snapshot.reviewQueues : []} unlinkedEvidence={snapshot.unlinkedEvidence} failedRuns={failedRuns} isAdmin={isAdmin} />
+          {current ? <AttentionList reviewQueues={current.reviewQueues} unlinkedEvidence={current.unlinkedEvidence} failedRuns={failedRuns} isAdmin={isAdmin} />
             : <Skeleton width="100%" height="46px" />}
         </div>
         <nav className="knowledge-summary-links" aria-label="Knowledge sections">
-          <Link to="/knowledge/product-docs">Product docs{snapshot?.productDocumentCount !== undefined ? " (" + snapshot.productDocumentCount + ")" : ""}</Link>
+          <Link to="/knowledge/product-docs">Product docs{current?.productDocumentCount !== undefined ? " (" + current.productDocumentCount + ")" : ""}</Link>
           <Link to="/knowledge/memory">Memory</Link>
           <Link to="/knowledge/operations/capture">Capture · {captureStatus}</Link>
         </nav>
         <div className="knowledge-summary-ingest">
           <div className="knowledge-summary-section-heading"><h2>Recent ingest runs</h2><Link className="section-link" to="/knowledge/operations/ingest">View all</Link></div>
-          {snapshot && !snapshot.runs
+          {current?.runsState === "error"
             ? <p role="status">Ingest history is unavailable. Use Refresh to try again.</p>
-            : <IngestRunList runs={snapshot?.runs ?? []} loading={!snapshot} isAdmin={isAdmin} />}
+            : <IngestRunList runs={current?.runs ?? []} loading={!current || current.runsState === "loading"} isAdmin={isAdmin} />}
         </div>
       </section>
     </StandardPage>

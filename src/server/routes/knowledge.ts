@@ -8,6 +8,7 @@ import { z } from "zod";
 import { db } from "../db/index.js";
 import { projects, users } from "../db/schema.js";
 import { getKnowledgeStore } from "../knowledge-context.js";
+import { readKnowledgeInWorker, type KnowledgeReadStatement } from "../knowledge-read-worker.js";
 import { EvidenceStore } from "../../knowledge/evidence-store.js";
 import { KnowledgeRepository } from "../../knowledge/repository.js";
 import { importCasebook, importContextFacts } from "../../knowledge/importer.js";
@@ -237,7 +238,7 @@ function userProjectIds(userId: number): string[] {
 }
 
 /** Import histories can mention private files even when the operator is an administrator. */
-function canReadImportRun(store: ReturnType<typeof getKnowledgeStore>, userId:number, row:KnowledgeRow):boolean {
+function importRunMetadataAccess(userId:number, row:KnowledgeRow):boolean | "legacy" {
   const metadata=safeRows(()=>JSON.parse(String(row.batch_metadata_json ?? "{}")) as Record<string,unknown>,{});
   const sourceProjectId=metadata.sourceProjectId ? String(metadata.sourceProjectId) : undefined;
   if (sourceProjectId) return canReadProject(userId,sourceProjectId);
@@ -246,14 +247,35 @@ function canReadImportRun(store: ReturnType<typeof getKnowledgeStore>, userId:nu
   if (metadata.classification === "product") return true;
   // Older runs had no batch classification. Open them only once every
   // recorded source has an independently reviewed public classification.
-  const counts=store.db.prepare(`SELECT COUNT(*) AS total,SUM(CASE WHEN d.id IS NOT NULL AND d.lifecycle IN ('approved','verified') AND c.classification='product' THEN 1 ELSE 0 END) AS allowed
-    FROM knowledge_product_document_items i LEFT JOIN knowledge_documents d ON d.id=i.document_id LEFT JOIN knowledge_product_classifications c ON c.document_id=d.id WHERE i.run_id=?`).get(row.id) as {total:number;allowed:number|null};
-  return counts.total>0 && counts.total===counts.allowed;
+  return "legacy";
 }
 
-function listVisibleImportRuns(store:ReturnType<typeof getKnowledgeStore>,userId:number,limit:number,offset:number) {
+const legacyRunAccessSql = `SELECT EXISTS(SELECT 1 FROM knowledge_product_document_items WHERE run_id=?) AS has_items,
+  NOT EXISTS(SELECT 1 FROM knowledge_product_document_items i
+    LEFT JOIN knowledge_documents d ON d.id=i.document_id LEFT JOIN knowledge_product_classifications c ON c.document_id=d.id
+    WHERE i.run_id=? AND (d.id IS NULL OR d.lifecycle IS NULL OR d.lifecycle NOT IN ('approved','verified') OR c.classification IS NULL OR c.classification<>'product')) AS all_public`;
+
+async function visibleImportRuns(reply: FastifyReply, store:ReturnType<typeof getKnowledgeStore>,userId:number,rows:KnowledgeRow[]):Promise<KnowledgeRow[]> {
+  const legacy = rows.filter(row => importRunMetadataAccess(userId, row) === "legacy");
+  const checks = legacy.length ? await knowledgeRead(reply, store, legacy.map(row => ({ sql: legacyRunAccessSql, params: [row.id, row.id], mode: "get" }))) as Array<{has_items:number;all_public:number}> : [];
+  const allowed = new Set(legacy.filter((_, index) => checks[index]?.has_items && checks[index]?.all_public).map(row => String(row.id)));
+  return rows.filter(row => {
+    // Ownership, user access, and run metadata may have changed while the
+    // worker was reading. Recheck them before exposing the run.
+    const current = store.db.prepare("SELECT batch_metadata_json FROM knowledge_ingest_runs WHERE id=?").get(row.id) as KnowledgeRow | undefined;
+    if (!current || current.batch_metadata_json !== row.batch_metadata_json) return false;
+    const access = importRunMetadataAccess(userId, row);
+    return access === true || (access === "legacy" && allowed.has(String(row.id)));
+  });
+}
+
+async function canReadImportRun(reply:FastifyReply, store:ReturnType<typeof getKnowledgeStore>,userId:number,row:KnowledgeRow):Promise<boolean> {
+  return (await visibleImportRuns(reply,store,userId,[row])).length > 0;
+}
+
+async function listVisibleImportRuns(reply:FastifyReply,store:ReturnType<typeof getKnowledgeStore>,userId:number,limit:number,offset:number) {
   const rows=store.db.prepare("SELECT id,status,imported,skipped,failed,started_at,finished_at,source_commit,source_sha256,batch_metadata_json FROM knowledge_ingest_runs ORDER BY started_at DESC,id").all() as KnowledgeRow[];
-  const visible=rows.filter(row=>canReadImportRun(store,userId,row));
+  const visible=await visibleImportRuns(reply,store,userId,rows);
   return {runs:visible.slice(offset,offset+limit).map(({batch_metadata_json:_metadata,...row})=>row),page:{limit,offset,total:visible.length}};
 }
 
@@ -370,19 +392,35 @@ function safeRows<T>(work: () => T, fallback: T): T {
   try { return work(); } catch { return fallback; }
 }
 
-function knowledgeHealth(store: ReturnType<typeof getKnowledgeStore>) {
-  const fts = safeRows(() => Number((store.db.prepare("SELECT COUNT(*) AS count FROM knowledge_fts").get() as { count?: number }).count ?? 0), 0);
-  const vectors = safeRows(() => Number((store.db.prepare("SELECT COUNT(*) AS count FROM knowledge_embeddings").get() as { count?: number }).count ?? 0), 0);
+function captureHealth(store: ReturnType<typeof getKnowledgeStore>) {
   const { spoolPath:_spoolPath,drainingPath:_drainingPath,lastError:_lastError,lastDeadLetterError:_lastDeadLetterError,...spool } = relayEventSpoolHealth();
   const heartbeat = safeRows(() => store.db.prepare("SELECT last_seen_at,active_until FROM knowledge_consumer_registry WHERE consumer_name = ?").get("knowledge-capture") as { last_seen_at?: string; active_until?: string } | undefined, undefined);
   const workerStatus = heartbeat?.active_until && Date.parse(heartbeat.active_until) > Date.now() ? "running" : "stale_or_not_seen";
   return {
     database: { status: "available", checkedAt: new Date().toISOString() },
-    fts: { status: fts > 0 ? "ready" : "empty", indexedRows: fts },
-    vectors: { status: vectors > 0 ? "ready" : "disabled_or_empty", indexedRows: vectors },
     captureWorker: { status: workerStatus, owner: "remote-ops-mcp", lastSeenAt: heartbeat?.last_seen_at, activeUntil: heartbeat?.active_until },
     spool,
   };
+}
+
+async function knowledgeRead(reply: FastifyReply, store: ReturnType<typeof getKnowledgeStore>, statements: KnowledgeReadStatement[]): Promise<unknown[]> {
+  const controller = new AbortController();
+  const onClose = () => { if (!reply.raw.writableFinished) controller.abort(); };
+  reply.raw.once("close", onClose);
+  try { return await readKnowledgeInWorker(store.db, statements, controller.signal); }
+  finally { reply.raw.removeListener("close", onClose); }
+}
+
+function fullHealth(store: ReturnType<typeof getKnowledgeStore>, fts: number, vectors: number) {
+  return { ...captureHealth(store), fts: { status: fts > 0 ? "ready" : "empty", indexedRows: fts }, vectors: { status: vectors > 0 ? "ready" : "disabled_or_empty", indexedRows: vectors } };
+}
+
+async function knowledgeHealth(reply: FastifyReply, store: ReturnType<typeof getKnowledgeStore>) {
+  const [fts, vectors] = await knowledgeRead(reply, store, [
+    { sql: "SELECT COUNT(*) AS count FROM knowledge_fts", mode: "get", fallback: { count: 0 } },
+    { sql: "SELECT COUNT(*) AS count FROM knowledge_embeddings", mode: "get", fallback: { count: 0 } },
+  ]) as Array<{ count: number }>;
+  return fullHealth(store, Number(fts.count ?? 0), Number(vectors.count ?? 0));
 }
 
 function knowledgeReviewAllowed(store: ReturnType<typeof getKnowledgeStore>, userId: number): boolean {
@@ -847,11 +885,12 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     try {
       const { store, projectId } = resolveProject(request.user.id, (request.query as Record<string, unknown>).projectId);
       const counts = store.db.prepare("SELECT kind, lifecycle, COUNT(*) AS count FROM knowledge_documents WHERE project_id = ? GROUP BY kind,lifecycle ORDER BY kind,lifecycle").all(projectId);
-      const indexCoverage = store.db.prepare(`SELECT
+      const [indexCoverage] = await knowledgeRead(reply, store, [{ sql: `SELECT
         (SELECT COUNT(*) FROM knowledge_documents WHERE project_id = ?) AS documents,
         (SELECT COUNT(DISTINCT f.document_id) FROM knowledge_fts f JOIN knowledge_documents d ON d.id = f.document_id WHERE d.project_id = ?) AS indexedDocuments,
         (SELECT COUNT(*) FROM knowledge_facts WHERE project_id = ?) AS facts,
-        (SELECT COUNT(DISTINCT f.fact_id) FROM knowledge_facts_fts f JOIN knowledge_facts d ON d.id = f.fact_id WHERE d.project_id = ?) AS indexedFacts`).get(projectId, projectId, projectId, projectId) as Record<string, unknown>;
+        (SELECT COUNT(DISTINCT f.fact_id) FROM knowledge_facts_fts f JOIN knowledge_facts d ON d.id = f.fact_id WHERE d.project_id = ?) AS indexedFacts`, params: [projectId, projectId, projectId, projectId], mode: "get" }]) as Record<string, unknown>[];
+      resolveProject(request.user.id, projectId);
       const staleReasons: string[] = [];
       if (Number(indexCoverage.documents ?? 0) !== Number(indexCoverage.indexedDocuments ?? 0)) staleReasons.push("document_index_incomplete");
       if (Number(indexCoverage.facts ?? 0) !== Number(indexCoverage.indexedFacts ?? 0)) staleReasons.push("fact_index_incomplete");
@@ -872,7 +911,9 @@ export async function knowledgeRoutes(app: FastifyInstance) {
       const lastReview = safeRows(() => store.db.prepare("SELECT r.id,r.action,r.entity_type,r.entity_id,r.created_at FROM knowledge_reviews r JOIN knowledge_documents d ON d.id = r.document_id WHERE d.project_id = ? ORDER BY r.created_at DESC LIMIT 1").get(projectId), undefined);
       const lastIngest = request.user.isAdmin && knowledgeUserEnabled(request.user.id) ? safeRows(() => store.db.prepare("SELECT id,status,imported,skipped,failed,started_at,finished_at FROM knowledge_ingest_runs WHERE json_valid(batch_metadata_json) AND json_extract(batch_metadata_json,'$.classification')='product' ORDER BY started_at DESC LIMIT 1").get(), undefined) : undefined;
       const recentEvents = safeRows(() => store.db.prepare("SELECT id,type,occurred_at,job_id,deployment_id FROM relay_domain_events WHERE project_id = ? ORDER BY occurred_at DESC LIMIT 10").all(projectId), []);
-      return reply.send({ projectId, totals, counts, scope: { globalProductDocuments: globalProductCount, projectDocuments: counts.reduce((sum, item) => sum + Number(item.count ?? 0), 0) }, recent: { lastReview, lastIngest, events: recentEvents }, health: request.user.isAdmin && knowledgeUserEnabled(request.user.id) ? knowledgeHealth(store) : undefined, capture: { backlog, workerManagedBy: "remote-ops-mcp", checkedAt: new Date().toISOString() } });
+      const health = request.user.isAdmin && knowledgeUserEnabled(request.user.id) ? await knowledgeHealth(reply, store) : undefined;
+      resolveProject(request.user.id, projectId);
+      return reply.send({ projectId, totals, counts, scope: { globalProductDocuments: globalProductCount, projectDocuments: counts.reduce((sum, item) => sum + Number(item.count ?? 0), 0) }, recent: { lastReview, lastIngest, events: recentEvents }, health, capture: { backlog, workerManagedBy: "remote-ops-mcp", checkedAt: new Date().toISOString() } });
     } catch (error) { return sendError(reply, error, 400); }
   });
 
@@ -935,7 +976,9 @@ export async function knowledgeRoutes(app: FastifyInstance) {
       const paths = [`${stateRoot}/knowledge-event-spool.jsonl.dead-letter`, `${stateRoot}/knowledge-capture-dead-letter.jsonl`];
       void paths;
       const deadLetters = readDeadLetters(store, 20).filter(item => String(item.projectId ?? "") === projectId).map(({ sourcePath: _sourcePath, ...item }) => item);
-      return reply.send({ projectId, health: knowledgeHealth(store), deadLetters: deadLetters.slice(-50), checkedAt: new Date().toISOString() });
+      const health = await knowledgeHealth(reply, store);
+      resolveProject(request.user.id, projectId);
+      return reply.send({ projectId, health, deadLetters: deadLetters.slice(-50), checkedAt: new Date().toISOString() });
     } catch (error) { return sendError(reply, error, 400); }
   });
 
@@ -943,7 +986,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     try {
       const { store } = resolveProject(request.user.id, (request.query as Record<string, unknown>).projectId);
       const limit = parseBoundedInt((request.query as Record<string, unknown>).limit, 50, 1, 200);
-      return reply.send(listVisibleImportRuns(store,request.user.id,limit,0));
+      return reply.send(await listVisibleImportRuns(reply,store,request.user.id,limit,0));
     } catch (error) { return sendError(reply, error, 400); }
   });
 
@@ -1316,8 +1359,14 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     where.push("EXISTS (SELECT 1 FROM knowledge_product_classifications pc WHERE pc.document_id=d.id AND pc.classification='product')");
     const sortColumn = ({ updatedAt: "d.updated_at", title: "d.title", version: "p.version", sourcePath: "p.source_path" } as Record<string, string>)[queryValue(query, "sort") ?? "updatedAt"] ?? "d.updated_at";
     const order = String(queryValue(query, "order") ?? "desc").toLowerCase() === "asc" ? "ASC" : "DESC";
-    const rows = store.db.prepare(`SELECT d.id,d.title,d.body,d.lifecycle,d.project_id,d.project_name_snapshot,d.samplemanager_version,d.solution,d.module,d.environment,d.source_locator,d.source_commit,d.source_sha256,d.created_at,d.updated_at,p.document_family_id,p.document_type,p.language,p.authority,p.source_path,p.version,p.sections_json,p.metadata_json,p.diff_review_status,p.diff_reviewed_at,p.topic_group_id,p.engine_external_document_id,p.engine_knowledge_base_id,p.engine_chunk_ids_json,p.engine_status,p.engine_parse_status,p.engine_verified_at,p.engine_model_provenance_json,p.engine_failure_code,p.engine_failure_message,p.engine_attempt_count,p.engine_published_at,p.engine_deprecated_at,p.engine_updated_at,(SELECT COUNT(*) FROM knowledge_chunks c WHERE c.document_id=d.id) AS chunk_count FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id WHERE ${where.join(" AND ")} ORDER BY ${sortColumn} ${order} LIMIT ? OFFSET ?`).all(...params, limit, offset) as KnowledgeRow[];
-    const total = store.db.prepare(`SELECT COUNT(*) AS count FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id WHERE ${where.join(" AND ")}`).get(...params) as { count?: number };
+    const countOnly = parseBoolean(query.countOnly);
+    const statements: KnowledgeReadStatement[] = [
+      { sql: `SELECT COUNT(*) AS count FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id WHERE ${where.join(" AND ")}`, params, mode: "get" },
+    ];
+    if (!countOnly) statements.push({ sql: `SELECT d.id,d.title,d.body,d.lifecycle,d.project_id,d.project_name_snapshot,d.samplemanager_version,d.solution,d.module,d.environment,d.source_locator,d.source_commit,d.source_sha256,d.created_at,d.updated_at,p.document_family_id,p.document_type,p.language,p.authority,p.source_path,p.version,p.metadata_json,p.diff_review_status,p.diff_reviewed_at,p.topic_group_id,p.engine_external_document_id,p.engine_knowledge_base_id,p.engine_chunk_ids_json,p.engine_status,p.engine_parse_status,p.engine_verified_at,p.engine_model_provenance_json,p.engine_failure_code,p.engine_failure_message,p.engine_attempt_count,p.engine_published_at,p.engine_deprecated_at,p.engine_updated_at,(SELECT COUNT(*) FROM knowledge_chunks c WHERE c.document_id=d.id) AS chunk_count FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id WHERE ${where.join(" AND ")} ORDER BY ${sortColumn} ${order} LIMIT ? OFFSET ?`, params: [...params, limit, offset], mode: "all" });
+    const [total, resultRows] = await knowledgeRead(reply, store, statements) as [{ count?: number }, KnowledgeRow[] | undefined];
+    if (!knowledgeUserEnabled(request.user.id)) return reply.status(403).send({ error: "Product Knowledge access denied" });
+    const rows = (resultRows ?? []).filter(row => Boolean(store.db.prepare("SELECT 1 FROM knowledge_documents d JOIN knowledge_product_classifications c ON c.document_id=d.id WHERE d.id=? AND d.lifecycle IN ('approved','verified') AND c.classification='product'").get(row.id)));
     return reply.send({ documents: rows.map((row) => ({ ...safeDocument(row, false, undefined, store.getScopeBinding(String(row.id))), chunkCount: Number(row.chunk_count ?? 0), lastIndexedAt: row.updated_at })), page: { limit, offset, total: Number(total.count ?? 0) } });
   });
 
@@ -1346,13 +1395,13 @@ export async function knowledgeRoutes(app: FastifyInstance) {
 
   app.get("/api/knowledge/product-documents/imports", { onRequest: [app.authenticate] }, async (request, reply) => {
     const store = getKnowledgeStore(); const query = request.query as Record<string, unknown>; const limit = parseBoundedInt(query.limit, 100, 1, 500); const offset = parseBoundedInt(query.offset, 0, 0, 1_000_000);
-    return reply.send(listVisibleImportRuns(store,request.user.id,limit,offset));
+    return reply.send(await listVisibleImportRuns(reply,store,request.user.id,limit,offset));
   });
 
   app.get("/api/knowledge/product-documents/imports/:id", { onRequest: [app.authenticate] }, async (request, reply) => {
     const id = String((request.params as { id: string }).id); const store = getKnowledgeStore();
     const found = store.db.prepare("SELECT id,status,imported,skipped,failed,started_at,finished_at,source_commit,source_sha256,batch_metadata_json FROM knowledge_ingest_runs WHERE id=?").get(id) as KnowledgeRow | undefined;
-    if (!found || !canReadImportRun(store,request.user.id,found)) return reply.status(404).send({ error: "Ingest run not found" });
+    if (!found || !await canReadImportRun(reply,store,request.user.id,found)) return reply.status(404).send({ error: "Ingest run not found" });
     const {batch_metadata_json:_metadata,...run}=found;
     const items = safeRows(() => store.db.prepare("SELECT id,relative_path,document_id,status,source_sha256,warning,error,created_at,updated_at FROM knowledge_product_document_items WHERE run_id=? ORDER BY relative_path").all(id), []);
     return reply.send({ run, items });
@@ -1373,7 +1422,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
     const id = String((request.params as { id: string }).id); const store = getKnowledgeStore();
     const run = store.db.prepare("SELECT id,source_root,batch_metadata_json FROM knowledge_ingest_runs WHERE id=?").get(id) as KnowledgeRow | undefined;
-    if (!run?.source_root || !canReadImportRun(store,request.user.id,run)) return reply.status(404).send({ error: "Retry source is unavailable" });
+    if (!run?.source_root || !await canReadImportRun(reply,store,request.user.id,run)) return reply.status(404).send({ error: "Retry source is unavailable" });
     try {
       const metadata = safeRows(() => JSON.parse(String(run.batch_metadata_json ?? "{}")), {}) as Record<string, unknown>;
       const key = idempotencyKey(request) ?? `retry:${id}`;
@@ -1444,7 +1493,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
   app.get("/api/knowledge/operations/capture", { onRequest: [app.authenticate] }, async (request, reply) => {
     try {
       const query = request.query as Record<string, unknown>; const store = getKnowledgeStore(); const projectId = query.projectId ? resolveProject(request.user.id, query.projectId).projectId : undefined;
-      const health = knowledgeHealth(store); const backlog = safeRows(() => store.consumerBacklog("knowledge-capture"), { count: 0 }); const owned=userProjectIds(request.user.id); const deadLetters = readDeadLetters(store, 100).filter(item=>owned.includes(String(item.projectId ?? "")));
+      const health = captureHealth(store); const backlog = safeRows(() => store.consumerBacklog("knowledge-capture"), { count: 0 }); const owned=userProjectIds(request.user.id); const deadLetters = readDeadLetters(store, 100).filter(item=>owned.includes(String(item.projectId ?? "")));
       const heartbeat = health.captureWorker;
       const status = health.database.status !== "available" ? "Unavailable" : health.spool.degraded || heartbeat.status !== "running" ? "Degraded" : "Available";
       return reply.send({ status, projectId, checkedAt: new Date().toISOString(), capture: { lastSuccessAt: heartbeat.lastSeenAt, lastError: health.spool.lastDrainErrorClass, lastErrorAt: health.spool.lastDrainErrorAt, consecutiveFailures: Number(health.spool.failedWrites ?? 0) + Number(health.spool.drainFailures ?? 0) }, backlog, spool:health.spool, deadLetterCount: deadLetters.length, deadLetters: deadLetters.slice(-50), diagnostics: [heartbeat.status !== "running" ? "remote-ops-mcp heartbeat is stale or not seen" : undefined, projectId ? undefined : "Project filter not selected; showing shared capture status"].filter(Boolean) });
@@ -1520,7 +1569,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
       const evidenceForEvent = eventProjectId && event ? Number((store.db.prepare("SELECT COUNT(*) AS count FROM knowledge_evidence WHERE project_id=? AND deleted_at IS NULL AND (source_locator LIKE ? OR source_locator LIKE ? OR source_locator LIKE ?)").get(eventProjectId, `%${String((event as KnowledgeRow).id)}%`, `%${String((event as KnowledgeRow).job_id ?? "__no_job__")}%`, `%${String((event as KnowledgeRow).deployment_id ?? "__no_deployment__")}%`) as { count?: number }).count ?? 0) : 0;
       const eventSummary = event ? { id: (event as KnowledgeRow).id, type: (event as KnowledgeRow).type, occurredAt: (event as KnowledgeRow).occurred_at, projectId: (event as KnowledgeRow).project_id, jobId: (event as KnowledgeRow).job_id, deploymentId: (event as KnowledgeRow).deployment_id } : undefined;
       const pipelineComplete=Boolean(event) && (!(classified?.captureCandidate || classified?.storeObservation) || observationForEvent>0);
-      return { ok:pipelineComplete, readOnly: true, event: eventSummary, classification: classified, checks: { knowledgeDb: true, eventStore: Boolean(event), candidateProjection: candidateCount, evidenceProjection: evidenceCount, candidateForEvent, observationForEvent,evidenceForEvent,pipelineComplete, spool: knowledgeHealth(store).spool } };
+      return { ok:pipelineComplete, readOnly: true, event: eventSummary, classification: classified, checks: { knowledgeDb: true, eventStore: Boolean(event), candidateProjection: candidateCount, evidenceProjection: evidenceCount, candidateForEvent, observationForEvent,evidenceForEvent,pipelineComplete, spool: captureHealth(store).spool } };
     }, body.data);
     store.audit({ actorId: request.user.id, projectId, action: "knowledge.operations.capture_smoke_test", entityType: "capture", entityId: String((result as any).event?.id ?? "none"), details: { readOnly: true } });
     return reply.send(result);
@@ -1528,24 +1577,30 @@ export async function knowledgeRoutes(app: FastifyInstance) {
 
   app.get("/api/knowledge/operations/ingest-runs", { onRequest: [app.authenticate] }, async (request, reply) => {
     const store = getKnowledgeStore(); if (!request.user.isAdmin && !knowledgeReadAllowed(store, request.user.id)) return reply.status(403).send({ error: "Knowledge access denied" }); const query = request.query as Record<string, unknown>; const limit = parseBoundedInt(query.limit, 100, 1, 500); const offset = parseBoundedInt(query.offset, 0, 0, 1_000_000);
-    return reply.send(listVisibleImportRuns(store,request.user.id,limit,offset));
+    return reply.send(await listVisibleImportRuns(reply,store,request.user.id,limit,offset));
   });
 
   app.get("/api/knowledge/operations/ingest-runs/:id", { onRequest: [app.authenticate] }, async (request, reply) => {
-    const id = String((request.params as { id: string }).id); const store = getKnowledgeStore(); if (!request.user.isAdmin && !knowledgeReadAllowed(store, request.user.id)) return reply.status(403).send({ error: "Knowledge access denied" }); const found = store.db.prepare("SELECT id,status,imported,skipped,failed,started_at,finished_at,source_commit,source_sha256,batch_metadata_json FROM knowledge_ingest_runs WHERE id=?").get(id) as KnowledgeRow | undefined; if (!found || !canReadImportRun(store,request.user.id,found)) return reply.status(404).send({ error: "Ingest run not found" }); const {batch_metadata_json:_metadata,...run}=found;
+    const id = String((request.params as { id: string }).id); const store = getKnowledgeStore(); if (!request.user.isAdmin && !knowledgeReadAllowed(store, request.user.id)) return reply.status(403).send({ error: "Knowledge access denied" }); const found = store.db.prepare("SELECT id,status,imported,skipped,failed,started_at,finished_at,source_commit,source_sha256,batch_metadata_json FROM knowledge_ingest_runs WHERE id=?").get(id) as KnowledgeRow | undefined; if (!found || !await canReadImportRun(reply,store,request.user.id,found)) return reply.status(404).send({ error: "Ingest run not found" }); const {batch_metadata_json:_metadata,...run}=found;
     return reply.send({ run, items: safeRows(() => store.db.prepare("SELECT id,relative_path,document_id,status,source_sha256,warning,error,created_at,updated_at FROM knowledge_product_document_items WHERE run_id=? ORDER BY relative_path").all(id), []), diffs: safeRows(() => store.db.prepare("SELECT id,document_id,against_document_id,review_status,reviewed_by,reviewed_at,created_at,updated_at FROM knowledge_product_document_revisions WHERE document_id IN (SELECT document_id FROM knowledge_product_document_items WHERE run_id=?) OR against_document_id IN (SELECT document_id FROM knowledge_product_document_items WHERE run_id=?)").all(id, id), []) });
   });
 
   app.post("/api/knowledge/operations/ingest-runs/:id/retry", { onRequest: [app.authenticate] }, async (request, reply) => {
     if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
-    const id = String((request.params as { id: string }).id); const store = getKnowledgeStore(); const run = store.db.prepare("SELECT id,source_root,batch_metadata_json FROM knowledge_ingest_runs WHERE id=?").get(id) as KnowledgeRow | undefined; if (!run?.source_root || !canReadImportRun(store,request.user.id,run)) return reply.status(404).send({ error: "Retry source is unavailable" });
+    const id = String((request.params as { id: string }).id); const store = getKnowledgeStore(); const run = store.db.prepare("SELECT id,source_root,batch_metadata_json FROM knowledge_ingest_runs WHERE id=?").get(id) as KnowledgeRow | undefined; if (!run?.source_root || !await canReadImportRun(reply,store,request.user.id,run)) return reply.status(404).send({ error: "Retry source is unavailable" });
     const metadata = safeRows(() => JSON.parse(String(run.batch_metadata_json ?? "{}")), {}) as Record<string, unknown>; const key = idempotencyKey(request) ?? `retry:${id}`;
     const report = replayOrRun(store, request.user.id, "operations:ingest-retry", key, () => enqueueProductImport(store, { root: String(run.source_root), sampleManagerVersion: String(metadata.sampleManagerVersion ?? ""), product: metadata.product ? String(metadata.product) : undefined, solution: metadata.solution ? String(metadata.solution) : undefined, module: metadata.module ? String(metadata.module) : undefined, language: metadata.language ? String(metadata.language) : undefined, authority: metadata.authority ? String(metadata.authority) : undefined, documentFamilyId: metadata.documentFamilyId ? String(metadata.documentFamilyId) : undefined, manifestPath: metadata.manifestPath ? String(metadata.manifestPath) : undefined, classification: metadata.classification === "product" || metadata.classification === "project" ? metadata.classification : undefined, sourceProjectId: metadata.sourceProjectId ? String(metadata.sourceProjectId) : undefined, idempotencyKey: key }), { id });
     store.audit({ actorId: request.user.id, action: "knowledge.operations.ingest_retry", entityType: "ingest_run", entityId: id, details: { retryRunId: report.id } }); return reply.status(202).send(report);
   });
 
   app.get("/api/knowledge/operations/index", { onRequest: [app.authenticate] }, async (_request, reply) => {
-    const store = getKnowledgeStore(); const health = knowledgeHealth(store); const coverage = safeRows(() => store.db.prepare("SELECT (SELECT COUNT(*) FROM knowledge_documents) AS documents,(SELECT COUNT(DISTINCT document_id) FROM knowledge_fts) AS indexedDocuments,(SELECT COUNT(*) FROM knowledge_facts) AS facts,(SELECT COUNT(DISTINCT fact_id) FROM knowledge_facts_fts) AS indexedFacts").get() as Record<string, unknown>, { documents: 0, indexedDocuments: 0, facts: 0, indexedFacts: 0 }) as Record<string, unknown>;
+    const store = getKnowledgeStore();
+    const [fts, other] = await knowledgeRead(reply, store, [
+      { sql: "SELECT COUNT(*) AS indexedRows,COUNT(DISTINCT document_id) AS indexedDocuments FROM knowledge_fts", mode: "get", fallback: { indexedRows: 0, indexedDocuments: 0 } },
+      { sql: "SELECT (SELECT COUNT(*) FROM knowledge_documents) AS documents,(SELECT COUNT(*) FROM knowledge_facts) AS facts,(SELECT COUNT(DISTINCT fact_id) FROM knowledge_facts_fts) AS indexedFacts,(SELECT COUNT(*) FROM knowledge_embeddings) AS vectors", mode: "get", fallback: { documents: 0, facts: 0, indexedFacts: 0, vectors: 0 } },
+    ]) as Array<Record<string, number>>;
+    const coverage = { documents: other.documents, indexedDocuments: fts.indexedDocuments, facts: other.facts, indexedFacts: other.indexedFacts };
+    const health = fullHealth(store, fts.indexedRows, other.vectors);
     return reply.send({ index: { ...coverage, stale: Number((coverage as any).documents) !== Number((coverage as any).indexedDocuments) || Number((coverage as any).facts) !== Number((coverage as any).indexedFacts), lastRebuild: safeRows(() => store.db.prepare("SELECT occurred_at,details_json FROM knowledge_audit WHERE action IN ('knowledge.reindex','knowledge.operations.index_rebuild') ORDER BY occurred_at DESC LIMIT 1").get(), undefined) }, providers: knowledgeProviderSummary(store), health });
   });
 
@@ -1803,21 +1858,28 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     const query = request.query as Record<string, unknown>;
     const limit = parseBoundedInt(query.limit, 50, 1, 200), offset = parseBoundedInt(query.offset, 0, 0, 1000000);
     const store = getKnowledgeStore();
-    const sources = `SELECT d.id,d.title,COALESCE(d.project_id,(SELECT s.source_project_id FROM knowledge_scope_bindings s WHERE s.document_id=d.id AND s.source_project_id IS NOT NULL ORDER BY s.updated_at DESC LIMIT 1)) AS project_id,'relay_local' AS provider,d.lifecycle AS publication_status
+    const sources = `SELECT d.id,d.title,d.project_id,'relay_local' AS provider,d.lifecycle AS publication_status
       FROM knowledge_documents d WHERE d.kind='product_document'
       UNION ALL SELECT w.id,w.title,w.project_id,'weknora',w.status FROM knowledge_weknora_documents w
       WHERE NOT EXISTS (SELECT 1 FROM knowledge_migration_documents m JOIN knowledge_documents d ON d.id=m.local_document_id WHERE m.document_id=w.id)`;
     const from = `FROM (${sources}) source LEFT JOIN knowledge_product_classifications c ON c.document_id=source.id`;
-    const report = store.db.transaction(() => {
-      const counts = store.db.prepare(`SELECT COUNT(*) AS total,
+    const summaryOnly = parseBoolean(query.summaryOnly);
+    const statements: KnowledgeReadStatement[] = [
+      { sql: `SELECT COUNT(*) AS total,
         SUM(CASE WHEN c.classification IS NULL OR c.classification='pending' THEN 1 ELSE 0 END) AS pending,
         SUM(CASE WHEN c.classification='product' THEN 1 ELSE 0 END) AS product,
-        SUM(CASE WHEN c.classification='project' THEN 1 ELSE 0 END) AS project ${from}`).get() as Record<string, number | null>;
-      const documents = store.db.prepare(`SELECT source.id,source.title,source.project_id,source.provider,source.publication_status,
+        SUM(CASE WHEN c.classification='project' THEN 1 ELSE 0 END) AS project ${from}`, mode: "get" },
+    ];
+    if (!summaryOnly) statements.push({ sql: `WITH page AS MATERIALIZED (SELECT source.id,source.title,source.project_id,source.provider,source.publication_status,
         COALESCE(c.classification,'pending') AS classification,c.reviewed_by,c.reason,c.updated_at AS classified_at ${from}
-        ORDER BY CASE WHEN c.classification IS NULL OR c.classification='pending' THEN 0 ELSE 1 END,source.title,source.id LIMIT ? OFFSET ?`).all(limit, offset);
-      return { totals: { total: counts.total ?? 0, pending: counts.pending ?? 0, product: counts.product ?? 0, project: counts.project ?? 0 }, documents };
-    })();
+        ORDER BY CASE WHEN c.classification IS NULL OR c.classification='pending' THEN 0 ELSE 1 END,source.title,source.id LIMIT ? OFFSET ?)
+        SELECT page.id,page.title,CASE WHEN page.provider='relay_local' THEN COALESCE(page.project_id,(SELECT s.source_project_id FROM knowledge_scope_bindings s WHERE s.document_id=page.id AND s.source_project_id IS NOT NULL ORDER BY s.updated_at DESC LIMIT 1)) ELSE page.project_id END AS project_id,
+          page.provider,page.publication_status,page.classification,page.reviewed_by,page.reason,page.classified_at FROM page
+        ORDER BY CASE WHEN page.classification='pending' THEN 0 ELSE 1 END,page.title,page.id`, params: [limit, offset], mode: "all" });
+    const [counts, documents] = await knowledgeRead(reply, store, statements) as [Record<string, number | null>, KnowledgeRow[] | undefined];
+    const currentUser = db.select({ isAdmin: users.isAdmin, enabled: users.knowledgeEnabled }).from(users).where(eq(users.id, request.user.id)).get();
+    if (!currentUser?.isAdmin || !currentUser.enabled) return reply.status(403).send({ error: "Authorized administrator access is required" });
+    const report = { totals: { total: counts.total ?? 0, pending: counts.pending ?? 0, product: counts.product ?? 0, project: counts.project ?? 0 }, documents: documents ?? [] };
     return reply.send({ ...report, page: { limit, offset, total: report.totals.total }, generatedAt: new Date().toISOString() });
   });
   app.get("/api/knowledge/product-classifications/:id/preview", { onRequest: [app.authenticate] }, async (request, reply) => {

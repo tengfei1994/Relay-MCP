@@ -1,0 +1,107 @@
+import { createRequire } from "node:module";
+import { Worker } from "node:worker_threads";
+import type Database from "better-sqlite3";
+
+/** Only server-created, parameterized read statements may be sent to this worker. */
+export interface KnowledgeReadStatement {
+  sql: string;
+  params?: unknown[];
+  mode: "get" | "all";
+  fallback?: unknown;
+}
+
+const sqliteModule = createRequire(import.meta.url).resolve("better-sqlite3");
+const workerSource = `
+  const { parentPort, workerData } = require('node:worker_threads');
+  const Database = require(workerData.sqliteModule);
+  let db;
+  try {
+    db = new Database(workerData.path, { readonly: true, fileMustExist: true, timeout: 5000 });
+    db.pragma('query_only = ON');
+    const results = db.transaction(() => workerData.statements.map(statement => {
+      try { return db.prepare(statement.sql)[statement.mode](...(statement.params || [])); }
+      catch (error) { if ('fallback' in statement) return statement.fallback; throw error; }
+    }))();
+    parentPort.postMessage({ ok: true, results });
+  } catch (error) {
+    parentPort.postMessage({ ok: false, message: String(error.message || error) });
+  } finally { if (db) db.close(); }
+`;
+
+interface Job {
+  path: string;
+  statements: KnowledgeReadStatement[];
+  signal?: AbortSignal;
+  resolve: (value: unknown[]) => void;
+  reject: (reason: Error) => void;
+  abort?: () => void;
+}
+
+// Limit concurrent scans so navigation or repeated refreshes cannot start an
+// unbounded number of SQLite readers on a large database.
+const maxWorkers = 2;
+const queue: Job[] = [];
+let active = 0;
+
+function aborted(): Error { return Object.assign(new Error("Knowledge read cancelled"), { name: "AbortError" }); }
+
+function startNext(): void {
+  while (active < maxWorkers && queue.length) {
+    const job = queue.shift()!;
+    if (job.signal?.aborted) { job.signal.removeEventListener("abort", job.abort!); job.reject(aborted()); continue; }
+    job.signal?.removeEventListener("abort", job.abort!);
+    active++;
+    let worker: Worker;
+    // The worker uses plain CommonJS and needs no loader flags. Inheriting
+    // --input-type=module breaks require on Node 20; some parent flags are not
+    // even permitted in worker execArgv.
+    try { worker = new Worker(workerSource, { eval: true, execArgv: [], workerData: { sqliteModule, path: job.path, statements: job.statements } }); }
+    catch (error) { active--; job.reject(error instanceof Error ? error : new Error("Knowledge read worker could not start")); continue; }
+    let settled = false;
+    const finish = (error?: Error, value?: unknown[]) => {
+      if (settled) return;
+      settled = true;
+      job.signal?.removeEventListener("abort", job.abort!);
+      if (error) job.reject(error); else job.resolve(value!);
+    };
+    job.abort = () => { finish(aborted()); void worker.terminate(); };
+    job.signal?.addEventListener("abort", job.abort, { once: true });
+    worker.once("message", (message: { ok: boolean; results?: unknown[]; message?: string }) => {
+      if (message.ok) finish(undefined, message.results);
+      else finish(new Error(message.message ?? "Knowledge read failed"));
+    });
+    worker.once("error", error => finish(error));
+    worker.once("exit", code => {
+      if (!settled) finish(new Error(`Knowledge read worker exited (${code})`));
+      active--;
+      startNext();
+    });
+  }
+}
+
+export function readKnowledgeInWorker(db: Database.Database, statements: KnowledgeReadStatement[], signal?: AbortSignal): Promise<unknown[]> {
+  if (signal?.aborted) return Promise.reject(aborted());
+  // In-memory databases are connection-local; a second connection cannot see
+  // them. This path is useful for small tests and preserves their semantics.
+  if (db.memory) {
+    try {
+      return Promise.resolve(db.transaction(() => statements.map(statement => {
+        try { return db.prepare(statement.sql)[statement.mode](...(statement.params ?? [])); }
+        catch (error) { if ("fallback" in statement) return statement.fallback; throw error; }
+      }))());
+    } catch (error) { return Promise.reject(error); }
+  }
+  return new Promise((resolve, reject) => {
+    const job: Job = { path: db.name, statements, signal, resolve, reject };
+    job.abort = () => {
+      const index = queue.indexOf(job);
+      if (index >= 0) queue.splice(index, 1);
+      signal?.removeEventListener("abort", job.abort!);
+      reject(aborted());
+    };
+    signal?.addEventListener("abort", job.abort, { once: true });
+    queue.push(job);
+    // Replace the queued abort handler when the job starts.
+    startNext();
+  });
+}

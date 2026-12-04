@@ -59,6 +59,11 @@ Copy `RelayAgent.Client.exe` to the target server. Start it normally to open the
 - Agent token
 
 Then click Save, Install Service, and Start.
+Use the Relay server base address without a trailing `/mcp` or `/api` path.
+The connection test checks the Agent's authenticated status without claiming a job.
+It reports whether the service has checked in, and identifies unexpected HTML,
+authentication failures, and other invalid responses. No token is included in
+the diagnostics.
 If the service already exists, Install Service updates its executable path
 instead of trying to create a duplicate service.
 

@@ -138,7 +138,7 @@ namespace RelayAgent.Service
                     "",
                     token))
                 {
-                    await EnsureSuccessAsync(response, "heartbeat");
+                    await AgentProtocol.ValidateHeartbeatAsync(response, config.AgentId);
                     RecordHeartbeat();
                 }
             }
@@ -168,16 +168,9 @@ namespace RelayAgent.Service
                 "",
                 token))
             {
-                if (!response.IsSuccessStatusCode)
+                var job = await AgentProtocol.ReadJobAsync<AgentJob>(response);
+                if (job != null)
                 {
-                    return;
-                }
-
-                var body = await response.Content.ReadAsStringAsync();
-                if (!string.IsNullOrWhiteSpace(body))
-                {
-                    var serializer = new JavaScriptSerializer();
-                    var job = serializer.Deserialize<AgentJob>(body);
                     if (job != null && !string.IsNullOrWhiteSpace(job.jobId))
                     {
                         Log("Claimed job " + job.jobId + " kind=" + job.kind);
@@ -620,7 +613,7 @@ namespace RelayAgent.Service
                     jobId,
                     token))
                 {
-                    await EnsureSuccessAsync(response, "job event");
+                    await AgentProtocol.ValidateAcknowledgementAsync(response, "Job event");
                 }
             }
         }
@@ -649,19 +642,9 @@ namespace RelayAgent.Service
                     jobId,
                     token))
                 {
-                    await EnsureSuccessAsync(response, "job result");
+                    await AgentProtocol.ValidateAcknowledgementAsync(response, "Job result");
                 }
             }
-        }
-
-        private static async Task EnsureSuccessAsync(HttpResponseMessage response, string operation)
-        {
-            if (response.IsSuccessStatusCode)
-            {
-                return;
-            }
-            var body = await response.Content.ReadAsStringAsync();
-            throw new HttpRequestException(operation + " returned " + (int)response.StatusCode + " " + response.ReasonPhrase + ": " + body);
         }
 
         private static void Log(string message)

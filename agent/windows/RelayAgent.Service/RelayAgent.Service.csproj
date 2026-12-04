@@ -30,6 +30,9 @@
     <Compile Include="..\RelayAgent.Shared\AgentConfig.cs">
       <Link>AgentConfig.cs</Link>
     </Compile>
+    <Compile Include="..\RelayAgent.Shared\AgentProtocol.cs">
+      <Link>AgentProtocol.cs</Link>
+    </Compile>
     <Compile Include="..\RelayAgent.Shared\HttpAuditStore.cs">
       <Link>HttpAuditStore.cs</Link>
     </Compile>

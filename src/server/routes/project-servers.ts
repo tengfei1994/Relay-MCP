@@ -235,7 +235,8 @@ export async function projectServerRoutes(app: FastifyInstance) {
         .get();
       if (!project) return reply.status(404).send({ error: "Project not found" });
 
-      db.delete(projectServers).where(eq(projectServers.id, Number(linkId))).run();
+      const deleted = db.delete(projectServers).where(and(eq(projectServers.id, Number(linkId)), eq(projectServers.projectId, project.id))).run();
+      if (!deleted.changes) return reply.status(404).send({ error: "Server link not found" });
       return reply.send({ ok: true });
     }
   );

@@ -4,6 +4,15 @@
 
 Relay MCP 通过 `/mcp` endpoint 暴露一组工具。本页只讲分类和选用思路；工具的准确名称、参数 schema 和注解，以运行时 `tools/list` 与 `src/shared/tool-catalog.ts` 为准。
 
+## MCP Access Token 权限（只读 / 读写）
+
+MCP Access Token 支持两种操作权限，与已有的 Project、Server、Environment 及 Knowledge 授权共同生效，由服务端统一强制执行（不依赖前端或客户端隐藏工具），且不改变 Windows Agent Token 的用途：
+
+- **`read_only`（只读）**：允许在现有 Project、Server、Environment 与 Knowledge 授权范围内调用明确归类为只读（`access: "read-only"`）的查询、检查和读取工具；拒绝所有会修改状态、写入工作区/远端文件、创建/上传/部署/重启/取消任务、提交 Memory 候选或执行任意命令/SQL 的工具，在操作发生前即返回明确的权限错误并记录 `tool_permission_denied` 审计事件。只读 Token 不能启用项目创建权限，且即使是管理员签发的只读 Token 也同样受此约束。
+- **`read_write`（读写）**：允许在既有授权范围内调用读写工具，但仍须遵守 Project 范围、Allowed Servers、Environment、项目创建开关及用户级权限限制。
+- **默认安全策略（Fail-closed）**：工具的只读/写分类统一由 `src/shared/tool-catalog.ts` 的 `access` 字段定义（与 `/api/tools` 共用同一权威来源）。任何未显式标记为 `"read-only"` 的工具、行为不明确的工具或可执行任意命令/任意 SQL 的工具（如 `relay_exec_remote*`、`exec_remote*`、`samplemanager_sql_query`、`samplemanager_sql_execute_file`、`download_remote_file`、`playwright_artifact_download`、`cleanup_workspace_staging` 等），均默认按写操作处理。
+- **实时生效与兼容迁移**：编辑 Token 权限后，变更立即对后续 MCP 请求及关联的待上传传输会话生效，无需重新签发 Token。数据库升级时会自动为 `mcp_tokens` 增加 `permission` 列，并将存量 MCP Access Token 兼容迁移为 `read_write`；管理员或用户可随时在管理界面将存量 Token 切换为 `read_only`。
+
 ## 分类总览
 
 | 分类 | 解决什么问题 | 典型工具 |
@@ -57,7 +66,7 @@ Workspace 指 Relay 侧的 Project 工作区，不是 AI 助手本机路径；�
 
 - **能力与就绪**：`samplemanager_capabilities`、`samplemanager_instance_preflight`、`samplemanager_recent_errors`。
 - **只读诊断与校验**：`samplemanager_diagnose`、`samplemanager_impact_analysis`、`samplemanager_vgl_inspect_entrypoint`、`samplemanager_validate_form_task_contract`、`samplemanager_entity_inspect`、`samplemanager_lab_method_lint`、`samplemanager_plate_plan_validate`、`samplemanager_enh_inspect`、`samplemanager_enh_validate_configuration`、`samplemanager_workflow_export` / `_validate` / `_compare`、`samplemanager_inspect_assembly_type`、`samplemanager_inspect_deployment_runtime`。
-- **数据库**：只读 `samplemanager_table_schema`、`samplemanager_entity_schema`、`samplemanager_sql_query`、`samplemanager_read_query_artifact`；变更类 `samplemanager_sql_execute_file`、`samplemanager_sql_mutation`、`samplemanager_apply_change_set`、`samplemanager_table_loader`、`samplemanager_convert_tables`、`samplemanager_create_entity_definition`。
+- **数据库**：只读 `samplemanager_table_schema`、`samplemanager_entity_schema`、`samplemanager_read_query_artifact`；可执行任意 SQL 或变更类（需 `read_write` 权限）`samplemanager_sql_query`、`samplemanager_sql_execute_file`、`samplemanager_sql_mutation`、`samplemanager_apply_change_set`、`samplemanager_table_loader`、`samplemanager_convert_tables`、`samplemanager_create_entity_definition`。
 - **构建与部署**：`samplemanager_discover_build_tools`、`samplemanager_build_dotnet`、`samplemanager_build_deploy_assembly`、`samplemanager_create_deployment_manifest`、`samplemanager_deployment_start` / `_status` / `_finish`、`samplemanager_deploy_file`、`samplemanager_deploy_table_loader_package`、`samplemanager_restart_instance`、`samplemanager_clear_form_cache`、`samplemanager_restore_backup`。
 - **命令与工具**：`samplemanager_run_command`、`samplemanager_run_utility`（仅限 allowlist）。
 
@@ -74,5 +83,5 @@ SQL 默认只读；mutation 必须显式调用，并支持 dry run、备份和 b
 ## 命名约定与扩展
 
 - `relay_` 前缀是首选命名空间；`exec_remote`、`exec_remote_powershell`、`exec_remote_script` 是兼容旧调用的 legacy 别名。`relay_core_tools` 返回稳定的首选工具和别名。
-- 新增工具必须放入 `src/mcp/tools/` 下相应的域 registrar，并在 `src/shared/tool-catalog.ts` 登记分类与描述。
+- 新增工具必须放入 `src/mcp/tools/` 下相应的域 registrar，并在 `src/shared/tool-catalog.ts` 登记分类、访问级别（`access: "read-only" | "mutation"`）与描述；未显式登记为 `"read-only"` 的工具会被服务端默认按写操作处理。
 - 工具名称、参数、注解和别名由 `tests/fixtures/mcp-tools-baseline.json` 冻结；有意变更并评审后，用 `npm run generate:mcp-baseline` 重新生成。

@@ -15,7 +15,7 @@
 
 没有 Project 范围的令牌不能访问项目工具或项目 Memory。`projectId` 可传允许范围内的 Project ID 或名称；传入无权访问的 Project 会失败。带 `both` 的 Memory 搜索如果缺少通用权限，只返回有权访问的项目记录，并报告 `generalAccess: "denied"`；单独请求通用 Memory 会被拒绝。
 
-Web 会话、MCP Access Token 与 Relay Agent Token 分别用于对应入口，不能互相替代。受 MCP Token 管辖的临时文件传输会在读取或上传时重新检查账户状态、项目权限及原 Token 范围。升级前生成且没有来源信息的短期传输链接会失效，需要重新创建。
+Web 会话、MCP Access Token 与 Relay Agent Token 分别用于对应入口，不能互相替代。MCP Access Token 还支持 `read_only`（只读）与 `read_write`（读写）权限控制：只读 Token 可在授权范围内调用 `knowledge_search`、`knowledge_get`、`memory_search` 和 `knowledge_confirmed_memory_get`，但会被服务端拒绝调用写入类工具（如 `memory_capture`）。受 MCP Token 管辖的临时文件传输会在读取或上传时重新检查账户状态、项目权限、原 Token 范围及写权限（降级为只读后待上传链接立即失效）。升级前生成且没有来源信息的短期传输链接会失效，需要重新创建；存量 MCP Access Token 在升级迁移时默认保留 `read_write` 以兼容现有客户端。
 
 ## 五个 Knowledge 工具
 

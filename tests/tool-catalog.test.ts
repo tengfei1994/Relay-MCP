@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "fs";
 import { TOOL_CATALOG } from "../src/shared/tool-catalog.ts";
+import { getToolAccess } from "../src/shared/mcp-permissions.ts";
 import { SAMPLEMANAGER_ENTITY_CATALOG } from "../src/shared/samplemanager-capabilities.ts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerToolsForUser } from "../src/mcp/register-tools.ts";
@@ -120,9 +121,12 @@ test("runtime tools/list matches the versioned P00 contract snapshot", async () 
 });
 
 test("form cache cleanup is classified as a mutating tool", () => {
-  const source = readFileSync(new URL("../src/server/routes/tools.ts", import.meta.url), "utf8");
-  const mutationPattern = source.match(/const mutating = \/\(\^\|_\)\((?<operations>[^)]+)\)/)?.groups?.operations ?? "";
-  assert.match(mutationPattern, /(^|\|)clear(\||$)/);
+  assert.equal(getToolAccess("samplemanager_clear_form_cache"), "mutation");
+  for (const entry of TOOL_CATALOG) {
+    assert.ok(entry.access === "read-only" || entry.access === "mutation", `${entry.name} must declare explicit access`);
+    assert.equal(getToolAccess(entry.name), entry.access);
+  }
+  assert.equal(getToolAccess("unknown_future_tool"), "mutation");
 });
 
 test("job wait is exposed as a categorized MCP tool", () => {

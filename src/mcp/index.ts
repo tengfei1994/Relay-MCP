@@ -15,6 +15,7 @@ import { captureKnowledgeCandidates, ProjectResolutionUnavailableError } from ".
 import { drainRelayEventSpool, relayEventSpoolHealth } from "../knowledge/event-sink.js";
 import { sanitizeToolAuditArguments } from "../shared/retrieval-audit.js";
 import { TOOL_CATALOG_BY_NAME } from "../shared/tool-catalog.js";
+import { DEFAULT_MCP_TOKEN_PERMISSION, getToolAccess, normalizeMcpTokenPermission } from "../shared/mcp-permissions.js";
 import { extractMcpToken, queryTokenAuthEnabled } from "./auth.js";
 import { requireJwtSecret } from "../shared/auth-secret.js";
 import { assertKnowledgeDbIsolated } from "../shared/canonical-path.js";
@@ -162,7 +163,8 @@ function verifyToken(req: express.Request): McpUser {
     payload.username = current.username ?? payload.username;
     payload.isAdmin = Boolean(current.is_admin);
     payload.knowledgeEnabled = Boolean(current.is_admin || current.knowledge_enabled);
-    const row = db.prepare(`SELECT mt.id, mt.project_id, mt.project_server_id, mt.environment, mt.allow_all_projects, mt.can_create_projects, p.name AS project_name, mt.default_server_id FROM mcp_tokens mt LEFT JOIN projects p ON p.id = mt.project_id WHERE mt.token_id = ? AND mt.user_id = ? AND mt.active = 1`).get(payload.tokenId, payload.id) as Record<string, unknown> | undefined;
+    const hasPermission = (db.prepare("PRAGMA table_info(mcp_tokens)").all() as Array<{ name?: string }>).some((column) => column.name === "permission");
+    const row = db.prepare(`SELECT mt.id, mt.project_id, mt.project_server_id, mt.environment, mt.allow_all_projects, mt.can_create_projects${hasPermission ? ", mt.permission" : ""}, p.name AS project_name, mt.default_server_id FROM mcp_tokens mt LEFT JOIN projects p ON p.id = mt.project_id WHERE mt.token_id = ? AND mt.user_id = ? AND mt.active = 1`).get(payload.tokenId, payload.id) as Record<string, unknown> | undefined;
     if (!row) throw new Error("MCP token is disabled or not found");
     db.prepare("UPDATE mcp_tokens SET last_used_at = datetime('now') WHERE token_id = ?").run(payload.tokenId);
     payload.tokenDbId = Number(row.id);
@@ -172,7 +174,8 @@ function verifyToken(req: express.Request): McpUser {
     payload.projectServerId = row.project_server_id ? Number(row.project_server_id) : undefined;
     payload.defaultServerId = row.default_server_id ? Number(row.default_server_id) : undefined;
     payload.allowAllProjects = Boolean(row.allow_all_projects);
-    payload.canCreateProjects = Boolean(row.can_create_projects);
+    payload.permission = hasPermission ? normalizeMcpTokenPermission(row.permission, "read_only") : DEFAULT_MCP_TOKEN_PERMISSION;
+    payload.canCreateProjects = payload.permission === "read_write" && Boolean(row.can_create_projects);
   } finally { db.close(); }
   return payload;
 }
@@ -247,7 +250,7 @@ app.all("/mcp", async (req, res) => {
     }
     if (body?.method === "tools/call" && typeof body.params?.name === "string") {
       const metadata = TOOL_CATALOG_BY_NAME.get(body.params.name);
-      writeAudit({ event: "tool_called", userId: user.id, username: user.username, tool: body.params.name, category: metadata?.category ?? "unclassified", description: metadata?.description, arguments: sanitizeToolAuditArguments(body.params.name, body.params.arguments) });
+      writeAudit({ event: "tool_called", userId: user.id, username: user.username, tokenDbId: user.tokenDbId, permission: user.permission, tool: body.params.name, toolAccess: getToolAccess(body.params.name), category: metadata?.category ?? "unclassified", description: metadata?.description, arguments: sanitizeToolAuditArguments(body.params.name, body.params.arguments) });
     }
     server = registerToolsForUser(user, { knowledge });
     transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });

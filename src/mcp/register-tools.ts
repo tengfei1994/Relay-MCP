@@ -14,8 +14,17 @@ import { RemoteRunner } from "../shared/remote-runner.js";
 import { AgentRemoteRunner } from "../shared/agent-remote-runner.js";
 import { selectProjectTarget } from "../shared/project-target-selection.js";
 import { compactText } from "../shared/output.js";
-import { getJob, type JobContext } from "../shared/job-store.js";
+import { getJob, writeAudit, type JobContext } from "../shared/job-store.js";
 import type { JobRecord } from "../shared/job-store.js";
+import {
+  createToolPermissionDeniedError,
+  DEFAULT_MCP_TOKEN_PERMISSION,
+  getToolAccess,
+  isMcpTokenPermission,
+  isToolAllowedForPermission,
+  normalizeMcpTokenPermission,
+  type McpTokenPermission,
+} from "../shared/mcp-permissions.js";
 import type { ProjectLinkSummary, ProjectSelector, RunnerConnection, SampleManagerDatabaseTarget } from "./tool-context.js";
 import type { ProjectInfo } from "./project-registry.js";
 import type { KnowledgeStore } from "../knowledge/store.js";
@@ -41,6 +50,7 @@ export interface McpUser {
   defaultServerId?: number;
   allowAllProjects?: boolean;
   canCreateProjects?: boolean;
+  permission?: McpTokenPermission;
 }
 
 export interface ToolRegistrationDependencies {
@@ -57,11 +67,42 @@ export function registerToolsForUser(user: McpUser, dependencies: ToolRegistrati
     version: RELAY_MCP_VERSION,
   });
 
-  const livePrincipal = (): McpUser => {
-    if (typeof registry.getMcpPrincipal !== "function") return user;
+  const livePrincipal = (): McpUser & { permission: McpTokenPermission } => {
+    const fallbackPermission: McpTokenPermission = user.permission === undefined
+      ? DEFAULT_MCP_TOKEN_PERMISSION
+      : normalizeMcpTokenPermission(user.permission, "read_only");
+    if (typeof registry.getMcpPrincipal !== "function") {
+      return { ...user, permission: fallbackPermission };
+    }
     const current = registry.getMcpPrincipal(user.id, user.tokenDbId);
     if (!current) throw new Error("MCP user or token is unavailable");
-    return { ...user, ...current };
+    const permission: McpTokenPermission = user.tokenDbId !== undefined
+      ? normalizeMcpTokenPermission(current.permission, "read_only")
+      : (user.permission !== undefined
+        ? normalizeMcpTokenPermission(user.permission, "read_only")
+        : (isMcpTokenPermission(current.permission) ? current.permission : DEFAULT_MCP_TOKEN_PERMISSION));
+    return {
+      ...user,
+      ...current,
+      permission,
+      canCreateProjects: permission === "read_write" && Boolean(current.canCreateProjects ?? user.canCreateProjects),
+    };
+  };
+
+  const assertToolPermission = (toolName: string): void => {
+    const current = livePrincipal();
+    if (!isToolAllowedForPermission(toolName, current.permission)) {
+      writeAudit({
+        event: "tool_permission_denied",
+        userId: user.id,
+        username: current.username,
+        tokenDbId: user.tokenDbId,
+        tool: toolName,
+        toolAccess: getToolAccess(toolName),
+        permission: current.permission,
+      });
+      throw createToolPermissionDeniedError(toolName, current.permission);
+    }
   };
 
   const relayRoute = (tool: string, extra: Record<string, unknown> = {}) => ({
@@ -117,7 +158,7 @@ export function registerToolsForUser(user: McpUser, dependencies: ToolRegistrati
         JSON.stringify({
           needsProjectSelection: true,
           message: "No project selected. Ask the user whether to create a new project or use an existing one, then pass the project name.",
-          canCreateProjects: Boolean(user.canCreateProjects),
+          canCreateProjects: Boolean(livePrincipal().canCreateProjects),
           projects: allowedProjects.map((project) => ({
             name: project.name,
             id: project.id,
@@ -306,5 +347,40 @@ export function registerToolsForUser(user: McpUser, dependencies: ToolRegistrati
       return String(matches[0].id);
     },
   });
+
+  // Enforce MCP token read_only / read_write permissions uniformly on every
+  // registered tool handler as well as the tools/call dispatch boundary so
+  // write or ambiguous tools are rejected before input validation or side effects.
+  const registeredTools = (server as any)._registeredTools as Record<string, {
+    handler?: (...args: any[]) => Promise<any>;
+  }> | undefined;
+  if (registeredTools) {
+    for (const [toolName, tool] of Object.entries(registeredTools)) {
+      if (typeof tool?.handler !== "function") continue;
+      const originalHandler = tool.handler;
+      tool.handler = async (...args: any[]) => {
+        assertToolPermission(toolName);
+        return originalHandler(...args);
+      };
+    }
+  }
+  const requestHandlers = (server.server as any)?._requestHandlers as Map<string, (request: any, extra?: any) => Promise<any>> | undefined;
+  const originalCallTool = requestHandlers?.get("tools/call");
+  if (requestHandlers && originalCallTool) {
+    requestHandlers.set("tools/call", async (request: any, extra?: any) => {
+      const toolName = typeof request?.params?.name === "string" ? request.params.name : "";
+      if (toolName && registeredTools?.[toolName]) {
+        try {
+          assertToolPermission(toolName);
+        } catch (error) {
+          return {
+            content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
+            isError: true,
+          };
+        }
+      }
+      return originalCallTool(request, extra);
+    });
+  }
   return server;
 }

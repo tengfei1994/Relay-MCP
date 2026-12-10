@@ -97,7 +97,7 @@ export async function uploadRoutes(app: FastifyInstance) {
     let authorized = false;
     try {
       const session = authenticateUploadSession(id, token);
-      const project = authorizeTransfer(session.userId, session.projectId, session.mcpTokenDbId, session.origin);
+      const project = authorizeTransfer(session.userId, session.projectId, session.mcpTokenDbId, session.origin, "write");
       authorized = true;
 
       const targetPath = resolveWorkspacePath(project.workspacePath, session.path);

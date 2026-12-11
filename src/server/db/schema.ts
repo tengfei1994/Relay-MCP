@@ -107,6 +107,7 @@ export const mcpTokens = sqliteTable("mcp_tokens", {
   environment: text("environment").default("production"),
   allowAllProjects: integer("allow_all_projects", { mode: "boolean" }).default(false),
   canCreateProjects: integer("can_create_projects", { mode: "boolean" }).default(false),
+  permission: text("permission").notNull().default("read_write"), // read_only | read_write
   active: integer("active", { mode: "boolean" }).default(true),
   createdAt: text("created_at").default(sql`(datetime('now'))`),
   lastUsedAt: text("last_used_at"),

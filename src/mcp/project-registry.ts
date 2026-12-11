@@ -1,5 +1,10 @@
 import Database from "better-sqlite3";
 import { createProjectWorkspace } from "../shared/workspace-path.js";
+import {
+  DEFAULT_MCP_TOKEN_PERMISSION,
+  normalizeMcpTokenPermission,
+  type McpTokenPermission,
+} from "../shared/mcp-permissions.js";
 import "dotenv/config";
 
 const DB_PATH = process.env.DB_PATH ?? "./data/app.db";
@@ -63,9 +68,17 @@ export interface LimsInstanceInfo {
 export class ProjectRegistry {
   private db: Database.Database;
   private closed = false;
+  private permissionColumnPresent = false;
 
   constructor() {
     this.db = new Database(DB_PATH, { readonly: false });
+  }
+
+  private hasPermissionColumn(): boolean {
+    if (this.permissionColumnPresent) return true;
+    const columns = this.db.prepare("PRAGMA table_info(mcp_tokens)").all() as Array<{ name?: string }>;
+    this.permissionColumnPresent = columns.some((column) => column.name === "permission");
+    return this.permissionColumnPresent;
   }
 
   /** Release the SQLite handle held by this process-level registry. */
@@ -82,14 +95,16 @@ export class ProjectRegistry {
   }
 
   /** Authorization is read on every operation, including after asynchronous work. */
-  getMcpPrincipal(userId: number, tokenDbId?: number): { isAdmin: boolean; knowledgeEnabled: boolean; allowAllProjects?: boolean; canCreateProjects?: boolean } | undefined {
+  getMcpPrincipal(userId: number, tokenDbId?: number): { isAdmin: boolean; knowledgeEnabled: boolean; allowAllProjects?: boolean; canCreateProjects?: boolean; permission: McpTokenPermission } | undefined {
     const user = this.db.prepare("SELECT is_admin,knowledge_enabled,account_status FROM users WHERE id=?").get(userId) as { is_admin?: number; knowledge_enabled?: number; account_status?: string } | undefined;
     if (!user || user.account_status !== "active") return undefined;
-    if (!tokenDbId) return { isAdmin: Boolean(user.is_admin), knowledgeEnabled: Boolean(user.is_admin || user.knowledge_enabled) };
-    const token = this.db.prepare("SELECT active,allow_all_projects,can_create_projects FROM mcp_tokens WHERE id=? AND user_id=?").get(tokenDbId, userId) as { active?: number; allow_all_projects?: number; can_create_projects?: number } | undefined;
+    if (!tokenDbId) return { isAdmin: Boolean(user.is_admin), knowledgeEnabled: Boolean(user.is_admin || user.knowledge_enabled), permission: DEFAULT_MCP_TOKEN_PERMISSION };
+    const hasPermission = this.hasPermissionColumn();
+    const token = this.db.prepare(`SELECT active,allow_all_projects,can_create_projects${hasPermission ? ",permission" : ""} FROM mcp_tokens WHERE id=? AND user_id=?`).get(tokenDbId, userId) as { active?: number; allow_all_projects?: number; can_create_projects?: number; permission?: unknown } | undefined;
     if (!token?.active) return undefined;
+    const permission = hasPermission ? normalizeMcpTokenPermission(token.permission, "read_only") : DEFAULT_MCP_TOKEN_PERMISSION;
     const hasProjectScope = Boolean(token.allow_all_projects) || Boolean(this.db.prepare(`SELECT 1 FROM mcp_token_project_scopes s JOIN projects p ON p.id=s.project_id WHERE s.token_id=? AND (p.user_id=? OR ?=1) LIMIT 1`).get(tokenDbId, userId, user.is_admin ? 1 : 0));
-    return { isAdmin: Boolean(user.is_admin), knowledgeEnabled: Boolean(user.is_admin || user.knowledge_enabled), allowAllProjects: Boolean(token.allow_all_projects), canCreateProjects: Boolean(token.can_create_projects) && hasProjectScope };
+    return { isAdmin: Boolean(user.is_admin), knowledgeEnabled: Boolean(user.is_admin || user.knowledge_enabled), allowAllProjects: Boolean(token.allow_all_projects), canCreateProjects: permission === "read_write" && Boolean(token.can_create_projects) && hasProjectScope, permission };
   }
 
   getProject(userId: number, selector: string, tokenDbId?: number): ProjectInfo | undefined {

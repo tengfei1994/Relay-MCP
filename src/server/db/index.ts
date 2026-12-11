@@ -112,6 +112,7 @@ export function runMigrations() {
       environment TEXT DEFAULT 'production',
       allow_all_projects INTEGER DEFAULT 0,
       can_create_projects INTEGER DEFAULT 0,
+      permission TEXT NOT NULL DEFAULT 'read_write',
       active INTEGER DEFAULT 1,
       created_at TEXT DEFAULT (datetime('now')),
       last_used_at TEXT
@@ -192,6 +193,8 @@ export function runMigrations() {
   try { sqlite.exec(`ALTER TABLE mcp_tokens ADD COLUMN default_server_id INTEGER REFERENCES servers(id) ON DELETE SET NULL`); } catch {}
   try { sqlite.exec(`ALTER TABLE mcp_tokens ADD COLUMN allow_all_projects INTEGER DEFAULT 0`); } catch {}
   try { sqlite.exec(`ALTER TABLE mcp_tokens ADD COLUMN can_create_projects INTEGER DEFAULT 0`); } catch {}
+  // Existing MCP Access Tokens keep read_write compatibility after upgrade.
+  try { sqlite.exec(`ALTER TABLE mcp_tokens ADD COLUMN permission TEXT NOT NULL DEFAULT 'read_write'`); } catch {}
   sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_lims_instances_server ON lims_instances(server_id, name)`);
 
   // Set first user as admin if no admin exists

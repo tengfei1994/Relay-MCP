@@ -358,6 +358,7 @@ export const api = {
     environment?: string;
     allowAllProjects?: boolean;
     canCreateProjects?: boolean;
+    permission?: "read_only" | "read_write";
   }) =>
     request<{ token: string; profile: unknown }>("POST", "/tokens", data),
   updateToken: (id: number, data: {
@@ -370,6 +371,7 @@ export const api = {
     environment?: string;
     allowAllProjects?: boolean;
     canCreateProjects?: boolean;
+    permission?: "read_only" | "read_write";
   }) =>
     request<{ profile: unknown }>("PUT", `/tokens/${id}`, data),
   deleteApiKey: (id: number) =>

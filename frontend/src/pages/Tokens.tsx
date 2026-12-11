@@ -4,7 +4,8 @@ import { Copy, Download, Pencil, Plus, Trash2 } from "lucide-react";
 import { api } from "../api/client";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
 import { AdminSectionNav } from "../components/shell/AdminSectionNav";
-import { Button, ConfirmDialog, Dialog, EmptyState, Field, Input, Select, StatusPill, useToast } from "../components/ui";
+import { Badge, Button, ConfirmDialog, Dialog, EmptyState, Field, Input, Select, StatusPill, useToast } from "../components/ui";
+type TokenPermission = "read_only" | "read_write";
 type Project = { id: number; userId?: number; name: string };
 type Server = { id: number; userId?: number; name: string; host?: string; agentId?: string; sshUser?: string; port?: number; connectionMode?: string };
 type ProjectScope = { projectId: number; projectName?: string };
@@ -24,6 +25,7 @@ type ApiToken = {
   environment?: string;
   allowAllProjects?: boolean;
   canCreateProjects?: boolean;
+  permission?: TokenPermission;
   active?: boolean;
   createdAt?: string;
   lastUsedAt?: string;
@@ -39,7 +41,16 @@ type TokenForm = {
   environment: string;
   allowAllProjects: boolean;
   canCreateProjects: boolean;
+  permission: TokenPermission;
 };
+
+function normalizePermission(value?: string): TokenPermission {
+  return value === "read_only" ? "read_only" : "read_write";
+}
+
+function permissionLabel(permission: TokenPermission): string {
+  return permission === "read_only" ? "Read-only" : "Read-write";
+}
 
 function downloadTokenConfig(name: string, content: string) {
   const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" }));
@@ -50,7 +61,7 @@ function downloadTokenConfig(name: string, content: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-const emptyForm: TokenForm = { name: "", defaultProjectId: "", projectServerId: "", projectIds: [], serverIds: [], defaultServerId: "", environment: "production", allowAllProjects: false, canCreateProjects: false };
+const emptyForm: TokenForm = { name: "", defaultProjectId: "", projectServerId: "", projectIds: [], serverIds: [], defaultServerId: "", environment: "production", allowAllProjects: false, canCreateProjects: false, permission: "read_write" };
 function messageOf(reason: unknown) { return reason instanceof Error ? reason.message : "The request could not be completed."; }
 
 export default function TokensPage({ embedded: embeddedProp = false }: { embedded?: boolean }) {
@@ -142,7 +153,8 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
         serverIds: form.serverIds.map(Number),
         environment: form.environment || "production",
         allowAllProjects: form.allowAllProjects,
-        canCreateProjects: form.canCreateProjects,
+        canCreateProjects: form.permission === "read_write" ? form.canCreateProjects : false,
+        permission: form.permission,
       };
       if (editingTokenId) await api.updateToken(editingTokenId, payload);
       else { const result = await api.createToken(payload); setCreatedToken(result.token); }
@@ -159,6 +171,7 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
     setCreatedToken("");
     setError("");
     setEditingTokenId(token.id);
+    const permission = normalizePermission(token.permission);
     setForm({
       name: token.name ?? "",
       defaultProjectId: token.projectId ? String(token.projectId) : "",
@@ -168,7 +181,8 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
       defaultServerId: token.defaultServerId ? String(token.defaultServerId) : "",
       environment: token.environment ?? "production",
       allowAllProjects: Boolean(token.allowAllProjects),
-      canCreateProjects: Boolean(token.canCreateProjects),
+      canCreateProjects: permission === "read_write" && Boolean(token.canCreateProjects),
+      permission,
     });
     setShowCreate(true);
   };
@@ -232,7 +246,7 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
       {!loading && error && !showCreate && <div className="mb-5 rounded-[10px] border border-coral/40 bg-coral/10 px-4 py-3 text-sm text-coral" role="alert">{error} <Button variant="ghost" onClick={() => void reload()}>Try again</Button></div>}
       {!loading && !error && <>
       {!agentOnly && (
-      <section className="mb-10"><div className="tokens-list-head"><strong>MCP Access Tokens</strong><span>{tokens.length} results</span></div><div className="tokens-list divide-y divide-line">{tokens.map((token) => <div key={token.id} className="flex flex-wrap items-start justify-between gap-4 px-4 py-4 sm:px-5"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><p className="font-medium text-fg">{token.name}</p><StatusPill status={token.active ? "active" : "inactive"} /></div><p className="mt-1 text-[13px] text-muted">Owner: {token.username ?? "Unknown"}, default project: {token.projectName ?? "None"}, projects: {token.allowAllProjects ? "all" : `${token.projectScopes?.length ?? 0}`}, servers: {token.serverScopes?.length ?? 0}, create projects: {token.canCreateProjects ? "yes" : "no"}, environment: {token.environment ?? "production"}</p>{!token.allowAllProjects && (token.projectScopes?.length ?? 0) > 0 && <p className="mt-1 text-[13px] text-muted">Projects: {token.projectScopes?.map((scope) => scope.projectName).join(", ")}</p>}{(token.serverScopes?.length ?? 0) > 0 && <p className="mt-1 text-[13px] text-muted">Servers: {token.serverScopes?.map((scope) => scope.serverName).join(", ")}</p>}<p className="mt-1 text-[12px] text-muted">Created: {token.createdAt ?? "-"}, last used: {token.lastUsedAt ?? "-"}</p></div><div className="tokens-row-actions"><Button onClick={() => editToken(token)} variant="ghost" aria-label={`Edit ${token.name}`}><Pencil size={15} /></Button><Button onClick={() => setDeleteTarget(token)} variant="ghost" aria-label={`Delete ${token.name}`}><Trash2 size={15} /></Button></div></div>)}{tokens.length === 0 && <EmptyState title="No MCP Access Tokens yet" description="Create a token to connect an MCP client." />}</div></section>
+      <section className="mb-10"><div className="tokens-list-head"><strong>MCP Access Tokens</strong><span>{tokens.length} results</span></div><div className="tokens-list divide-y divide-line">{tokens.map((token) => { const tokenPermission = normalizePermission(token.permission); return <div key={token.id} className="flex flex-wrap items-start justify-between gap-4 px-4 py-4 sm:px-5"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><p className="font-medium text-fg">{token.name}</p><StatusPill status={token.active ? "active" : "inactive"} /><Badge tone={tokenPermission === "read_only" ? "mint" : "sun"}>{permissionLabel(tokenPermission)}</Badge></div><p className="mt-1 text-[13px] text-muted">Owner: {token.username ?? "Unknown"}, permission: {tokenPermission === "read_only" ? "read-only" : "read-write"}, default project: {token.projectName ?? "None"}, projects: {token.allowAllProjects ? "all" : `${token.projectScopes?.length ?? 0}`}, servers: {token.serverScopes?.length ?? 0}, create projects: {tokenPermission === "read_write" && token.canCreateProjects ? "yes" : "no"}, environment: {token.environment ?? "production"}</p>{!token.allowAllProjects && (token.projectScopes?.length ?? 0) > 0 && <p className="mt-1 text-[13px] text-muted">Projects: {token.projectScopes?.map((scope) => scope.projectName).join(", ")}</p>}{(token.serverScopes?.length ?? 0) > 0 && <p className="mt-1 text-[13px] text-muted">Servers: {token.serverScopes?.map((scope) => scope.serverName).join(", ")}</p>}<p className="mt-1 text-[12px] text-muted">Created: {token.createdAt ?? "-"}, last used: {token.lastUsedAt ?? "-"}</p></div><div className="tokens-row-actions"><Button onClick={() => editToken(token)} variant="ghost" aria-label={`Edit ${token.name}`}><Pencil size={15} /></Button><Button onClick={() => setDeleteTarget(token)} variant="ghost" aria-label={`Delete ${token.name}`}><Trash2 size={15} /></Button></div></div>; })}{tokens.length === 0 && <EmptyState title="No MCP Access Tokens yet" description="Create a token to connect an MCP client." />}</div></section>
       )}
 
       {agentOnly && (
@@ -244,17 +258,40 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
         <form onSubmit={createToken} className="grid gap-4 sm:grid-cols-2">
           <Field label="Name"><Input value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} placeholder="codex-newpharma" /></Field>
           <Field label="Default project"><Select value={form.defaultProjectId} onChange={(event) => setForm((current) => ({ ...current, defaultProjectId: event.target.value }))}><option value="">No default project</option>{formProjects.filter((project) => form.allowAllProjects || form.projectIds.includes(String(project.id))).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</Select></Field>
+          <Field
+            label="Access permission"
+            className="sm:col-span-2"
+            hint={form.permission === "read_only"
+              ? "Server-enforced: allows queries and read-only tools within scope; blocks mutations, uploads, deployments, and arbitrary commands."
+              : "Server-enforced: allows read and write tools within the selected project, server, and environment scopes."}
+          >
+            <Select
+              aria-label="Access permission"
+              value={form.permission}
+              onChange={(event) => {
+                const nextPermission = normalizePermission(event.target.value);
+                setForm((current) => ({
+                  ...current,
+                  permission: nextPermission,
+                  canCreateProjects: nextPermission === "read_write" ? current.canCreateProjects : false,
+                }));
+              }}
+            >
+              <option value="read_write">Read-write — Read, query, edit, upload, deploy, and execute commands within scope</option>
+              <option value="read_only">Read-only — Query and read within scope; block writes and commands</option>
+            </Select>
+          </Field>
           <Field label="Project access" className="sm:col-span-2"><label className="flex min-h-10 items-center gap-2 text-sm text-fg"><input type="checkbox" checked={form.allowAllProjects} onChange={(event) => setForm((current) => ({ ...current, allowAllProjects: event.target.checked, projectIds: event.target.checked ? [] : current.projectIds, canCreateProjects: event.target.checked ? current.canCreateProjects : current.projectIds.length > 0 && current.canCreateProjects }))} /> All current and future projects</label>{!form.allowAllProjects && <><Input aria-label="Search allowed projects" type="search" placeholder="Search projects" value={projectFilter} onChange={(event) => setProjectFilter(event.target.value)} /><div className="mt-2 max-h-32 space-y-1 overflow-auto rounded-[10px] border border-line p-2">{formProjects.filter((project) => project.name.toLowerCase().includes(projectFilter.trim().toLowerCase())).map((project) => <label key={project.id} className="flex min-h-8 items-center gap-2 text-sm text-muted"><input type="checkbox" checked={form.projectIds.includes(String(project.id))} onChange={() => toggleProject(String(project.id))} />{project.name}</label>)}{formProjects.length === 0 && <p className="text-sm text-muted">No projects yet</p>}</div></>}</Field>
           <p className="text-sm text-muted sm:col-span-2">With no projects selected, this token cannot access project tools or project Memory. Product Knowledge and general Memory follow your current user permission and need no project or server.</p>
           <Field label="Allowed servers" className="sm:col-span-2"><Input aria-label="Search allowed servers" type="search" placeholder="Search servers" value={serverFilter} onChange={(event) => setServerFilter(event.target.value)} /><div className="max-h-32 space-y-1 overflow-auto rounded-[10px] border border-line p-2">{formServers.filter((server) => [server.name, server.agentId, server.host].join(" ").toLowerCase().includes(serverFilter.trim().toLowerCase())).map((server) => <label key={server.id} className="flex min-h-8 items-center gap-2 text-sm text-muted"><input type="checkbox" checked={form.serverIds.includes(String(server.id))} onChange={() => toggleServer(String(server.id))} />{server.name}, {(server.connectionMode ?? "ssh") === "agent" ? `agent: ${server.agentId ?? "-"}` : `${server.sshUser}@${server.host}:${server.port}`}</label>)}{formServers.length === 0 && <p className="text-sm text-muted">No servers yet</p>}</div></Field>
           <Field label="Default server"><Select value={form.defaultServerId} onChange={(event) => setForm((current) => ({ ...current, defaultServerId: event.target.value }))} disabled={form.serverIds.length === 0}><option value="">No default server</option>{formServers.filter((server) => form.serverIds.includes(String(server.id))).map((server) => <option key={server.id} value={server.id}>{server.name}, {(server.connectionMode ?? "ssh") === "agent" ? server.agentId : server.host}</option>)}</Select></Field>
           <Field label="Environment"><Input value={form.environment} onChange={(event) => setForm((current) => ({ ...current, environment: event.target.value }))} /></Field>
-          <label className="flex min-h-10 items-center gap-2 text-sm text-fg sm:col-span-2"><input type="checkbox" disabled={!form.allowAllProjects && form.projectIds.length === 0} checked={form.canCreateProjects && (form.allowAllProjects || form.projectIds.length > 0)} onChange={(event) => setForm((current) => ({ ...current, canCreateProjects: event.target.checked }))} /> Allow this client to create projects and project directories</label>
+          <label className={`flex min-h-10 items-center gap-2 text-sm sm:col-span-2 ${form.permission === "read_only" ? "text-muted" : "text-fg"}`}><input type="checkbox" disabled={form.permission === "read_only" || (!form.allowAllProjects && form.projectIds.length === 0)} checked={form.permission === "read_write" && form.canCreateProjects && (form.allowAllProjects || form.projectIds.length > 0)} onChange={(event) => setForm((current) => ({ ...current, canCreateProjects: event.target.checked }))} /> Allow this client to create projects and project directories{form.permission === "read_only" ? " (requires read-write permission)" : ""}</label>
           <section className="rounded-field border border-line bg-[var(--bg-0)] p-3 text-sm sm:col-span-2" aria-label="Permission summary">
             <h3 className="font-medium">Permission summary</h3>
-            <p>{form.allowAllProjects ? "All current and future projects" : form.projectIds.length + " selected projects"} · {form.serverIds.length} allowed servers</p>
+            <p>Access: {permissionLabel(form.permission)} · {form.allowAllProjects ? "All current and future projects" : form.projectIds.length + " selected projects"} · {form.serverIds.length} allowed servers</p>
             <p>Default project: {projects.find((project) => String(project.id) === form.defaultProjectId)?.name ?? "None"} · Default server: {servers.find((server) => String(server.id) === form.defaultServerId)?.name ?? "None"}</p>
-            <p className="text-muted">{form.canCreateProjects ? "Can create projects and project directories." : "Project creation disabled."} Share the token only with clients you trust.</p>
+            <p className="text-muted">{form.permission === "read_only" ? "Read-only token: all write, upload, deployment, and command execution tools are rejected server-side." : form.canCreateProjects ? "Can create projects and project directories." : "Project creation disabled."} Share the token only with clients you trust.</p>
           </section>
           {error && <p className="text-sm text-coral sm:col-span-2" role="alert">{error}</p>}
           <div className="flex justify-end gap-2 sm:col-span-2"><Button type="button" variant="ghost" disabled={saving} onClick={closeTokenForm}>Cancel</Button><Button type="submit" variant="primary" loading={saving}>{editingTokenId ? "Save permissions" : "Generate token"}</Button></div>

@@ -109,7 +109,7 @@ AI 助手通常会先调用 `project_server_links_list` 确认 environment 与�
 | **Project** | Relay 工作区和权限边界，可关联多个 Server |
 | **Project Server Link** | Project、Server、environment、remote path 与 LIMS Instance 的映射 |
 | **LIMS Instance** | 某台 Server 上独立的 SampleManager 实例，保存版本、路径、数据库、服务和构建配置 |
-| **MCP Token** | 授权 MCP 客户端访问哪些 Project 和 Server |
+| **MCP Token** | 授权 MCP 客户端访问哪些 Project 和 Server，并控制操作权限（`read_only` 只读 / `read_write` 读写） |
 | **Agent Token** | 仅用于一个 Relay Agent 注册、轮询 job 和回传结果，不授予 MCP 客户端权限 |
 
 ```text
@@ -336,10 +336,13 @@ pm2 save
 1. **Servers**：创建 SSH Server，或创建带 `agentId` 的 Agent Server。
 2. **Projects**：独立创建 Project，并按 environment 关联一个或多个 Server。
 3. **LIMS Instances**：对 Agent Server 执行只读扫描，审核候选结果后再导入并绑定到 Project link。
-4. **MCP Access Tokens**：为 Codex 等客户端创建 token，配置 Project 范围、Allowed Servers 和可选默认目标。可以不选择 Project；无项目范围的 token 不能调用项目工具或创建项目。
-5. **Relay Agent Tokens**：为每个 Agent 创建独立 token；token 只显示一次。
+4. **MCP Access Tokens**：为 Codex 等客户端创建 token，配置操作权限（**Read-write** 读写或 **Read-only** 只读）、Project 范围、Allowed Servers 和可选默认目标。可以不选择 Project；无项目范围的 token 不能调用项目工具或创建项目。只读 token 仅允许在授权范围内执行查询和读取类工具，不能开启项目创建权限。
+5. **Relay Agent Tokens**：为每个 Agent 创建独立 token；token 只显示一次（此权限控制仅针对 MCP Access Token，不改变 Windows Agent Token 的用途）。
 
-Web 登录会话、MCP Access Token 和 Relay Agent Token 不能互相替代。点击 **Delete** 后，凭证的后续请求立即失效；已在处理中的请求可能完成。账号被停用时，现有会话和 Token 的下一次请求会被拒绝。升级前生成的短期上传和下载链接需要重新创建，避免保留来源不明的访问权限。
+Web 登录会话、MCP Access Token 和 Relay Agent Token 不能互相替代。编辑 MCP Access Token 的权限（如在只读与读写之间切换）或范围后，变更会立即对后续请求生效，无需重新签发 Token；降级为只读后，由该 Token 预先创建的待上传传输会话也会被拒绝。点击 **Delete** 后，凭证的后续请求立即失效；已在处理中的请求可能完成。账号被停用时，现有会话和 Token 的下一次请求会被拒绝。升级前生成的短期上传和下载链接需要重新创建，避免保留来源不明的访问权限。
+
+> [!NOTE]
+> **已有 MCP Access Token 的兼容迁移策略**：升级数据库时，系统会通过增量迁移为 `mcp_tokens` 自动添加 `permission` 列，并将存量 Token 默认迁移为 `read_write`（读写），以确保已接入的 MCP 客户端不会在升级后突然中断；未显式传入 `permission` 的旧版创建 API 调用同样默认 `read_write`（编辑接口若未传 `permission` 则保持原权限不变，不会隐式提权）。升级后如需收敛既有客户端权限，可在 **MCP Access Tokens** 页面直接将其编辑切换为 **Read-only**，变更对后续请求立即生效。
 
 ### 连接目标服务器
 
@@ -461,8 +464,8 @@ Knowledge 对外提供五个 MCP 工具。产品资料和通用 Memory 使用用
 
 ## 安全边界
 
-- MCP Token 与 Agent Token 分离，均可在后台撤销。
-- MCP Token 的 Project 范围与 Allowed Servers 分别校验。
+- MCP Token 与 Agent Token 分离，均可在后台撤销；MCP Token 额外支持 `read_only` / `read_write` 操作权限控制，不影响 Windows Agent Token 用途。
+- MCP Token 的操作权限、Project 范围与 Allowed Servers 均由服务端按实时库记录统一强制校验；对未显式归类为只读或可执行任意命令/SQL 的工具，默认按写操作处理（fail-closed）。
 - Agent 只主动访问 Relay，不需要开放入站 SSH 或 WinRM。
 - Agent Client 使用 DPAPI 加密 Relay URL 和 Agent Token。
 - 请求审计会脱敏 Authorization、token、password、secret、API key 和 connection string。

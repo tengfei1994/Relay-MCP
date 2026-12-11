@@ -5,6 +5,11 @@ import { db } from "../db/index.js";
 import { mcpTokenProjectScopes, mcpTokenServerScopes, mcpTokens, projects, projectServers, servers, users } from "../db/schema.js";
 import { z } from "zod";
 import { writeAudit } from "../../shared/job-store.js";
+import {
+  DEFAULT_MCP_TOKEN_PERMISSION,
+  MCP_TOKEN_PERMISSIONS,
+  normalizeMcpTokenPermission,
+} from "../../shared/mcp-permissions.js";
 
 const CreateTokenSchema = z.object({
   name: z.string().min(1).max(100),
@@ -16,6 +21,7 @@ const CreateTokenSchema = z.object({
   environment: z.string().min(1).max(50).default("production"),
   allowAllProjects: z.boolean().default(false),
   canCreateProjects: z.boolean().default(false),
+  permission: z.enum(MCP_TOKEN_PERMISSIONS).optional(),
 });
 
 export async function tokenRoutes(app: FastifyInstance) {
@@ -34,6 +40,7 @@ export async function tokenRoutes(app: FastifyInstance) {
         environment: mcpTokens.environment,
         allowAllProjects: mcpTokens.allowAllProjects,
         canCreateProjects: mcpTokens.canCreateProjects,
+        permission: mcpTokens.permission,
         active: mcpTokens.active,
         createdAt: mcpTokens.createdAt,
         lastUsedAt: mcpTokens.lastUsedAt,
@@ -72,6 +79,7 @@ export async function tokenRoutes(app: FastifyInstance) {
     return reply.send({
       tokens: rows.map((row) => ({
         ...row,
+        permission: normalizeMcpTokenPermission(row.permission, "read_only"),
         projectScopes: scopes.filter((scope) => scope.tokenDbId === row.id),
         serverScopes: serverScopes.filter((scope) => scope.tokenDbId === row.id),
       })),
@@ -153,6 +161,10 @@ export async function tokenRoutes(app: FastifyInstance) {
       if (!scopedServerIds.includes(link.serverId)) scopedServerIds.push(link.serverId);
     }
 
+    const permission = body.data.permission ?? DEFAULT_MCP_TOKEN_PERMISSION;
+    if (permission === "read_only" && body.data.canCreateProjects) {
+      return reply.status(400).send({ error: "Read-only tokens cannot be granted project creation permission" });
+    }
     if (body.data.canCreateProjects && !body.data.allowAllProjects && scopedProjectIds.length === 0) {
       return reply.status(400).send({ error: "Project creation requires a project scope" });
     }
@@ -170,6 +182,7 @@ export async function tokenRoutes(app: FastifyInstance) {
         environment,
         allowAllProjects: body.data.allowAllProjects,
         canCreateProjects: body.data.canCreateProjects,
+        permission,
         active: true,
       })
       .returning()
@@ -196,7 +209,7 @@ export async function tokenRoutes(app: FastifyInstance) {
       defaultServerId: body.data.defaultServerId,
     });
 
-    writeAudit({ event: "mcp_token_created", userId: req.user.id, tokenDbId: row.id });
+    writeAudit({ event: "mcp_token_created", userId: req.user.id, tokenDbId: row.id, permission });
     const { tokenId: _tokenId, ...profile } = row;
     return reply.status(201).send({ token, profile });
   });
@@ -291,6 +304,11 @@ export async function tokenRoutes(app: FastifyInstance) {
       if (!scopedServerIds.includes(link.serverId)) scopedServerIds.push(link.serverId);
     }
 
+    const previousPermission = normalizeMcpTokenPermission(existing.permission, "read_only");
+    const permission = body.data.permission ?? previousPermission;
+    if (permission === "read_only" && body.data.canCreateProjects) {
+      return reply.status(400).send({ error: "Read-only tokens cannot be granted project creation permission" });
+    }
     if (body.data.canCreateProjects && !body.data.allowAllProjects && scopedProjectIds.length === 0) {
       return reply.status(400).send({ error: "Project creation requires a project scope" });
     }
@@ -305,6 +323,7 @@ export async function tokenRoutes(app: FastifyInstance) {
           environment,
           allowAllProjects: body.data.allowAllProjects,
           canCreateProjects: body.data.canCreateProjects,
+          permission,
         })
         .where(eq(mcpTokens.id, tokenDbId))
         .returning()
@@ -325,7 +344,7 @@ export async function tokenRoutes(app: FastifyInstance) {
       return updated;
     });
 
-    writeAudit({ event: "mcp_token_scope_changed", userId: req.user.id, targetUserId: existing.userId, tokenDbId });
+    writeAudit({ event: "mcp_token_scope_changed", userId: req.user.id, targetUserId: existing.userId, tokenDbId, previousPermission, permission });
     const { tokenId: _tokenId, ...profile } = row;
     return reply.send({ profile });
   });

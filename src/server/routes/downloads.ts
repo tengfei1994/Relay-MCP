@@ -13,7 +13,7 @@ export async function downloadRoutes(app: FastifyInstance) {
 
     try {
       const session = authenticateDownloadSession((req.params as { id: string }).id, token);
-      const project = authorizeTransfer(session.userId, session.projectId, session.mcpTokenDbId, session.origin);
+      const project = authorizeTransfer(session.userId, session.projectId, session.mcpTokenDbId, session.origin, "read");
       const filePath = resolveWorkspacePath(project.workspacePath, session.path, { mustExist: true });
       const stat = statSync(filePath);
       if (!stat.isFile()) throw new Error("Download path is not a file");

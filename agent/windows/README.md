@@ -67,6 +67,12 @@ the diagnostics.
 If the service already exists, Install Service updates its executable path
 instead of trying to create a duplicate service.
 
+The Service page also provides two startup controls. “Start Agent UI when I
+sign in” stores a per-user Windows startup entry for the control panel. “Start
+Relay Agent service with Windows” sets the Windows Service start mode to
+Automatic. The service option requires administrator permission and is
+available after the service has been installed.
+
 ## Client Pages
 
 The current client uses a left-navigation WPF operations workspace:

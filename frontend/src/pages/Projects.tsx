@@ -115,7 +115,12 @@ function projectsFrom(value: unknown): Project[] {
 }
 
 function filesFrom(value: unknown): FileEntry[] {
-  return typeof value === "object" && value !== null && "entries" in value && Array.isArray(value.entries) ? value.entries.map(fileFrom).filter(present) : [];
+  if (typeof value !== "object" || value === null || !("entries" in value) || !Array.isArray(value.entries)) return [];
+  return value.entries.map(fileFrom).filter(present).sort((left, right) => {
+    const leftDirectory = left.type === "directory";
+    const rightDirectory = right.type === "directory";
+    return leftDirectory === rightDirectory ? left.name.localeCompare(right.name) : leftDirectory ? -1 : 1;
+  });
 }
 
 function projectServersFrom(value: unknown): ProjectServer[] {
@@ -264,6 +269,8 @@ export default function ProjectsPage() {
   const [confirm, setConfirm] = useState<ConfirmState>(null);
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [filesLoading, setFilesLoading] = useState(false);
+  const [projectSize, setProjectSize] = useState<number>();
+  const [projectSizeLoading, setProjectSizeLoading] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState("");
   const [newDesc, setNewDesc] = useState("");
@@ -326,6 +333,17 @@ export default function ProjectsPage() {
       if (request === filesRequest.current) setFilesLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (!selected) { setProjectSize(undefined); return; }
+    let active = true;
+    setProjectSizeLoading(true);
+    api.projectSize(selected.id)
+      .then((result) => { if (active) setProjectSize(result.bytes); })
+      .catch(() => { if (active) setProjectSize(undefined); })
+      .finally(() => { if (active) setProjectSizeLoading(false); });
+    return () => { active = false; };
+  }, [selected?.id]);
 
   const closePreview = () => {
     previewRequest.current += 1;
@@ -807,6 +825,9 @@ export default function ProjectsPage() {
               <Button type="button" variant="ghost" size="sm" onClick={() => openServerPanel(selected)} className="ml-auto">
                 <ServerIcon size={12} /> Servers
               </Button>
+              <span className="shrink-0 rounded border border-line px-2 py-1 text-[11px] text-muted" title="Total size of this project folder">
+                {projectSizeLoading ? "Calculating…" : `Project size · ${formatBytes(projectSize ?? 0)}`}
+              </span>
             </div>
 
             <div className="ui-detail-layout flex-1">

@@ -21,6 +21,24 @@ function workspaceKey(root: string, absolute: string): string {
   return relative(root, absolute).split(sep).join("/");
 }
 
+function workspaceSize(root: string): number {
+  let total = 0;
+  const pending = [root];
+  while (pending.length) {
+    const current = pending.pop()!;
+    let entries;
+    try { entries = readdirSync(current, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      const fullPath = join(current, entry.name);
+      try {
+        if (entry.isDirectory()) pending.push(fullPath);
+        else if (entry.isFile()) total += statSync(fullPath).size;
+      } catch { /* Ignore files that disappear or cannot be read while measuring. */ }
+    }
+  }
+  return total;
+}
+
 function targetSubtree(projectId: number, path: string) {
   const prefix = path + "/";
   return and(eq(projectFileTargets.projectId, projectId), or(
@@ -240,7 +258,19 @@ export async function projectRoutes(app: FastifyInstance) {
       });
 
       writeAudit({ event: "project_files_listed", userId, projectId: project.id, path: relPath });
+      entries.sort((left, right) => (left.type === right.type ? left.name.localeCompare(right.name) : left.type === "directory" ? -1 : 1));
       return reply.send({ path: relPath, entries });
+    }
+  );
+
+  app.get(
+    "/api/projects/:id/size",
+    { onRequest: [app.authenticate] },
+    async (req, reply) => {
+      const projectId = Number((req.params as { id: string }).id);
+      const project = projectForUser(projectId, req.user.id, req.user.isAdmin);
+      if (!project) return reply.status(404).send({ error: "Project not found" });
+      return reply.send({ bytes: workspaceSize(project.workspacePath) });
     }
   );
 

@@ -647,6 +647,12 @@
                                         <Button x:Name="StopServiceButton" Style="{StaticResource BaseButtonStyle}" Click="StopService_Click">Stop</Button>
                                         <Button x:Name="RestartServiceButton" Style="{StaticResource BaseButtonStyle}" Click="RestartService_Click">Restart</Button>
                                     </WrapPanel>
+                                    <StackPanel Margin="0,12,0,0">
+                                        <CheckBox x:Name="AgentStartupCheckBox" Content="Start Agent UI when I sign in" Click="AgentStartup_Click" Margin="0,0,0,8"/>
+                                        <CheckBox x:Name="ServiceAutoStartCheckBox" Content="Start Relay Agent service with Windows" Click="ServiceAutoStart_Click"/>
+                                    </StackPanel>
+                                    <TextBlock Text="The service runs in the background. The UI startup option only opens this control panel after sign-in."
+                                               Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" LineHeight="20" Margin="0,10,0,0"/>
                                     <Border Margin="0,10,0,0" Padding="12" Background="{StaticResource DangerSoftBrush}" CornerRadius="8">
                                         <StackPanel>
                                             <TextBlock Text="Danger zone" FontWeight="SemiBold" Foreground="{StaticResource DangerBrush}" LineHeight="24"/>

@@ -107,6 +107,8 @@ export const api = {
     request<{ path: string; entries: unknown[] }>(
       "GET", `/projects/${id}/files?path=${encodeURIComponent(path)}`, undefined, undefined, { signal }
     ),
+  projectSize: (id: number) =>
+    request<{ bytes: number }>("GET", `/projects/${id}/size`),
   previewFile: (id: number, path: string) =>
     request<{ path: string; name?: string; content: string; size: number; modifiedAt: string; truncated: boolean }>(
       "GET", `/projects/${id}/files/content?path=${encodeURIComponent(path)}`

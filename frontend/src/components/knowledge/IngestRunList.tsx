@@ -53,7 +53,7 @@ export default function IngestRunList({ runs, loading = false, isAdmin }: Ingest
               <div className="ingest-meta">{imported} imported, {skipped} skipped, {failed} failed</div>
             </div>
             <SegmentedBar imported={imported} skipped={skipped} failed={failed} />
-            <span className="justify-self-end" data-tone={tone} aria-label={label}><StatusPill status={status} /></span>
+            <span className="ingest-status" data-tone={tone} aria-label={label}><StatusPill status={status} /></span>
           </Link>
         );
       })}

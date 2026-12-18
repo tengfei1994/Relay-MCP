@@ -44,6 +44,24 @@ type Selection =
   | { kind: "tool"; tool: Tool }
   | { kind: "inspector"; entity: SampleManagerEntity; inspector: Inspector };
 
+function friendlySampleManagerName(value: string, fallback?: string): string {
+  const candidate = value.trim();
+  if (candidate && !candidate.toLowerCase().startsWith("samplemanager_")) return candidate;
+  const source = (fallback ?? candidate).replace(/^samplemanager_/i, "").replace(/_/g, " ").trim();
+  return source.replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function normalizeSampleManagerEntities(value: SampleManagerEntity[]): SampleManagerEntity[] {
+  return value.map((entity) => ({
+    ...entity,
+    label: friendlySampleManagerName(entity.label, entity.id),
+    inspectors: entity.inspectors.map((inspector) => ({
+      ...inspector,
+      label: friendlySampleManagerName(inspector.label, inspector.plannedTool ?? inspector.id),
+    })),
+  }));
+}
+
 const categoryOrder = ["project", "remote-execution", "playwright", "remote-files", "workspace", "jobs", "context", "samplemanager"];
 const categoryLabels: Record<string, string> = {
   project: "Project",
@@ -163,7 +181,7 @@ export default function ToolsPage() {
         const nextTools = result.tools as Tool[];
         setTools(nextTools);
         setCategories(result.categories as Category[]);
-        setSampleManagerEntities((result.sampleManagerEntities ?? []) as SampleManagerEntity[]);
+        setSampleManagerEntities(normalizeSampleManagerEntities((result.sampleManagerEntities ?? []) as SampleManagerEntity[]));
       })
       .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Unable to load tools"))
       .finally(() => setLoading(false));

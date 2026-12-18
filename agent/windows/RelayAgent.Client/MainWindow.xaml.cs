@@ -42,6 +42,7 @@ namespace RelayAgent.Client
         private int _playwrightRunDetailGeneration;
         private bool _auditResultsStacked;
         private bool _playwrightRefreshInProgress;
+        private bool _updatingStartupOptions;
         private DateTime _lastPlaywrightRefreshUtc = DateTime.MinValue;
         private Stopwatch _updateStopwatch;
         private int? _updatePercentage;
@@ -1020,6 +1021,50 @@ namespace RelayAgent.Client
         private void InstallService_Click(object sender, RoutedEventArgs e)
         {
             InstallService();
+        }
+
+        private void AgentStartup_Click(object sender, RoutedEventArgs e)
+        {
+            if (_updatingStartupOptions) return;
+            try
+            {
+                SetAgentStartupEnabled(AgentStartupCheckBox.IsChecked == true);
+                SetFooter(AgentStartupCheckBox.IsChecked == true
+                    ? "Agent UI will start when you sign in."
+                    : "Agent UI sign-in startup disabled.");
+            }
+            catch (Exception ex)
+            {
+                _updatingStartupOptions = true;
+                AgentStartupCheckBox.IsChecked = IsAgentStartupEnabled();
+                _updatingStartupOptions = false;
+                SetFooter("Unable to update Agent UI startup: " + ex.Message);
+            }
+        }
+
+        private void ServiceAutoStart_Click(object sender, RoutedEventArgs e)
+        {
+            if (_updatingStartupOptions) return;
+            if (QueryService() == "not installed")
+            {
+                _updatingStartupOptions = true;
+                ServiceAutoStartCheckBox.IsChecked = false;
+                _updatingStartupOptions = false;
+                SetFooter("Install the Windows Service before changing its startup mode.");
+                return;
+            }
+
+            var startMode = ServiceAutoStartCheckBox.IsChecked == true ? "auto" : "demand";
+            var result = RunSc("config " + AgentConfig.ServiceName + " start= " + startMode);
+            if (result.ExitCode == 0)
+            {
+                SetFooter(startMode == "auto" ? "Relay Agent service will start with Windows." : "Relay Agent service automatic startup disabled.");
+                LogClientAction("Windows Service startup mode set to " + startMode + ".");
+            }
+            else
+            {
+                RefreshRuntimeStatus();
+            }
         }
 
         private void StartService_Click(object sender, RoutedEventArgs e)
@@ -2218,6 +2263,11 @@ namespace RelayAgent.Client
             ServicePathText.ToolTip = ServicePathText.Text;
 
             var serviceInstalled = service != "not installed";
+            _updatingStartupOptions = true;
+            AgentStartupCheckBox.IsChecked = IsAgentStartupEnabled();
+            ServiceAutoStartCheckBox.IsChecked = serviceInstalled && string.Equals(QueryServiceStartMode(), "auto", StringComparison.OrdinalIgnoreCase);
+            _updatingStartupOptions = false;
+            ServiceAutoStartCheckBox.IsEnabled = serviceInstalled;
             StartServiceButton.IsEnabled = serviceInstalled && service != "running";
             StopServiceButton.IsEnabled = service == "running";
             RestartServiceButton.IsEnabled = service == "running";
@@ -2317,6 +2367,40 @@ namespace RelayAgent.Client
                 return "stopped";
             }
             return "installed";
+        }
+
+        private string QueryServiceStartMode()
+        {
+            var result = RunProcess("sc.exe", "qc " + AgentConfig.ServiceName);
+            if (result.ExitCode != 0) return "";
+            var match = Regex.Match(result.Output, "START_TYPE\\s*:\\s*\\d+\\s+(\\S+)", RegexOptions.IgnoreCase);
+            return match.Success ? match.Groups[1].Value : "";
+        }
+
+        private static bool IsAgentStartupEnabled()
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false))
+            {
+                var value = key == null ? null : key.GetValue("RelayMcpAgent") as string;
+                return !string.IsNullOrWhiteSpace(value);
+            }
+        }
+
+        private static void SetAgentStartupEnabled(bool enabled)
+        {
+            using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+            {
+                if (key == null) throw new InvalidOperationException("Unable to open the Windows sign-in startup registry key.");
+                if (enabled)
+                {
+                    var executable = Process.GetCurrentProcess().MainModule.FileName;
+                    key.SetValue("RelayMcpAgent", "\"" + executable + "\"");
+                }
+                else
+                {
+                    key.DeleteValue("RelayMcpAgent", false);
+                }
+            }
         }
 
         private ProcessResult RunSc(string args)

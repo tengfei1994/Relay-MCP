@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { Archive, ChevronRight, Eye, Ellipsis, File, FileImage, FileText, Folder, Plus, Server as ServerIcon, Link2, Unlink, Settings, Pencil, Trash2 } from "lucide-react";
 import { api } from "../api/client";
 import { useProjectScope } from "../context/ProjectScope";
-import { Button, Combobox, ConfirmDialog, Dialog, Drawer, Field, Input, Select, useToast } from "../components/ui";
+import { Button, Combobox, ConfirmDialog, Dialog, Drawer, EmptyState, Field, Input, Select, useToast } from "../components/ui";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
 
 type Project = { id: number; name: string; description?: string };
@@ -259,6 +259,8 @@ function FileTreeRow({ file, path, projectId, actions, depth = 0 }: {
   </li>;
 }
 
+const emptyLinkForm = { serverId: "", limsInstanceId: "", remotePath: "", environment: "production", connectionMode: "ssh" };
+
 export default function ProjectsPage() {
   const toast = useToast();
   const location = useLocation();
@@ -302,7 +304,9 @@ export default function ProjectsPage() {
   const [linkedServers, setLinkedServers] = useState<ProjectServer[]>([]);
   const [allServers, setAllServers] = useState<Server[]>([]);
   const [availableInstances, setAvailableInstances] = useState<Instance[]>([]);
-  const [linkForm, setLinkForm] = useState({ serverId: "", limsInstanceId: "", remotePath: "", environment: "production", connectionMode: "ssh" });
+  const [linkForm, setLinkForm] = useState(emptyLinkForm);
+  const [linkDialogOpen, setLinkDialogOpen] = useState(false);
+  const linkInitialRef = useRef<string>(JSON.stringify(emptyLinkForm));
   const [editingLinkId, setEditingLinkId] = useState<number | null>(null);
   const [linkError, setLinkError] = useState("");
   const previewRequest = useRef(0);
@@ -319,7 +323,7 @@ export default function ProjectsPage() {
   }, []);
 
   useEffect(() => {
-    if (new URLSearchParams(location.search).get("create") === "1") setShowCreate(true);
+    if (new URLSearchParams(location.search).get("create") === "1") { setError(""); setShowCreate(true); }
   }, [location.search]);
 
   const pathFor = (name: string) => currentPath ? `${currentPath}/${name}` : name;
@@ -545,7 +549,9 @@ export default function ProjectsPage() {
     setLinksLoading(false);
     setInstancesLoading(false);
     setEditingLinkId(null);
-    setLinkForm({ serverId: "", limsInstanceId: "", remotePath: "", environment: "production", connectionMode: "ssh" });
+    setLinkDialogOpen(false);
+    setLinkForm(emptyLinkForm);
+    linkInitialRef.current = JSON.stringify(emptyLinkForm);
     if (selected && showServers) {
       setLinksLoading(true);
       api.listProjectServers(selected.id)
@@ -600,7 +606,11 @@ export default function ProjectsPage() {
           linkForm.limsInstanceId ? Number(linkForm.limsInstanceId) : undefined
         );
       }
-      if (request === linksRequest.current) setLinkLoadAttempt((value) => value + 1);
+      if (request === linksRequest.current) {
+        setLinkDialogOpen(false);
+        toast.success(editingLinkId ? "Server link updated" : "Server linked");
+        setLinkLoadAttempt((value) => value + 1);
+      }
     } catch (err: unknown) {
       if (request === linksRequest.current) setLinkError(err instanceof Error ? err.message : "Unable to link server");
     } finally {
@@ -622,25 +632,41 @@ export default function ProjectsPage() {
     setConfirm(null);
   };
 
-  const editServerLink = async (link: ProjectServer) => {
-    setEditingLinkId(link.id);
+  const openCreateServerLink = () => {
+    instancesRequest.current += 1;
+    setInstancesLoading(false);
+    setEditingLinkId(null);
     setLinkError("");
-    setLinkForm({
+    setLinkForm(emptyLinkForm);
+    linkInitialRef.current = JSON.stringify(emptyLinkForm);
+    setAvailableInstances([]);
+    setLinkDialogOpen(true);
+  };
+
+  const editServerLink = async (link: ProjectServer) => {
+    const nextForm = {
       serverId: String(link.serverId),
       limsInstanceId: link.limsInstanceId ? String(link.limsInstanceId) : "",
       remotePath: link.remotePath || "",
       environment: link.environment || "production",
       connectionMode: link.connectionMode ?? link.serverConnectionMode ?? "ssh",
-    });
+    };
+    linkInitialRef.current = JSON.stringify(nextForm);
+    setEditingLinkId(link.id);
+    setLinkError("");
+    setLinkForm(nextForm);
+    setLinkDialogOpen(true);
     await loadLinkInstances(link.serverId);
   };
 
-  const cancelEditServerLink = () => {
+  const closeLinkDialog = () => {
     instancesRequest.current += 1;
     setInstancesLoading(false);
+    setLinkDialogOpen(false);
     setEditingLinkId(null);
     setLinkError("");
-    setLinkForm({ serverId: "", limsInstanceId: "", remotePath: "", environment: "production", connectionMode: "ssh" });
+    setLinkForm(emptyLinkForm);
+    linkInitialRef.current = JSON.stringify(emptyLinkForm);
     setAvailableInstances([]);
   };
 
@@ -652,7 +678,7 @@ export default function ProjectsPage() {
       <aside className="app-project-sidebar flex flex-col border-r border-line">
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
           <h2 className="font-display text-sm font-medium text-fg">Your projects</h2>
-          <button type="button" onClick={() => setShowCreate(true)} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded text-muted transition-colors hover:text-mint" aria-label="Create project">
+          <button type="button" onClick={() => { setError(""); setShowCreate(true); }} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded text-muted transition-colors hover:text-mint" aria-label="Create project">
             <Plus size={16} />
           </button>
         </div>
@@ -681,46 +707,39 @@ export default function ProjectsPage() {
           ))}
           {projectsLoading ? <p className="px-3 py-2 text-xs text-muted" role="status">Loading projects…</p> : projects.length === 0 && !workspaceError && <p className="px-3 py-2 text-xs text-muted">No projects yet.</p>}
         </div>
-
-        {showCreate && (
-          <div className="border-t border-line p-3">
-            <form onSubmit={createProject} className="space-y-3">
-              <Field label="Name" hint="Use letters, numbers, hyphens, or underscores.">
-                <Input autoFocus placeholder="my-project" value={newName} onChange={(e) => setNewName(e.target.value)} required />
-              </Field>
-              <Field label="Description">
-                <Input placeholder="Optional description" value={newDesc} onChange={(e) => setNewDesc(e.target.value)} />
-              </Field>
-              {error && <p className="text-sm text-coral" role="alert">{error}</p>}
-              <div className="flex gap-2">
-                <Button type="submit" size="sm" className="flex-1" loading={creatingProject}>Create</Button>
-                <Button type="button" size="sm" variant="ghost" disabled={creatingProject} onClick={() => setShowCreate(false)} className="flex-1">Cancel</Button>
-              </div>
-            </form>
-          </div>
-        )}
       </aside>
 
       {/* Main panel */}
       <div className="flex flex-1 flex-col overflow-hidden">
         {!selected ? (
-          <div className="project-start"><div className="project-start-icon"><Folder size={28} /></div><h2>{projects.length ? "Select a project" : "No projects yet"}</h2><p>{projects.length ? "Open a project to browse files and manage its runtime links." : "Create a project to start organizing files and runtime links."}</p>{!projectsLoading && !workspaceError && <Button variant="ghost" onClick={() => projects.length ? openProject(projects[0]) : setShowCreate(true)}>{projects.length ? "Open a project" : "Create a project"}<ChevronRight size={15} /></Button>}</div>
+          <div className="project-start"><div className="project-start-icon"><Folder size={28} /></div><h2>{projects.length ? "Select a project" : "No projects yet"}</h2><p>{projects.length ? "Open a project to browse files and manage its runtime links." : "Create a project to start organizing files and runtime links."}</p>{!projectsLoading && !workspaceError && <Button variant="ghost" onClick={() => { if (projects.length) openProject(projects[0]); else { setError(""); setShowCreate(true); } }}>{projects.length ? "Open a project" : "Create a project"}<ChevronRight size={15} /></Button>}</div>
         ) : showServers ? (
           /* Server association panel */
           <div className="max-w-5xl flex-1 overflow-y-auto p-6">
 
-            <div className="mb-6 flex items-center gap-2">
+            <div className="mb-6 flex flex-wrap items-center gap-2">
               <ServerIcon size={16} className="text-mint" />
               <h2 className="font-display text-[22px] font-semibold text-fg">Servers for {selected.name}</h2>
-              <Button type="button" variant="ghost" size="sm" onClick={() => selected && openProject(selected)} className="ml-auto">
-                Back to files
-              </Button>
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                <Button type="button" variant="primary" size="sm" onClick={openCreateServerLink}>
+                  <Plus size={14} aria-hidden="true" /> Link server
+                </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => selected && openProject(selected)}>
+                  Back to files
+                </Button>
+              </div>
             </div>
 
             <div className="mb-6 space-y-2">
               {linksLoading && <p role="status">Loading server links...</p>}
               {linksError && <p role="alert">{linksError} <Button variant="ghost" onClick={() => setLinkLoadAttempt((value) => value + 1)}>Retry</Button></p>}
-              {!linksLoading && !linksError && linkedServers.length === 0 && <p className="text-sm text-muted">No servers linked yet.</p>}
+              {!linksLoading && !linksError && linkedServers.length === 0 && (
+                <EmptyState
+                  title="No servers linked yet"
+                  description="Link a configured SSH or Relay agent server to deploy and run tools for this project."
+                  action={<Button type="button" variant="primary" size="sm" onClick={openCreateServerLink}><Plus size={14} aria-hidden="true" /> Link server</Button>}
+                />
+              )}
               {linkedServers.map((l) => (
                 <div key={l.id} className="glass flex items-center justify-between rounded-panel px-4 py-3">
                   <div className="flex items-center gap-3">
@@ -750,57 +769,6 @@ export default function ProjectsPage() {
                   </div>
                 </div>
               ))}
-            </div>
-
-            <div className="glass rounded-panel p-5">
-              <div className="mb-4 flex items-center justify-between">
-                <h3 className="font-display text-lg font-semibold text-fg">{editingLinkId ? "Edit server link" : "Link a server"}</h3>
-                {editingLinkId && <Button type="button" variant="ghost" size="sm" onClick={cancelEditServerLink}>Cancel edit</Button>}
-              </div>
-              <form onSubmit={linkServer} className="space-y-4">
-                <Field label="Server" required>
-                  <Select
-                    value={linkForm.serverId}
-                    disabled={Boolean(editingLinkId)}
-                    onChange={(e) => {
-                      const server = allServers.find((s) => String(s.id) === e.target.value);
-                      setLinkForm((f) => ({ ...f, serverId: e.target.value, limsInstanceId: "", connectionMode: server?.connectionMode ?? "ssh" }));
-                      setAvailableInstances([]);
-                      if (server) void loadLinkInstances(server.id);
-                      else { instancesRequest.current += 1; setInstancesLoading(false); }
-                    }}
-                  >
-                    <option value="">Select server…</option>
-                    {allServers.map((s) => (
-                      <option key={s.id} value={s.id}>{s.name} ({(s.connectionMode ?? "ssh") === "agent" ? s.agentId : s.host})</option>
-                    ))}
-                  </Select>
-                </Field>
-                <Field label="LIMS instance" hint={instancesLoading ? "Loading instances..." : linkForm.serverId && availableInstances.length === 0 ? "No confirmed instances on this server. Scan and import one from LIMS Instances." : undefined}>
-                  <Select value={linkForm.limsInstanceId} onChange={(e) => setLinkForm((f) => ({ ...f, limsInstanceId: e.target.value }))} disabled={!linkForm.serverId || instancesLoading}>
-                    <option value="">No instance binding</option>
-                    {availableInstances.map((instance) => (
-                      <option key={instance.id} value={instance.id}>
-                        {instance.name} ({instance.version || "unknown"}, {instance.runtimeKind}, DB {instance.databaseName || "-"})
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-                <Field label="Connection">
-                  <Select value={linkForm.connectionMode} onChange={(e) => setLinkForm((f) => ({ ...f, connectionMode: e.target.value }))}>
-                    <option value="ssh">SSH</option>
-                    <option value="agent">Relay agent</option>
-                  </Select>
-                </Field>
-                <Field label="Remote path">
-                  <Input placeholder={linkForm.connectionMode === "agent" ? "Optional for agent mode" : "/opt/myapp"} value={linkForm.remotePath} onChange={(e) => setLinkForm((f) => ({ ...f, remotePath: e.target.value }))} />
-                </Field>
-                <Field label="Environment">
-                  <Input placeholder="production" value={linkForm.environment} onChange={(e) => setLinkForm((f) => ({ ...f, environment: e.target.value }))} />
-                </Field>
-                {linkError && <p className="text-sm text-coral" role="alert">{linkError}</p>}
-                <Button type="submit" className="w-full" loading={linkSaving} disabled={linksLoading || instancesLoading}>{editingLinkId ? "Save link" : "Link server"}</Button>
-              </form>
             </div>
           </div>
         ) : (
@@ -855,7 +823,89 @@ export default function ProjectsPage() {
               ))}</ul>
               {filesLoading ? <p className="px-3 text-xs text-muted" role="status">Loading files…</p> : files.length === 0 && !workspaceError && <p className="px-3 text-xs text-muted">Empty directory</p>}
             </div>
-              <Drawer presentation="responsive" open={!!targetEditor} onClose={closeTargetEditor} busy={targetSaving}
+              <Dialog
+        open={showCreate}
+        busy={creatingProject}
+        dirty={Boolean(newName.trim() || newDesc.trim())}
+        onClose={() => { setShowCreate(false); setError(""); setNewName(""); setNewDesc(""); }}
+        title="Create project"
+        description="Organize workspace files and link remote servers."
+        footer={<>
+          <Button type="button" variant="ghost" disabled={creatingProject} onClick={() => { setShowCreate(false); setError(""); setNewName(""); setNewDesc(""); }}>Cancel</Button>
+          <Button type="submit" form="create-project-form" variant="primary" loading={creatingProject}>Create project</Button>
+        </>}
+      >
+        <form id="create-project-form" onSubmit={createProject} className="space-y-4">
+          <Field label="Name" required hint="Use letters, numbers, hyphens, or underscores.">
+            <Input autoFocus placeholder="my-project" value={newName} onChange={(e) => setNewName(e.target.value)} required />
+          </Field>
+          <Field label="Description">
+            <Input placeholder="Optional description" value={newDesc} onChange={(e) => setNewDesc(e.target.value)} />
+          </Field>
+          {error && <p className="text-sm text-coral" role="alert">{error}</p>}
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={linkDialogOpen}
+        busy={linkSaving}
+        dirty={linkDialogOpen && JSON.stringify(linkForm) !== linkInitialRef.current}
+        onClose={closeLinkDialog}
+        title={editingLinkId ? "Edit server link" : "Link server"}
+        description={selected ? `Configure server access for ${selected.name}.` : undefined}
+        footer={<>
+          <Button type="button" variant="ghost" disabled={linkSaving} onClick={closeLinkDialog}>Cancel</Button>
+          <Button type="submit" form="project-server-link-form" variant="primary" loading={linkSaving} disabled={linksLoading || instancesLoading}>
+            {editingLinkId ? "Save link" : "Link server"}
+          </Button>
+        </>}
+      >
+        <form id="project-server-link-form" onSubmit={linkServer} className="space-y-4">
+          <Field label="Server" required>
+            <Select
+              value={linkForm.serverId}
+              disabled={Boolean(editingLinkId)}
+              onChange={(e) => {
+                const server = allServers.find((s) => String(s.id) === e.target.value);
+                setLinkForm((f) => ({ ...f, serverId: e.target.value, limsInstanceId: "", connectionMode: server?.connectionMode ?? "ssh" }));
+                setAvailableInstances([]);
+                if (server) void loadLinkInstances(server.id);
+                else { instancesRequest.current += 1; setInstancesLoading(false); }
+              }}
+            >
+              <option value="">Select server…</option>
+              {allServers.map((s) => (
+                <option key={s.id} value={s.id}>{s.name} ({(s.connectionMode ?? "ssh") === "agent" ? s.agentId : s.host})</option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="LIMS instance" hint={instancesLoading ? "Loading instances..." : linkForm.serverId && availableInstances.length === 0 ? "No confirmed instances on this server. Scan and import one from LIMS Instances." : undefined}>
+            <Select value={linkForm.limsInstanceId} onChange={(e) => setLinkForm((f) => ({ ...f, limsInstanceId: e.target.value }))} disabled={!linkForm.serverId || instancesLoading}>
+              <option value="">No instance binding</option>
+              {availableInstances.map((instance) => (
+                <option key={instance.id} value={instance.id}>
+                  {instance.name} ({instance.version || "unknown"}, {instance.runtimeKind}, DB {instance.databaseName || "-"})
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Connection">
+            <Select value={linkForm.connectionMode} onChange={(e) => setLinkForm((f) => ({ ...f, connectionMode: e.target.value }))}>
+              <option value="ssh">SSH</option>
+              <option value="agent">Relay agent</option>
+            </Select>
+          </Field>
+          <Field label="Remote path">
+            <Input placeholder={linkForm.connectionMode === "agent" ? "Optional for agent mode" : "/opt/myapp"} value={linkForm.remotePath} onChange={(e) => setLinkForm((f) => ({ ...f, remotePath: e.target.value }))} />
+          </Field>
+          <Field label="Environment">
+            <Input placeholder="production" value={linkForm.environment} onChange={(e) => setLinkForm((f) => ({ ...f, environment: e.target.value }))} />
+          </Field>
+          {linkError && <p className="text-sm text-coral" role="alert">{linkError}</p>}
+        </form>
+      </Dialog>
+
+      <Drawer presentation="responsive" open={!!targetEditor} onClose={closeTargetEditor} busy={targetSaving}
                 title="Assign server target" description={selected ? selected.name + " / " + targetEditor?.path : undefined}>
                 {targetEditor && <form onSubmit={saveFileTarget} className="space-y-4">
                   {targetError && <p role="alert" className="text-sm text-coral">{targetError}</p>}

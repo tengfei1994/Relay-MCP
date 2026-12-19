@@ -3,7 +3,7 @@ import { ChevronRight, Play, RefreshCw, RotateCcw, ServerCog, ShieldCheck, Trash
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import CaptureHistory from "../components/CaptureHistory";
-import { ConfirmDialog, DataTable, Drawer, StatusPill } from "../components/ui";
+import { Button, ConfirmDialog, DataTable, Dialog, Drawer, Input, StatusPill } from "../components/ui";
 import { PageTabs as ShellPageTabs } from "../components/shell/PageTabs";
 import { StandardPage } from "../components/knowledge/KnowledgeFrame";
 import { formatDate, StatePanel } from "../components/KnowledgePrimitives";
@@ -58,6 +58,8 @@ function CaptureOps() {
   const [smoke, setSmoke] = useState<SmokeResult>();
   const [replay, setReplay] = useState<ReplayResult>();
   const [replayBusy, setReplayBusy] = useState(false);
+  const [replayOpen, setReplayOpen] = useState(false);
+  const [replayError, setReplayError] = useState("");
   const [replayFilters, setReplayFilters] = useState({ eventId: "", type: "", from: "", to: "", limit: "100" });
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const load = async () => { setError(""); try { const [health, pending] = await Promise.all([api.knowledgeOperationsCapture(), api.knowledgeOperationsCaptureQueue(20)]); setCapture(asCapture(health)); setQueue(asQueue(pending)); setHistoryRefresh((value) => value + 1); } catch (err) { setError(errorText(err, "Unable to load capture health")); } };
@@ -68,9 +70,20 @@ function CaptureOps() {
     if (replayFilters.type.trim()) body.type = replayFilters.type.trim();
     if (replayFilters.from) body.from = new Date(replayFilters.from).toISOString();
     if (replayFilters.to) body.to = new Date(replayFilters.to).toISOString();
-    if (!body.eventIds && !body.type && !body.from && !body.to) { setError("Specify an event ID, type, or time range before replaying."); return; }
-    const run = async () => { setReplayBusy(true); setError(""); try { setReplay(asReplay(await api.knowledgeOperationsReplayCapture(body, `capture-replay:${dryRun ? "preview" : "run"}:${Date.now()}`))); if (!dryRun) await load(); } catch (err) { setError(errorText(err, "Capture replay failed")); throw err; } finally { setReplayBusy(false); } };
-    if (dryRun) void run(); else setConfirmation({ title: "Replay capture events", description: "This action is recorded in the audit log.", confirmLabel: "Replay events", tone: "danger", run });
+    if (!body.eventIds && !body.type && !body.from && !body.to) { setReplayError("Specify an event ID, type, or time range before replaying."); return; }
+    const run = async () => {
+      setReplayBusy(true); setReplayError(""); setError("");
+      try {
+        setReplay(asReplay(await api.knowledgeOperationsReplayCapture(body, `capture-replay:${dryRun ? "preview" : "run"}:${Date.now()}`)));
+        if (!dryRun) { setReplayOpen(false); await load(); }
+      } catch (err) {
+        const message = errorText(err, "Capture replay failed");
+        setReplayError(message);
+        throw err;
+      } finally { setReplayBusy(false); }
+    };
+    if (dryRun) void run().catch(() => undefined);
+    else setConfirmation({ title: "Replay capture events", description: "This action is recorded in the audit log.", confirmLabel: "Replay events", tone: "danger", run });
   };
   if (error && !capture) return <StatePanel state="error" message={error} onRetry={() => void load()} />;
   if (!capture) return <StatePanel state="loading" message="Loading capture health, event stream, and dead-letter state…" />;
@@ -81,12 +94,37 @@ function CaptureOps() {
       {!smoke && <p className="mt-5 text-sm text-muted">No smoke result yet.</p>}
     </SectionPanel>
     <CaptureHistory kind="events" refresh={historyRefresh} />
-    <SectionPanel title="Replay events" description="Preview matching historical events before queueing them for the Capture Worker.">
-      <details className="mt-4"><summary className="cursor-pointer text-sm font-medium text-fg">Choose replay filters</summary><div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5"><Field label="Event ID"><input className={inputClass} placeholder="Event ID" value={replayFilters.eventId} onChange={(event) => setReplayFilters({ ...replayFilters, eventId: event.target.value })} /></Field><Field label="Type"><input className={inputClass} placeholder="job.finished" value={replayFilters.type} onChange={(event) => setReplayFilters({ ...replayFilters, type: event.target.value })} /></Field><Field label="From"><input className={inputClass} type="datetime-local" value={replayFilters.from} onChange={(event) => setReplayFilters({ ...replayFilters, from: event.target.value })} /></Field><Field label="To"><input className={inputClass} type="datetime-local" value={replayFilters.to} onChange={(event) => setReplayFilters({ ...replayFilters, to: event.target.value })} /></Field><Field label="Limit"><input className={inputClass} type="number" min="1" max="5000" value={replayFilters.limit} onChange={(event) => setReplayFilters({ ...replayFilters, limit: event.target.value })} /></Field></div><div className="mt-4 flex flex-wrap gap-2"><GhostButton disabled={replayBusy} onClick={() => requestReplay(true)}><Play size={14} /> Preview replay</GhostButton><ActionButton tone="danger" disabled={replayBusy} onClick={() => requestReplay(false)}><RotateCcw size={14} /> Replay events</ActionButton></div></details>{replay && <pre className="mt-4 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-field border border-line bg-black/20 p-4 font-mono text-xs text-muted">{JSON.stringify(replay, null, 2)}</pre>}
+    <SectionPanel title="Replay events" description="Preview matching historical events before queueing them for the Capture Worker." actions={<ActionButton onClick={() => { setReplayError(""); setReplayOpen(true); }}><RotateCcw size={15} /> Replay events</ActionButton>}>
+      {replay ? <pre className="mt-4 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-field border border-line bg-[var(--field)] p-4 font-mono text-xs text-muted">{JSON.stringify(replay, null, 2)}</pre> : <p className="mt-4 text-sm text-muted">No replay executed yet.</p>}
     </SectionPanel>
     <SectionPanel title="Capture queue" description="Events currently waiting for the Capture Worker." actions={<StatusPill status={queue?.pending ? "queued" : "ready"} />}><div className="mt-4 grid gap-3 sm:grid-cols-3"><Meta label="Pending" value={queue?.pending ?? 0} /><Meta label="Oldest available" value={formatDate(queue?.oldestAvailableAt)} /><Meta label="Shown" value={queue?.entries?.length ?? 0} /></div>{(queue?.entries?.length ?? 0) > 0 && <div className="mt-4 divide-y divide-white/10">{queue?.entries?.map((entry) => <div key={entry.eventId} className="py-3 text-sm"><div className="flex flex-wrap justify-between gap-2"><span className="text-fg">{entry.type ?? "Unknown event"}</span><span className="font-mono text-sun">Attempt {entry.attempts ?? 0}</span></div><p className="mt-1 font-mono text-xs text-muted">{entry.eventId}, available {formatDate(entry.availableAt)}</p>{entry.lastError && <p className="mt-1 text-xs text-coral">{entry.lastError}</p>}</div>)}</div>}</SectionPanel>
     <SectionPanel title="Capture processing"><div className="grid gap-3 sm:grid-cols-2"><Meta label="Pending" value={capture.spool?.pending} /><Meta label="Drain failures" value={capture.spool?.drainFailures} /><Meta label="Diagnostics" value={capture.diagnostics?.join(", ")} /></div></SectionPanel>
     <CaptureHistory kind="dead-letter" refresh={historyRefresh} />
+    <Dialog
+      wide
+      open={replayOpen}
+      busy={replayBusy}
+      onClose={() => setReplayOpen(false)}
+      title="Replay capture events"
+      description="Preview matching historical events before queueing them for the Capture Worker."
+      footer={<>
+        <Button type="button" variant="ghost" disabled={replayBusy} onClick={() => setReplayOpen(false)}>Cancel</Button>
+        <Button type="button" variant="ghost" loading={replayBusy} disabled={replayBusy} onClick={() => requestReplay(true)}><Play size={14} aria-hidden="true" /> Preview replay</Button>
+        <Button type="button" variant="danger" disabled={replayBusy} onClick={() => requestReplay(false)}><RotateCcw size={14} aria-hidden="true" /> Replay events</Button>
+      </>}
+    >
+      <div className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <Field label="Event ID"><Input placeholder="Event ID" value={replayFilters.eventId} onChange={(event) => setReplayFilters({ ...replayFilters, eventId: event.target.value })} /></Field>
+          <Field label="Type"><Input placeholder="job.finished" value={replayFilters.type} onChange={(event) => setReplayFilters({ ...replayFilters, type: event.target.value })} /></Field>
+          <Field label="Limit"><Input type="number" min="1" max="5000" value={replayFilters.limit} onChange={(event) => setReplayFilters({ ...replayFilters, limit: event.target.value })} /></Field>
+          <Field label="From"><Input type="datetime-local" value={replayFilters.from} onChange={(event) => setReplayFilters({ ...replayFilters, from: event.target.value })} /></Field>
+          <Field label="To"><Input type="datetime-local" value={replayFilters.to} onChange={(event) => setReplayFilters({ ...replayFilters, to: event.target.value })} /></Field>
+        </div>
+        {replayError && <p role="alert" className="rounded-field border border-coral/40 bg-coral/10 p-3 text-sm text-coral">{replayError}</p>}
+        {replay && <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-field border border-line bg-[var(--field)] p-4 font-mono text-xs text-muted">{JSON.stringify(replay, null, 2)}</pre>}
+      </div>
+    </Dialog>
     <Confirmation confirmation={confirmation} close={() => setConfirmation(null)} />
   </div>;
 }

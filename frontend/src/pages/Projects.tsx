@@ -823,7 +823,31 @@ export default function ProjectsPage() {
               ))}</ul>
               {filesLoading ? <p className="px-3 text-xs text-muted" role="status">Loading files…</p> : files.length === 0 && !workspaceError && <p className="px-3 text-xs text-muted">Empty directory</p>}
             </div>
-              <Dialog
+              <Drawer presentation="responsive" open={!!targetEditor} onClose={closeTargetEditor} busy={targetSaving}
+                title="Assign server target" description={selected ? selected.name + " / " + targetEditor?.path : undefined}>
+                {targetEditor && <form onSubmit={saveFileTarget} className="space-y-4">
+                  {targetError && <p role="alert" className="text-sm text-coral">{targetError}</p>}
+                  {!targetOptions && !targetError && <p role="status">Loading linked targets...</p>}
+                  {targetOptions && <Combobox label="Server and instance" value={targetEditor.linkId} disabled={targetSaving}
+                    onChange={(linkId) => setTargetEditor({ ...targetEditor, linkId })}
+                    options={[{ value: "", label: "Use parent assignment" }, ...[...targetOptions]
+                      .sort((a, b) => (a.serverName ?? "").localeCompare(b.serverName ?? ""))
+                      .map((link) => ({ value: String(link.id), group: link.serverName ?? String(link.serverId), label: linkLabel(link) }))]} />}
+                  <dl className="grid gap-3 text-sm sm:grid-cols-2">
+                    <div><dt className="text-muted">Current target</dt><dd>{effectiveLabel(targetEditor.original)}</dd>
+                      {targetEditor.original && <small>{targetEditor.inherited ? "Inherited from " + (targetEditor.original.path ?? "unknown folder") : "Explicit assignment"}</small>}</div>
+                    <div><dt className="text-muted">After saving</dt><dd>{chosenTarget ? (chosenTarget.serverName ?? chosenTarget.serverId) + " / " + linkLabel(chosenTarget) : effectiveLabel(fallback)}</dd>
+                      <small>{chosenTarget ? "Explicit assignment" : fallback && typeof fallback === "object" ? "Inherited from " + (fallback.path ?? "unknown folder") : ""}</small></div>
+                  </dl>
+                  {chosenTarget?.environment?.toLowerCase() === "production" && <p className="text-sm text-sun">This assignment targets production.</p>}
+                  {targetOptions?.length === 0 && selected && <Button type="button" variant="ghost" onClick={() => openServerPanel(selected)}>Manage project server links</Button>}
+                  <Button type="submit" variant="primary" loading={targetSaving} disabled={!targetOptions || fallback === "loading"}>Save assignment</Button>
+                </form>}
+              </Drawer>
+            </div>
+          </>
+        )}
+      <Dialog
         open={showCreate}
         busy={creatingProject}
         dirty={Boolean(newName.trim() || newDesc.trim())}
@@ -845,7 +869,6 @@ export default function ProjectsPage() {
           {error && <p className="text-sm text-coral" role="alert">{error}</p>}
         </form>
       </Dialog>
-
       <Dialog
         open={linkDialogOpen}
         busy={linkSaving}
@@ -904,31 +927,6 @@ export default function ProjectsPage() {
           {linkError && <p className="text-sm text-coral" role="alert">{linkError}</p>}
         </form>
       </Dialog>
-
-      <Drawer presentation="responsive" open={!!targetEditor} onClose={closeTargetEditor} busy={targetSaving}
-                title="Assign server target" description={selected ? selected.name + " / " + targetEditor?.path : undefined}>
-                {targetEditor && <form onSubmit={saveFileTarget} className="space-y-4">
-                  {targetError && <p role="alert" className="text-sm text-coral">{targetError}</p>}
-                  {!targetOptions && !targetError && <p role="status">Loading linked targets...</p>}
-                  {targetOptions && <Combobox label="Server and instance" value={targetEditor.linkId} disabled={targetSaving}
-                    onChange={(linkId) => setTargetEditor({ ...targetEditor, linkId })}
-                    options={[{ value: "", label: "Use parent assignment" }, ...[...targetOptions]
-                      .sort((a, b) => (a.serverName ?? "").localeCompare(b.serverName ?? ""))
-                      .map((link) => ({ value: String(link.id), group: link.serverName ?? String(link.serverId), label: linkLabel(link) }))]} />}
-                  <dl className="grid gap-3 text-sm sm:grid-cols-2">
-                    <div><dt className="text-muted">Current target</dt><dd>{effectiveLabel(targetEditor.original)}</dd>
-                      {targetEditor.original && <small>{targetEditor.inherited ? "Inherited from " + (targetEditor.original.path ?? "unknown folder") : "Explicit assignment"}</small>}</div>
-                    <div><dt className="text-muted">After saving</dt><dd>{chosenTarget ? (chosenTarget.serverName ?? chosenTarget.serverId) + " / " + linkLabel(chosenTarget) : effectiveLabel(fallback)}</dd>
-                      <small>{chosenTarget ? "Explicit assignment" : fallback && typeof fallback === "object" ? "Inherited from " + (fallback.path ?? "unknown folder") : ""}</small></div>
-                  </dl>
-                  {chosenTarget?.environment?.toLowerCase() === "production" && <p className="text-sm text-sun">This assignment targets production.</p>}
-                  {targetOptions?.length === 0 && selected && <Button type="button" variant="ghost" onClick={() => openServerPanel(selected)}>Manage project server links</Button>}
-                  <Button type="submit" variant="primary" loading={targetSaving} disabled={!targetOptions || fallback === "loading"}>Save assignment</Button>
-                </form>}
-              </Drawer>
-            </div>
-          </>
-        )}
       <ConfirmDialog
         open={confirm?.kind === "project"}
         onClose={() => setConfirm(null)}

@@ -1,4 +1,4 @@
-.workspace-home{max-width:1240px}
+.workspace-home{width:100%}
 .workspace-home-header,.workspace-home-files>header{display:flex;align-items:center;justify-content:space-between;gap:16px}
 .workspace-home-header{margin-bottom:20px}
 .workspace-home h1{font-size:28px;font-weight:600;line-height:1.2}

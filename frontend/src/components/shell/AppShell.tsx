@@ -31,7 +31,15 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
 
 function ShellContent() {
   const location = useLocation();
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return localStorage.getItem("relay.sidebarCollapsed") === "1"; }
+    catch { return false; }
+  });
+  const toggleCollapsed = () => setCollapsed((current) => {
+    const next = !current;
+    try { localStorage.setItem("relay.sidebarCollapsed", next ? "1" : "0"); } catch { /* ignore storage errors */ }
+    return next;
+  });
   const drawer = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const openDrawer = () => {
@@ -57,7 +65,7 @@ function ShellContent() {
       <aside className="shell-sidebar" aria-label="Console navigation">
         <div className="shell-sidebar-heading">
           <Link className="shell-brand" to="/workspace" aria-label="Relay MCP workspace"><img src="/relay-mcp-logo.svg" alt="" /><span>Relay MCP</span></Link>
-          <button className="shell-icon-button shell-collapse-button" type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}
+          <button className="shell-icon-button shell-collapse-button" type="button" aria-expanded={!collapsed} onClick={toggleCollapsed}
             aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
             {collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
           </button>

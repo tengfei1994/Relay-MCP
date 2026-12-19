@@ -1,4 +1,4 @@
-import { AlertCircle, ChevronDown, LoaderCircle, X } from 'lucide-react';
+import { AlertCircle, Check, ChevronDown, Copy, LoaderCircle, X } from 'lucide-react';
 import {
   cloneElement,
   createContext,
@@ -207,13 +207,17 @@ function useFocusTrap(open: boolean, containerRef: RefObject<HTMLElement>, onClo
   }, [containerRef, open]);
 }
 
-export interface DialogProps extends Omit<HTMLAttributes<HTMLDivElement>, 'children' | 'title'> { open: boolean; onClose: () => void; title: ReactNode; description?: ReactNode; children?: ReactNode; footer?: ReactNode; wide?: boolean; closeOnOverlay?: boolean; busy?: boolean; }
-export function Dialog({ open, onClose, title, description, children, footer, wide = false, closeOnOverlay = true, busy = false, className = '', ...props }: DialogProps) {
+export interface DialogProps extends Omit<HTMLAttributes<HTMLDivElement>, 'children' | 'title'> { open: boolean; onClose: () => void; title: ReactNode; description?: ReactNode; children?: ReactNode; footer?: ReactNode; wide?: boolean; closeOnOverlay?: boolean; busy?: boolean; dismissible?: boolean; dirty?: boolean; }
+export function Dialog({ open, onClose, title, description, children, footer, wide = false, closeOnOverlay = true, busy = false, dismissible = true, dirty = false, className = '', ...props }: DialogProps) {
   const ref = useRef<HTMLDivElement>(null); const titleId = useId();
-  const close = useCallback(() => { if (!busy) onClose(); }, [busy, onClose]);
-  useFocusTrap(open, ref, close);
+  const requestClose = useCallback(() => {
+    if (busy || !dismissible) return;
+    if (dirty && !window.confirm('Discard unsaved changes?')) return;
+    onClose();
+  }, [busy, dirty, dismissible, onClose]);
+  useFocusTrap(open, ref, requestClose);
   if (!open || typeof document === 'undefined') return null;
-  return createPortal(<div className="ui-overlay" onMouseDown={event => { if (closeOnOverlay && event.target === event.currentTarget) close(); }}><div ref={ref} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className={`ui-glass ui-dialog ${wide ? 'ui-dialog-wide' : ''} ${className}`.trim()} {...props}><div className="ui-dialog-header"><div className="ui-dialog-header-copy"><h2 id={titleId} className="ui-dialog-title">{title}</h2>{description ? <p className="ui-dialog-description">{description}</p> : null}</div><IconButton aria-label="Close" className="ui-dialog-close" disabled={busy} onClick={close}><X size={18} aria-hidden="true" /></IconButton></div>{children ? <div className="ui-dialog-body">{children}</div> : null}{footer ? <div className="ui-dialog-footer">{footer}</div> : null}</div></div>, document.body);
+  return createPortal(<div className="ui-overlay" onMouseDown={event => { if (closeOnOverlay && !dirty && event.target === event.currentTarget) requestClose(); }}><div ref={ref} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className={`ui-glass ui-dialog ${wide ? 'ui-dialog-wide' : ''} ${className}`.trim()} {...props}><div className="ui-dialog-header"><div className="ui-dialog-header-copy"><h2 id={titleId} className="ui-dialog-title">{title}</h2>{description ? <p className="ui-dialog-description">{description}</p> : null}</div>{dismissible ? <IconButton aria-label="Close" className="ui-dialog-close" disabled={busy} onClick={requestClose}><X size={18} aria-hidden="true" /></IconButton> : null}</div>{children ? <div className="ui-dialog-body">{children}</div> : null}{footer ? <div className="ui-dialog-footer">{footer}</div> : null}</div></div>, document.body);
 }
 
 export interface ConfirmDialogProps { open: boolean; onClose: () => void; title: ReactNode; description: ReactNode; confirmLabel: string; tone?: 'primary' | 'danger'; requireReason?: boolean; onConfirm: (reason?: string) => void | Promise<void>; }
@@ -226,13 +230,18 @@ export function ConfirmDialog({ open, onClose, title, description, confirmLabel,
 
 export interface DrawerProps extends Omit<HTMLAttributes<HTMLDivElement>, 'children' | 'title'> {
   open: boolean; onClose: () => void; title: ReactNode; description?: ReactNode; children?: ReactNode;
-  footer?: ReactNode; busy?: boolean; presentation?: "dialog" | "responsive";
+  footer?: ReactNode; busy?: boolean; dismissible?: boolean; dirty?: boolean; presentation?: "dialog" | "responsive";
 }
-export function Drawer({ open, onClose, title, description, children, footer, busy, presentation = "dialog", className = '', ...props }: DrawerProps) {
+export function Drawer({ open, onClose, title, description, children, footer, busy, dismissible = true, dirty = false, presentation = "dialog", className = '', ...props }: DrawerProps) {
   const [wide, setWide] = useState(() => window.matchMedia("(min-width: 960px)").matches);
   const id = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const inline = presentation === "responsive" && wide;
+  const requestClose = useCallback(() => {
+    if (busy || !dismissible) return;
+    if (dirty && !window.confirm('Discard unsaved changes?')) return;
+    onClose();
+  }, [busy, dirty, dismissible, onClose]);
   useEffect(() => {
     if (presentation !== "responsive") return;
     const media = window.matchMedia("(min-width: 960px)");
@@ -250,15 +259,15 @@ export function Drawer({ open, onClose, title, description, children, footer, bu
     };
   }, [open, inline]);
   if (!inline) {
-    return <Dialog open={open} onClose={onClose} title={title} description={description} footer={footer} busy={busy}
+    return <Dialog open={open} onClose={onClose} title={title} description={description} footer={footer} busy={busy} dismissible={dismissible} dirty={dirty}
       closeOnOverlay={presentation !== "responsive"} wide {...props} className={presentation === "responsive" ? "ui-mobile-sheet " + className : className}>{children}</Dialog>;
   }
   if (!open) return null;
   return <div ref={panelRef} role="region" aria-labelledby={id} tabIndex={-1} className={"ui-inline-drawer " + className}
-    onKeyDown={(event) => { if (event.key === "Escape" && !busy && !event.defaultPrevented) onClose(); }} {...props}>
+    onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented) requestClose(); }} {...props}>
     <div className="ui-dialog-header"><div className="ui-dialog-header-copy"><h2 id={id} className="ui-dialog-title">{title}</h2>
       {description && <p className="ui-dialog-description">{description}</p>}</div>
-      <IconButton aria-label="Close details" disabled={busy} onClick={onClose}><X size={18} aria-hidden="true" /></IconButton></div>
+      {dismissible ? <IconButton aria-label="Close details" disabled={busy} onClick={requestClose}><X size={18} aria-hidden="true" /></IconButton> : null}</div>
     <div className="ui-dialog-body">{children}</div>
     {footer && <div className="ui-dialog-footer">{footer}</div>}
   </div>;
@@ -344,6 +353,28 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return <ToastContext.Provider value={{ success: text => add('success', text), error: text => add('error', text), info: text => add('info', text) }}>{children}<div className="ui-toast-region" aria-live="polite">{items.map(item => <div key={item.id} className={`ui-glass ui-toast ui-toast-${item.tone}`} role={item.tone === 'error' ? 'alert' : 'status'}><span className="ui-toast-text">{item.text}</span><IconButton aria-label="Dismiss notification" size="sm" onClick={() => dismiss(item.id)}><X size={14} aria-hidden="true" /></IconButton></div>)}</div></ToastContext.Provider>;
 }
 export function useToast(): ToastContextValue { const context = useContext(ToastContext); if (!context) throw new Error('useToast must be used within ToastProvider'); return context; }
+
+export function CopyButton({ value, label = 'Copy', onCopied, size = 'sm' }: { value: string; label?: string; onCopied?: () => void; size?: ButtonProps['size'] }) {
+  const [copied, setCopied] = useState(false);
+  const toast = useToast();
+  const timerRef = useRef<number>();
+  useEffect(() => () => { if (timerRef.current) window.clearTimeout(timerRef.current); }, []);
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      onCopied?.();
+      if (timerRef.current) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      toast.error('Copy failed — select the text and copy it manually');
+    }
+  };
+  return <Button type="button" variant="ghost" size={size} onClick={() => void handleCopy()}>
+    {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+    {copied ? 'Copied' : label}
+  </Button>;
+}
 
 export interface SkeletonProps extends HTMLAttributes<HTMLDivElement> { width?: string | number; height?: string | number; }
 export function Skeleton({ width, height, style, className = '', ...props }: SkeletonProps) { return <div className={`ui-skeleton ${className}`.trim()} style={{ width, height, ...style }} aria-hidden="true" {...props} />; }

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { Copy, Download, Pencil, Plus, Trash2 } from "lucide-react";
+import { Download, Pencil, Plus, Trash2 } from "lucide-react";
 import { api } from "../api/client";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
-import { Badge, Button, ConfirmDialog, Dialog, EmptyState, Field, Input, Select, StatusPill, useToast } from "../components/ui";
+import { Badge, Button, ConfirmDialog, CopyButton, Dialog, EmptyState, Field, Input, PageHeader, Select, StatusPill, useToast } from "../components/ui";
 type TokenPermission = "read_only" | "read_write";
 type Project = { id: number; userId?: number; name: string };
 type Server = { id: number; userId?: number; name: string; host?: string; agentId?: string; sshUser?: string; port?: number; connectionMode?: string };
@@ -80,6 +80,8 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
   const [showCreateAgent, setShowCreateAgent] = useState(false);
   const [createdToken, setCreatedToken] = useState("");
   const [createdAgentToken, setCreatedAgentToken] = useState("");
+  const [secretAcknowledged, setSecretAcknowledged] = useState(false);
+  const tokenInitialRef = useRef<string>(JSON.stringify(emptyForm));
   const [error, setError] = useState("");
   const [agentError, setAgentError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -122,7 +124,7 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
 
   useEffect(() => {
     const create = query.get("create");
-    if (create === "1" && !agentOnly) setShowCreate(true);
+    if (create === "1" && !agentOnly) { tokenInitialRef.current = JSON.stringify(emptyForm); setForm(emptyForm); setShowCreate(true); }
     if (create === "agent" && agentOnly) setShowCreateAgent(true);
   }, [agentOnly, location.search]);
 
@@ -156,9 +158,10 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
         permission: form.permission,
       };
       if (editingTokenId) await api.updateToken(editingTokenId, payload);
-      else { const result = await api.createToken(payload); setCreatedToken(result.token); }
+      else { const result = await api.createToken(payload); setSecretAcknowledged(false); setCreatedToken(result.token); toast.success("Token created"); }
       setShowCreate(false);
       setEditingTokenId(null);
+      tokenInitialRef.current = JSON.stringify(emptyForm);
       setForm(emptyForm);
       void reload();
       if (editingTokenId) toast.success("Token permissions saved.");
@@ -171,7 +174,7 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
     setError("");
     setEditingTokenId(token.id);
     const permission = normalizePermission(token.permission);
-    setForm({
+    const nextForm: TokenForm = {
       name: token.name ?? "",
       defaultProjectId: token.projectId ? String(token.projectId) : "",
       projectServerId: token.projectServerId ? String(token.projectServerId) : "",
@@ -182,7 +185,9 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
       allowAllProjects: Boolean(token.allowAllProjects),
       canCreateProjects: permission === "read_write" && Boolean(token.canCreateProjects),
       permission,
-    });
+    };
+    tokenInitialRef.current = JSON.stringify(nextForm);
+    setForm(nextForm);
     setShowCreate(true);
   };
   const closeTokenForm = () => {
@@ -210,6 +215,7 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
       const result = await api.createAgentToken({ name: agentForm.name || "relay-agent", serverId: Number(agentForm.serverId) });
       setCreatedAgentId(chosenAgent?.agentId ?? "");
 
+      setSecretAcknowledged(false);
       setCreatedAgentToken(result.token);
       setShowCreateAgent(false);
       setAgentForm({ name: "", serverId: "" });
@@ -233,11 +239,14 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
     catch { toast.error("Could not copy the token. Select and copy it manually."); }
   };
 
+  const tokenDirty = showCreate && JSON.stringify(form) !== tokenInitialRef.current;
+
   const content = (
       <div className={`tokens-page${embedded ? " admin-embedded-tokens" : ""}`}>
+      {!embedded && <PageHeader title="Tokens" description="Access tokens for MCP clients and Relay agents" />}
       <div className="tokens-toolbar">
         <nav className={`shell-page-tabs tokens-mobile-tabs${embedded ? " admin-token-tabs" : ""}`} aria-label="Token sections"><Link to={embedded ? "/admin?view=tokens" : "/tokens"} className={`shell-page-tab${!agentOnly ? " active" : ""}`} aria-current={!agentOnly ? "page" : undefined}>MCP Access Tokens</Link><Link to={embedded ? "/admin?view=tokens&section=agents" : "/tokens/agents"} className={`shell-page-tab${agentOnly ? " active" : ""}`} aria-current={agentOnly ? "page" : undefined}>Relay Agent Tokens</Link></nav>
-        {agentOnly ? <Button onClick={() => { setAgentError(""); setShowCreateAgent(true); }} variant="accent"><Plus size={15} /> New Relay Agent Token</Button> : <Button onClick={() => { setEditingTokenId(null); setForm(emptyForm); setError(""); setShowCreate(true); }} variant="primary"><Plus size={15} /> New MCP Access Token</Button>}
+        {agentOnly ? <Button onClick={() => { setAgentError(""); setShowCreateAgent(true); }} variant="accent"><Plus size={15} /> New Relay Agent Token</Button> : <Button onClick={() => { setEditingTokenId(null); tokenInitialRef.current = JSON.stringify(emptyForm); setForm(emptyForm); setError(""); setShowCreate(true); }} variant="primary"><Plus size={15} /> New MCP Access Token</Button>}
       </div>
 
       {loading && <p className="mb-5 text-sm text-muted" role="status">Loading connection tokens…</p>}
@@ -252,7 +261,7 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
       )}
       </>}
 
-      <Dialog wide busy={saving} open={showCreate} onClose={closeTokenForm} title={editingTokenId ? "Edit token permissions" : "Create MCP Access Token"} description={editingTokenId ? undefined : "The full secret is shown once after creation."}>
+      <Dialog wide busy={saving} dirty={tokenDirty} open={showCreate} onClose={closeTokenForm} title={editingTokenId ? "Edit token permissions" : "Create MCP Access Token"} description={editingTokenId ? undefined : "The full secret is shown once after creation."}>
         <form onSubmit={createToken} className="grid gap-4 sm:grid-cols-2">
           <Field label="Name"><Input value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} placeholder="codex-newpharma" /></Field>
           <Field label="Default project"><Select value={form.defaultProjectId} onChange={(event) => setForm((current) => ({ ...current, defaultProjectId: event.target.value }))}><option value="">No default project</option>{formProjects.filter((project) => form.allowAllProjects || form.projectIds.includes(String(project.id))).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</Select></Field>
@@ -296,34 +305,42 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
         </form>
       </Dialog>
       <Dialog open={showCreateAgent} busy={savingAgent} onClose={() => setShowCreateAgent(false)} title="Create Relay Agent Token" description="First add a server in Relay agent mode. It is a configuration record and does not need to be online yet."><form onSubmit={createAgentToken} className="space-y-4"><Field label="Name"><Input value={agentForm.name} onChange={(event) => setAgentForm((current) => ({ ...current, name: event.target.value }))} placeholder="Lab agent token" /></Field><Field label="Agent server" hint="The secret is shown once and is bound to this server's Agent ID."><Select required value={agentForm.serverId} onChange={(event) => setAgentForm((current) => ({ ...current, serverId: event.target.value }))}><option value="">Select an agent server</option>{agentServers.map((server) => <option key={server.id} value={server.id}>{server.name}, {server.agentId}</option>)}</Select></Field>{agentServers.length === 0 && <p className="text-sm text-muted">No Relay agent servers yet. <Link className="text-mint underline" to="/servers" onClick={() => setShowCreateAgent(false)}>Add a server</Link>, choose Relay agent, and enter an Agent ID before generating its token.</p>}{agentError && <p className="text-sm text-coral" role="alert">{agentError}</p>}<div className="flex justify-end gap-2"><Button type="button" variant="ghost" disabled={savingAgent} onClick={() => setShowCreateAgent(false)}>Cancel</Button><Button type="submit" variant="primary" loading={savingAgent} disabled={agentServers.length === 0}>Generate token</Button></div></form></Dialog>
-      <Dialog closeOnOverlay={false} open={Boolean(createdToken)} onClose={() => setCreatedToken("")} title="MCP Access Token created"
+      <Dialog dismissible={false} closeOnOverlay={false} open={Boolean(createdToken)} onClose={() => setCreatedToken("")} title="MCP Access Token created"
         description="Copy the secret now. The full token is shown only once."
-        footer={<Button variant="primary" onClick={() => setCreatedToken("")}>Done</Button>}>
+        footer={<Button variant="primary" disabled={!secretAcknowledged} onClick={() => setCreatedToken("")}>Done</Button>}>
         <div className="space-y-3">
           <pre className="max-h-40 select-all overflow-auto rounded-field border border-line bg-[var(--bg-0)] p-3 font-mono text-sm">{createdToken}</pre>
           <div className="flex flex-wrap gap-2">
-            <Button onClick={() => void copy(createdToken)} variant="ghost"><Copy size={14} /> Copy token</Button>
+            <CopyButton value={createdToken} label="Copy token" onCopied={() => setSecretAcknowledged(true)} />
             <Button onClick={() => downloadTokenConfig("relay-mcp-setup.ps1", clientConfig)} variant="ghost"><Download size={14} /> Download PowerShell setup</Button>
           </div>
+          <label className="flex items-center gap-2 text-sm text-fg">
+            <input type="checkbox" checked={secretAcknowledged} onChange={(event) => setSecretAcknowledged(event.target.checked)} />
+            I&apos;ve stored this token somewhere safe
+          </label>
           <details><summary className="cursor-pointer text-sm font-medium">Codex PowerShell setup</summary>
             <pre className="mt-2 overflow-auto rounded-field border border-line bg-[var(--bg-0)] p-3 text-xs">{clientConfig}</pre>
           </details>
         </div>
       </Dialog>
-      <Dialog closeOnOverlay={false} open={Boolean(createdAgentToken)} onClose={() => setCreatedAgentToken("")} title="Relay Agent Token created"
+      <Dialog dismissible={false} closeOnOverlay={false} open={Boolean(createdAgentToken)} onClose={() => setCreatedAgentToken("")} title="Relay Agent Token created"
         description="Copy the secret now and paste it into the Agent Client. The full token is shown only once."
-        footer={<Button variant="primary" onClick={() => setCreatedAgentToken("")}>Done</Button>}>
+        footer={<Button variant="primary" disabled={!secretAcknowledged} onClick={() => setCreatedAgentToken("")}>Done</Button>}>
         <div className="space-y-3">
           <pre className="max-h-40 select-all overflow-auto rounded-field border border-line bg-[var(--bg-0)] p-3 font-mono text-sm">{createdAgentToken}</pre>
           <div className="flex flex-wrap gap-2">
-            <Button onClick={() => void copy(createdAgentToken)} variant="ghost"><Copy size={14} /> Copy token</Button>
+            <CopyButton value={createdAgentToken} label="Copy token" onCopied={() => setSecretAcknowledged(true)} />
             <Button onClick={() => downloadTokenConfig("relay-agent-connection.txt", "Relay URL: " + window.location.origin + "\nAgent ID: " + createdAgentId + "\nAgent Token: " + createdAgentToken + "\n")} variant="ghost"><Download size={14} /> Download connection details</Button>
           </div>
+          <label className="flex items-center gap-2 text-sm text-fg">
+            <input type="checkbox" checked={secretAcknowledged} onChange={(event) => setSecretAcknowledged(event.target.checked)} />
+            I&apos;ve stored this token somewhere safe
+          </label>
         </div>
       </Dialog>
-      <ConfirmDialog open={Boolean(deleteTarget)} onClose={() => setDeleteTarget(null)} title="Delete token" description="Delete this MCP Access Token permanently? Existing MCP clients using it will stop working." confirmLabel="Delete token" tone="danger" onConfirm={deleteApiKey} />
-      <ConfirmDialog open={Boolean(revokeTarget)} onClose={() => setRevokeTarget(null)} title="Delete Relay Agent Token" description="Delete this Relay Agent Token? Subsequent agent requests using it will fail. An in-flight request may finish." confirmLabel="Delete token" tone="danger" onConfirm={revokeAgent} />
+      <ConfirmDialog open={Boolean(deleteTarget)} onClose={() => setDeleteTarget(null)} title="Delete token" description={deleteTarget ? `Delete MCP Access Token "${deleteTarget.name}" permanently? Existing MCP clients using it will stop working.` : ""} confirmLabel="Delete token" tone="danger" onConfirm={deleteApiKey} />
+      <ConfirmDialog open={Boolean(revokeTarget)} onClose={() => setRevokeTarget(null)} title="Delete Relay Agent Token" description={revokeTarget ? `Delete Relay Agent Token "${revokeTarget.name}"? Subsequent agent requests using it will fail. An in-flight request may finish.` : ""} confirmLabel="Delete token" tone="danger" onConfirm={revokeAgent} />
       </div>
   );
-  return embedded ? content : <AppPageFrame variant="wide">{content}</AppPageFrame>;
+  return embedded ? content : <AppPageFrame variant="standard">{content}</AppPageFrame>;
 }

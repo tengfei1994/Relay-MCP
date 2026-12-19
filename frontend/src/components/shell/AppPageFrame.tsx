@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 interface AppPageFrameProps {
   children: ReactNode;
   className?: string;
-  variant?: "standard" | "wide";
+  variant?: "narrow" | "standard" | "wide";
 }
 
 export function AppPageFrame({ children, className, variant = "standard" }: AppPageFrameProps) {

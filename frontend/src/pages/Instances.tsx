@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Boxes, Check, Database, Pencil, RefreshCw, Server, Trash2, Wrench } from "lucide-react";
 import { api } from "../api/client";
-import { Button, ConfirmDialog, Drawer, EmptyState, Field, Input, Select, Skeleton, StatusPill, Textarea, useToast } from "../components/ui";
+import { Button, ConfirmDialog, Drawer, EmptyState, Field, Input, PageHeader, Select, Skeleton, StatusPill, Textarea, useToast } from "../components/ui";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
 
 type ServiceRecord = {
@@ -183,8 +183,10 @@ export default function InstancesPage() {
   const [candidates, setCandidates] = useState<CandidateRecord[]>([]);
   const [scanning, setScanning] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
   const [editing, setEditing] = useState<InstanceRecord | null>(null);
   const [editForm, setEditForm] = useState<EditForm | null>(null);
+  const editInitialRef = useRef<string>("");
   const [rootHint, setRootHint] = useState("");
   const [error, setError] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<InstanceRecord | null>(null);
@@ -294,20 +296,23 @@ export default function InstancesPage() {
   };
 
   const openEdit = (instance: InstanceRecord) => {
-    setEditing(instance);
-    setEditForm({
+    const nextEdit: EditForm = {
       ...instance,
       serviceNames: instance.services?.map((service) => service.name).join("\n") ?? "",
       buildKind: instance.buildProfile?.kind ?? "unknown",
       buildPath: instance.buildProfile?.selectedPath ?? "",
       targetFramework: instance.buildProfile?.targetFramework ?? "",
-    });
+    };
+    editInitialRef.current = JSON.stringify(nextEdit);
+    setEditing(instance);
+    setEditForm(nextEdit);
     setError("");
   };
 
   const saveEdit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!editing || !editForm) return;
+    if (!editing || !editForm || savingEdit) return;
+    setSavingEdit(true);
     setError("");
     try {
       const serviceNames = editForm.serviceNames.split(/\r?\n|,/).map((value) => value.trim()).filter(Boolean);
@@ -334,6 +339,8 @@ export default function InstancesPage() {
       toast.success("Instance saved.");
     } catch (reason: unknown) {
       setError(errorMessage(reason));
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -343,12 +350,16 @@ export default function InstancesPage() {
   ];
 
   return (
-    <AppPageFrame variant="wide">
-      <div className="mb-4 flex flex-wrap items-end justify-end gap-3">
-        <Field label="Windows server"><Select value={serverId} onChange={(event) => changeServer(event.target.value)} className="min-w-52"><option value="">Select a Windows server</option>{servers.filter((server) => server.os === "windows").map((server) => <option key={server.id} value={server.id}>{server.name}</option>)}</Select></Field>
-        <Field label="Root hint"><Input value={rootHint} onChange={(event) => setRootHint(event.target.value)} placeholder="Optional custom root" className="w-52" /></Field>
-        <Button onClick={scan} disabled={!serverId || scanning} loading={scanning} variant="accent"><RefreshCw size={15} /> {scanning ? "Scanning" : "Scan"}</Button>
-      </div>
+    <AppPageFrame variant="standard">
+      <PageHeader
+        title="Instances"
+        description="LIMS instances with their paths, databases and services"
+        actions={<div className="flex flex-wrap items-end justify-end gap-3">
+          <Field label="Windows server"><Select value={serverId} onChange={(event) => changeServer(event.target.value)} className="min-w-52"><option value="">Select a Windows server</option>{servers.filter((server) => server.os === "windows").map((server) => <option key={server.id} value={server.id}>{server.name}</option>)}</Select></Field>
+          <Field label="Root hint"><Input value={rootHint} onChange={(event) => setRootHint(event.target.value)} placeholder="Optional custom root" className="w-52" /></Field>
+          <Button onClick={scan} disabled={!serverId || scanning} loading={scanning} variant="accent"><RefreshCw size={15} /> {scanning ? "Scanning" : "Scan"}</Button>
+        </div>}
+      />
 
       {error && <div className="mb-5 rounded-[10px] border border-coral/40 bg-coral/10 px-4 py-3 text-sm text-coral" role="alert">{error}</div>}
 
@@ -404,7 +415,7 @@ export default function InstancesPage() {
       </section>
 
       {editing && editForm && (
-        <Drawer open onClose={() => { setEditing(null); setEditForm(null); }} title={`Edit instance, ${editing.name}`}>
+        <Drawer open busy={savingEdit} dirty={JSON.stringify(editForm) !== editInitialRef.current} onClose={() => { setEditing(null); setEditForm(null); }} title={`Edit instance, ${editing.name}`}>
           <form onSubmit={saveEdit} className="space-y-4">
             <div className="grid gap-3 sm:grid-cols-3"><Field label="Name"><Input value={editForm.name} onChange={(event) => setEditForm({ ...editForm, name: event.target.value })} /></Field><Field label="Version"><Input value={editForm.version ?? ""} onChange={(event) => setEditForm({ ...editForm, version: event.target.value })} /></Field><Field label="Runtime"><Select value={editForm.runtimeKind} onChange={(event) => setEditForm({ ...editForm, runtimeKind: event.target.value })}><option value="framework">.NET Framework</option><option value="dotnet">.NET</option><option value="unknown">Unknown</option></Select></Field></div>
             {editablePaths.map(([label, key]) => <Field key={key} label={label}><Input value={editForm[key] ?? ""} onChange={(event) => setEditForm({ ...editForm, [key]: event.target.value })} /></Field>)}
@@ -412,7 +423,7 @@ export default function InstancesPage() {
             <Field label="Services in start order"><Textarea rows={4} value={editForm.serviceNames} onChange={(event) => setEditForm({ ...editForm, serviceNames: event.target.value })} className="font-mono" /></Field>
             <div className="grid gap-3 sm:grid-cols-3"><Field label="Build tool"><Select value={editForm.buildKind} onChange={(event) => setEditForm({ ...editForm, buildKind: event.target.value })}><option value="msbuild">MSBuild</option><option value="dotnet">dotnet</option><option value="unknown">Unknown</option></Select></Field><Field label="Tool path" className="sm:col-span-2"><Input value={editForm.buildPath} onChange={(event) => setEditForm({ ...editForm, buildPath: event.target.value })} /></Field></div>
             <Field label="Target framework"><Input value={editForm.targetFramework} onChange={(event) => setEditForm({ ...editForm, targetFramework: event.target.value })} placeholder="Optional, for example net48 or net8.0" /></Field>
-            <div className="flex justify-end gap-2 pt-2"><Button type="button" variant="ghost" onClick={() => { setEditing(null); setEditForm(null); }}>Cancel</Button><Button type="submit" variant="primary">Save instance</Button></div>
+            <div className="flex justify-end gap-2 pt-2"><Button type="button" variant="ghost" disabled={savingEdit} onClick={() => { setEditing(null); setEditForm(null); }}>Cancel</Button><Button type="submit" variant="primary" loading={savingEdit}>Save instance</Button></div>
           </form>
         </Drawer>
       )}

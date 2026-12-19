@@ -5,7 +5,7 @@ import JobsPage from "./Jobs";
 import { api } from "../api/client";
 import { useProjectScope } from "../context/ProjectScope";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
-import { Button, EmptyState, ErrorState, Skeleton, StatusPill } from "../components/ui";
+import { Button, EmptyState, ErrorState, PageHeader, Skeleton, StatusPill } from "../components/ui";
 import "./activity.css";
 
 type JsonRecord = Record<string, unknown>;
@@ -131,7 +131,8 @@ export default function ActivityPage() {
   const [query] = useSearchParams();
   const history = query.get("view") === "history";
   return (
-    <AppPageFrame variant="wide">
+    <AppPageFrame variant="standard">
+      <PageHeader title="Activity" description="Work sessions and job history" />
       <nav className="shell-page-tabs mb-4" aria-label="Activity view">
         <Link to="/activity" className={`shell-page-tab${history ? "" : " active"}`} aria-current={!history ? "page" : undefined}>Jobs</Link>
         <Link to="/activity?view=history" className={`shell-page-tab${history ? " active" : ""}`} aria-current={history ? "page" : undefined}>Sessions &amp; files</Link>
@@ -187,7 +188,7 @@ function ActivityHistory() {
         {error && <ErrorState className="mb-4" message={error} />}
         <div className="activity-layout">
           <section className="activity-panel" aria-label="Work session history">
-            <div className="activity-panel-head"><div><h1>Work sessions</h1></div><span className="activity-count">{scopedSessions.length.toString().padStart(2, "0")} total</span></div>
+            <div className="activity-panel-head"><div><h2>Work sessions</h2></div><span className="activity-count">{scopedSessions.length.toString().padStart(2, "0")} total</span></div>
             {loading ? <div className="activity-skeleton"><Skeleton className="h-14 w-full" /><Skeleton className="h-14 w-full" /><Skeleton className="h-14 w-full" /></div> : !visibleSessions.length ? <EmptyState title="No activity yet" description="Work Sessions for this project will appear here when a run is opened." /> : <div className="activity-list">{visibleSessions.map((session) => {
               const intent = record(session.intent);
               const objective = text(intent.objective, "Untitled work session");

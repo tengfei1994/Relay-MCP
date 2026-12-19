@@ -1,8 +1,8 @@
 import { useState, useEffect, useRef } from "react";
-import { Plus, RefreshCw, Server as ServerIcon, CheckCircle, XCircle, Clock, Copy, Trash2, Key, Pencil, Terminal } from "lucide-react";
+import { Plus, RefreshCw, Server as ServerIcon, CheckCircle, XCircle, Clock, Trash2, Key, Pencil, Terminal } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
-import { Button, ConfirmDialog, Dialog, Field, Input, Select, Skeleton, StatusPill } from "../components/ui";
+import { Button, ConfirmDialog, CopyButton, Dialog, Field, Input, PageHeader, Select, Skeleton, StatusPill, useToast } from "../components/ui";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
 
 type ServerStatus = "connected" | "failed" | "pending" | string;
@@ -78,14 +78,22 @@ function heartbeatAge(value: string) {
   return Math.floor(seconds / 86400) + " d ago";
 }
 
+const emptyNewServer: ServerForm = { name: "", host: "", port: "22", sshUser: "root", os: "linux", password: "", connectionMode: "ssh", agentId: "" };
+const emptyEditForm: EditForm = { name: "", host: "", port: "22", sshUser: "", os: "linux", connectionMode: "ssh", agentId: "" };
+
 export default function ServersPage() {
+  const toast = useToast();
   const [servers, setServers] = useState<Server[]>([]);
   const [confirm, setConfirm] = useState<ConfirmState>(null);
   const [showAdd, setShowAdd] = useState(false);
-  const [newServer, setNewServer] = useState<ServerForm>({ name: "", host: "", port: "22", sshUser: "root", os: "linux", password: "", connectionMode: "ssh", agentId: "" });
+  const [newServer, setNewServer] = useState<ServerForm>(emptyNewServer);
+  const [savingAdd, setSavingAdd] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const addInitialRef = useRef<string>(JSON.stringify(emptyNewServer));
+  const editInitialRef = useRef<string>(JSON.stringify(emptyEditForm));
   const [addedKey, setAddedKey] = useState<{ id: number; key: string } | null>(null);
   const [editServer, setEditServer] = useState<Server | null>(null);
-  const [editForm, setEditForm] = useState<EditForm>({ name: "", host: "", port: "22", sshUser: "", os: "linux", connectionMode: "ssh", agentId: "" });
+  const [editForm, setEditForm] = useState<EditForm>(emptyEditForm);
   const [error, setError] = useState("");
   const [listError, setListError] = useState(false);
   const [loadingServers, setLoadingServers] = useState(true);
@@ -152,6 +160,8 @@ export default function ServersPage() {
 
   const addServer = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingAdd) return;
+    setSavingAdd(true);
     setError("");
     try {
       const r = await api.addServer({
@@ -167,8 +177,10 @@ export default function ServersPage() {
       if (!added) throw new Error("The server returned an invalid server.");
       setServers((s) => [...s, added.server]);
       setShowAdd(false);
+      toast.success("Server added");
       const pwd = newServer.password.trim();
-      setNewServer({ name: "", host: "", port: "22", sshUser: "root", os: "linux", password: "", connectionMode: "ssh", agentId: "" });
+      addInitialRef.current = JSON.stringify(emptyNewServer);
+      setNewServer(emptyNewServer);
 
       if (newServer.connectionMode === "ssh" && pwd) {
         // Auto-launch terminal setup
@@ -179,6 +191,8 @@ export default function ServersPage() {
       }
     } catch (err: unknown) {
       setError(messageFrom(err));
+    } finally {
+      setSavingAdd(false);
     }
   };
 
@@ -204,15 +218,18 @@ export default function ServersPage() {
   };
 
   const openEdit = (s: Server) => {
+    const nextEdit: EditForm = { name: s.name, host: s.host ?? "", port: String(s.port ?? 22), sshUser: s.sshUser ?? "", os: s.os ?? "linux", connectionMode: s.connectionMode ?? "ssh", agentId: s.agentId ?? "" };
+    editInitialRef.current = JSON.stringify(nextEdit);
     setEditServer(s);
-    setEditForm({ name: s.name, host: s.host ?? "", port: String(s.port ?? 22), sshUser: s.sshUser ?? "", os: s.os ?? "linux", connectionMode: s.connectionMode ?? "ssh", agentId: s.agentId ?? "" });
+    setEditForm(nextEdit);
     setError("");
   };
 
   const saveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editServer) return;
+    if (!editServer || savingEdit) return;
     const serverId = editServer.id;
+    setSavingEdit(true);
     setError("");
     try {
       const r = await api.updateServer(serverId, {
@@ -229,8 +246,11 @@ export default function ServersPage() {
       setServers((s) => s.map((sv) => (sv.id === serverId ? server : sv)));
       setServerAttempt((attempt) => attempt + 1);
       setEditServer(null);
+      toast.success("Server updated");
     } catch (err: unknown) {
       setError(messageFrom(err));
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -264,23 +284,26 @@ export default function ServersPage() {
     await api.deleteServer(confirm.id);
     setServers((s) => s.filter((sv) => sv.id !== confirm.id));
     setConfirm(null);
+    toast.success("Server deleted");
   };
 
 
 
   const isAgentServer = (server: Server) => server.connectionMode === "agent";
+  const addDirty = showAdd && JSON.stringify(newServer) !== addInitialRef.current;
+  const editDirty = editServer !== null && JSON.stringify(editForm) !== editInitialRef.current;
+  const confirmServer = confirm?.kind === "server" ? servers.find((s) => s.id === confirm.id) : undefined;
 
   return (
     <AppPageFrame>
-      <div className="runtime-page-head">
-        <div>
-          <h1 className="text-2xl font-semibold">Agents &amp; servers</h1>
-          {!loadingServers && !listError && <p className="runtime-page-summary">{servers.length ? servers.length + " configured" : "No servers added yet."}</p>}
-        </div>
-        <div className="flex flex-wrap gap-2">
+      <PageHeader
+        title="Agents & servers"
+        description={!loadingServers && !listError ? (servers.length ? servers.length + " configured" : "No servers added yet.") : undefined}
+        actions={<>
           <Button variant="ghost" loading={loadingServers} onClick={() => { setLoadingServers(true); setServerAttempt((attempt) => attempt + 1); }}><RefreshCw size={15} aria-hidden="true" />Refresh</Button>
-        <Button variant="primary" onClick={() => setShowAdd(true)}><Plus size={14} /> Add server</Button></div>
-      </div>
+          <Button variant="primary" onClick={() => { addInitialRef.current = JSON.stringify(emptyNewServer); setNewServer(emptyNewServer); setError(""); setShowAdd(true); }}><Plus size={14} /> Add server</Button>
+        </>}
+      />
 
       {listError && <p className="mb-4 rounded-field border border-coral/40 bg-coral/10 p-3 text-sm text-coral" role="alert">Could not refresh servers. Use Refresh to try again.</p>}
       {loadingServers && !servers.length && <div role="status" aria-label="Loading servers"><Skeleton className="h-16 w-full" /></div>}
@@ -353,13 +376,15 @@ export default function ServersPage() {
 
       <Dialog
         open={showAdd}
+        busy={savingAdd}
+        dirty={addDirty}
         onClose={() => setShowAdd(false)}
         title="Add server"
         description="Connect a remote host or relay agent."
         footer={
           <>
-            <Button type="button" variant="ghost" onClick={() => setShowAdd(false)}>Cancel</Button>
-            <Button type="submit" form="add-server-form">
+            <Button type="button" variant="ghost" disabled={savingAdd} onClick={() => setShowAdd(false)}>Cancel</Button>
+            <Button type="submit" form="add-server-form" loading={savingAdd}>
               {newServer.connectionMode === "agent" ? "Add agent server" : newServer.password ? "Add and set up" : "Generate SSH key and add"}
             </Button>
           </>
@@ -410,13 +435,15 @@ export default function ServersPage() {
 
       <Dialog
         open={editServer !== null}
+        busy={savingEdit}
+        dirty={editDirty}
         onClose={() => { setEditServer(null); setError(""); }}
         title="Edit server"
         description="Update the connection details for this server."
         footer={
           <>
-            <Button type="button" variant="ghost" onClick={() => { setEditServer(null); setError(""); }}>Cancel</Button>
-            <Button type="submit" form="edit-server-form">Save</Button>
+            <Button type="button" variant="ghost" disabled={savingEdit} onClick={() => { setEditServer(null); setError(""); }}>Cancel</Button>
+            <Button type="submit" form="edit-server-form" loading={savingEdit}>Save</Button>
           </>
         }
       >
@@ -517,14 +544,9 @@ export default function ServersPage() {
         {addedKey && (
           <div className="relative">
             <pre className="rounded-field border border-line bg-field p-3 font-mono text-xs text-mint break-all whitespace-pre-wrap">{addedKey.key}</pre>
-            <button
-              type="button"
-              onClick={() => navigator.clipboard.writeText(addedKey.key)}
-              className="absolute right-2 top-2 text-muted hover:text-fg"
-              aria-label="Copy public key"
-            >
-              <Copy size={13} />
-            </button>
+            <div className="absolute right-2 top-2">
+              <CopyButton value={addedKey.key} label="Copy" />
+            </div>
           </div>
         )}
       </Dialog>
@@ -552,7 +574,7 @@ export default function ServersPage() {
         open={confirm !== null}
         onClose={() => setConfirm(null)}
         title="Delete server?"
-        description="This removes the server connection and cannot be undone."
+        description={confirmServer ? `Delete server "${confirmServer.name}"? This removes the server connection and cannot be undone.` : "This removes the server connection and cannot be undone."}
         confirmLabel="Delete server"
         tone="danger"
         onConfirm={confirmDeleteServer}

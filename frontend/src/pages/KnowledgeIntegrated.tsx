@@ -5,7 +5,7 @@ import { CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, FileText, GitComp
 import { api } from "../api/client";
 import { useAuth } from "../App";
 import { Badge, cardClass, formatDate, inputClass, StatePanel, StatusBadge } from "../components/KnowledgePrimitives";
-import { ConfirmDialog, Drawer } from "../components/ui";
+import { Button, ConfirmDialog, Dialog, Drawer, Field, Input, Select, Textarea, useToast } from "../components/ui";
 import { ProviderSetupForm, type ProviderSetupDefaults } from "../components/ProviderSetupForm";
 import { StandardPage } from "../components/knowledge/KnowledgeFrame";
 import { knowledgeItemScope, legacyKnowledgeRedirect, withKnowledgeScope, type KnowledgeScope } from "../knowledge/integrated-search";
@@ -118,20 +118,24 @@ function SessionsPane() {
 }
 
 function ProvidersPane({ isAdmin }: { isAdmin: boolean }) {
+  const toast = useToast();
   const [providers, setProviders] = useState<JsonRecord[]>();
   const [jobs, setJobs] = useState<JsonRecord[]>([]);
   const [error, setError] = useState("");
   const [engine, setEngine] = useState<JsonRecord>();
   const [engineError, setEngineError] = useState("");
   const [engineBusy, setEngineBusy] = useState(false);
+  const [engineDialogOpen, setEngineDialogOpen] = useState(false);
   const [engineSelection, setEngineSelection] = useState<Record<string,string>>({});
   const [notice, setNotice] = useState("");
   const [editing, setEditing] = useState<ProviderSetupDefaults>();
+  const [providerDialogOpen, setProviderDialogOpen] = useState(false);
   const [formVersion, setFormVersion] = useState(0);
   const [rotating, setRotating] = useState(false);
   const [probe, setProbe] = useState<Record<string, JsonRecord>>({});
   const [rotateId, setRotateId] = useState("");
   const [rotateRef, setRotateRef] = useState("");
+  const [rotateError, setRotateError] = useState("");
   const [confirmAction, setConfirmAction] = useState<{ id: string; kind: "clear" | "disable" | "delete" }>();
   const load = () => {
     setError("");
@@ -147,19 +151,24 @@ function ProvidersPane({ isAdmin }: { isAdmin: boolean }) {
   if (!providers) return <StatePanel state="loading" message="Loading managed providers…" />;
   return <div className="knowledge-integrated-surface space-y-4">
     {isAdmin && <section className={cardClass} aria-label="Knowledge engine">
-      <div className="flex flex-wrap items-center justify-between gap-3"><h3 className="font-medium text-fg">Knowledge engine</h3><StatusBadge value={engine?.phase ?? "loading"} /></div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="font-medium text-fg">Knowledge engine</h3>
+        <div className="flex items-center gap-2">
+          <Button variant="ghost" size="sm" disabled={engine?.phase === "not_installed"} onClick={() => { setEngineError(""); setEngineDialogOpen(true); }}>Model connections</Button>
+          <StatusBadge value={engine?.phase ?? "loading"} />
+        </div>
+      </div>
       <p className="mt-2 text-sm text-subtle">Installed and started with Relay. Embeddings and Wiki generation use the managed providers below.</p>
       {engine && <p className="mt-2 text-xs text-subtle">Version {engine.version ?? "not installed"} — Embedding {engine.embeddingProviderId ?? "not selected"} — Wiki {engine.wikiReady ? engine.wikiProviderId : "text model required"}</p>}
-      <div className="mt-3 flex flex-wrap items-end gap-3">
-        {([["embedding","embeddingProviderId","Embedding"],["wiki_llm","wikiProviderId","Wiki generation"],["rerank","rerankProviderId","Rerank"]] as const).map(([kind,key,label]) => <label key={key} className="space-y-1 text-xs text-subtle"><span className="block">{label}</span><select className={inputClass} value={engineSelection[key] ?? ""} onChange={(event) => setEngineSelection((value) => ({...value,[key]:event.target.value}))}><option value="">Use current or sole provider</option>{providers.filter((p) => p.kind===kind && p.status!=="disabled").map((p) => <option key={p.id} value={p.id}>{p.id} — {p.modelId}</option>)}</select></label>)}
-        <button disabled={engineBusy || engine?.phase==="not_installed"} className={btnGhost} onClick={async () => {setEngineBusy(true);setEngineError("");try{setEngine(asRecord(await api.knowledgeEngineInitialize(Object.fromEntries(Object.entries(engineSelection).filter(([,value]) => value)))));}catch(err){setEngineError(errText(err,"Engine connection failed"));}finally{setEngineBusy(false);}}}>{engineBusy ? "Connecting…" : "Apply model connections"}</button>
-      </div>
       {engine?.phase==="not_installed" && <p className="mt-3 text-sm text-sun">The Relay deployment has not installed the knowledge engine yet.</p>}
-      <Err message={engineError} />
+      {!engineDialogOpen && <Err message={engineError} />}
     </section>}
     <section className={cardClass}>
-      <div className="flex items-center gap-2"><ServerCog size={16} className="text-iris" /><h3 className="font-medium text-fg">Managed providers</h3></div>
-      <p className="mt-1 text-xs text-muted">Tokens are encrypted on the server. Use the connection form below to select a model.</p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2"><ServerCog size={16} className="text-iris" /><h3 className="font-medium text-fg">Managed providers</h3></div>
+        {isAdmin && <Button variant="primary" size="sm" onClick={() => { setEditing(undefined); setFormVersion((n) => n + 1); setProviderDialogOpen(true); }}>Configure provider</Button>}
+      </div>
+      <p className="mt-1 text-xs text-muted">Tokens are encrypted on the server and never returned to this page.</p>
       <div className="mt-3 divide-y divide-white/10">
         {providers.length === 0 && <p className="py-3 text-sm text-muted">No remote providers configured.</p>}
         {providers.map((provider) => <div key={provider.id} className="py-3">
@@ -175,21 +184,88 @@ function ProvidersPane({ isAdmin }: { isAdmin: boolean }) {
           </div>
           {isAdmin && <div className="mt-2 flex flex-wrap items-center gap-2">
             <button className={btnGhost} onClick={() => test(provider.id)}>Test</button>
-            <button className={btnGhost} onClick={() => { setEditing({ id: provider.id, kind: provider.kind as "embedding" | "rerank" | "wiki_llm" | "candidate_llm", provider: provider.provider, baseUrl: provider.baseUrl, modelId: "" }); setFormVersion((n) => n + 1); }}>Edit configuration</button>
-            <button className={btnGhost} onClick={() => { setRotateId(rotateId === provider.id ? "" : provider.id); setRotateRef(""); }}><KeyRound size={12} /> Replace token</button>
+            <button className={btnGhost} onClick={() => { setEditing({ id: provider.id, kind: provider.kind as "embedding" | "rerank" | "wiki_llm" | "candidate_llm", provider: provider.provider, baseUrl: provider.baseUrl, modelId: "" }); setFormVersion((n) => n + 1); setProviderDialogOpen(true); }}>Edit configuration</button>
+            <button className={btnGhost} onClick={() => { setRotateId(provider.id); setRotateRef(""); setRotateError(""); }}><KeyRound size={12} /> Replace token</button>
             <button className={btnDanger} disabled={!provider.tokenConfigured || rotating} onClick={() => setConfirmAction({ id: provider.id, kind: "clear" })}>Clear token</button>
             <button className={btnDanger} disabled={provider.status === "disabled"} onClick={() => setConfirmAction({ id: provider.id, kind: "disable" })}>Disable</button>
             <button className={btnDanger} disabled={provider.status === "disabled"} onClick={() => setConfirmAction({ id: provider.id, kind: "delete" })}>Delete provider</button>
-          </div>}
-          {rotateId === provider.id && <div className="mt-2 flex flex-wrap items-center gap-2">
-            <label className="space-y-1 text-sm text-fg"><span className="block">Replacement token</span><input type="password" autoComplete="new-password" disabled={rotating} className={`${inputClass} w-72`} value={rotateRef} onChange={(event) => setRotateRef(event.target.value)} /></label>
-            <button className={btn} disabled={!rotateRef.trim() || rotating} onClick={() => run(async () => { setRotating(true); try { await api.knowledgeProviderToken(provider.id, rotateRef.trim()); setRotateId(""); setRotateRef(""); } finally { setRotating(false); } }, "Token tested and replaced.")}>{rotating ? "Testing…" : "Test and replace"}</button>
           </div>}
           {probe[provider.id] && <p className={`mt-2 text-xs ${probe[provider.id].ok ? "text-mint" : "text-coral"}`}>Probe {probe[provider.id].ok ? `ok — ${probe[provider.id].latencyMs ?? "?"}ms — HTTP ${probe[provider.id].httpStatus ?? "?"}` : `failed — ${probe[provider.id].errorCode ?? "unknown"}`}</p>}
         </div>)}
       </div>
     </section>
-    {isAdmin && <ProviderSetupForm key={formVersion} initial={editing} onCancel={() => { setEditing(undefined); setFormVersion((n) => n + 1); }} onSaved={(dimensions: number | undefined) => { setEditing(undefined); setFormVersion((n) => n + 1); setNotice("Provider tested and saved." + (dimensions ? " Detected " + dimensions + " dimensions." : "")); load(); }} />}
+    {isAdmin && <ProviderSetupForm key={formVersion} open={providerDialogOpen} initial={editing} onClose={() => { setProviderDialogOpen(false); setEditing(undefined); }} onSaved={(dimensions: number | undefined) => { setProviderDialogOpen(false); setEditing(undefined); setFormVersion((n) => n + 1); toast.success("Provider tested and saved." + (dimensions ? " Detected " + dimensions + " dimensions." : "")); load(); }} />}
+    {isAdmin && <Dialog
+      open={engineDialogOpen}
+      busy={engineBusy}
+      onClose={() => { setEngineDialogOpen(false); setEngineError(""); }}
+      title="Knowledge engine model connections"
+      description="Choose which managed providers handle embeddings, Wiki generation, and reranking."
+      footer={<>
+        <Button type="button" variant="ghost" disabled={engineBusy} onClick={() => { setEngineDialogOpen(false); setEngineError(""); }}>Cancel</Button>
+        <Button type="submit" form="engine-connections-form" variant="primary" loading={engineBusy} disabled={engine?.phase === "not_installed"}>Apply model connections</Button>
+      </>}
+    >
+      <form
+        id="engine-connections-form"
+        className="space-y-4"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (engineBusy) return;
+          setEngineBusy(true); setEngineError("");
+          try {
+            setEngine(asRecord(await api.knowledgeEngineInitialize(Object.fromEntries(Object.entries(engineSelection).filter(([,value]) => value)))));
+            setEngineDialogOpen(false);
+            toast.success("Model connections applied.");
+          } catch (err) { setEngineError(errText(err, "Engine connection failed")); }
+          finally { setEngineBusy(false); }
+        }}
+      >
+        {([["embedding","embeddingProviderId","Embedding"],["wiki_llm","wikiProviderId","Wiki generation"],["rerank","rerankProviderId","Rerank"]] as const).map(([kind,key,label]) => (
+          <Field key={key} label={label}>
+            <Select value={engineSelection[key] ?? ""} onChange={(event) => setEngineSelection((value) => ({ ...value, [key]: event.target.value }))}>
+              <option value="">Use current or sole provider</option>
+              {providers.filter((p) => p.kind === kind && p.status !== "disabled").map((p) => <option key={p.id} value={p.id}>{p.id} — {p.modelId}</option>)}
+            </Select>
+          </Field>
+        ))}
+        <Err message={engineError} />
+      </form>
+    </Dialog>}
+    {isAdmin && <Dialog
+      open={Boolean(rotateId)}
+      busy={rotating}
+      dirty={Boolean(rotateRef)}
+      onClose={() => { setRotateId(""); setRotateRef(""); setRotateError(""); }}
+      title={`Replace token · ${rotateId}`}
+      description="The replacement token is verified against the provider before saving."
+      footer={<>
+        <Button type="button" variant="ghost" disabled={rotating} onClick={() => { setRotateId(""); setRotateRef(""); setRotateError(""); }}>Cancel</Button>
+        <Button type="submit" form="replace-provider-token-form" variant="primary" loading={rotating} disabled={!rotateRef.trim()}>Test and replace</Button>
+      </>}
+    >
+      <form
+        id="replace-provider-token-form"
+        className="space-y-4"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (!rotateId || !rotateRef.trim() || rotating) return;
+          setRotating(true); setRotateError("");
+          try {
+            await api.knowledgeProviderToken(rotateId, rotateRef.trim());
+            setRotateId(""); setRotateRef(""); setProbe({});
+            toast.success("Token tested and replaced.");
+            load();
+          } catch (err) { setRotateError(errText(err, "Provider token replacement failed")); }
+          finally { setRotating(false); }
+        }}
+      >
+        <Field label="Replacement token" required>
+          <Input type="password" autoFocus autoComplete="new-password" disabled={rotating} value={rotateRef} onChange={(event) => setRotateRef(event.target.value)} placeholder="Enter new gateway token" />
+        </Field>
+        {rotateError && <p role="alert" className="text-sm text-coral">{rotateError}</p>}
+      </form>
+    </Dialog>}
     <section className={cardClass}>
       <h3 className="font-medium text-fg">Pending reindex</h3>
       <div className="mt-3 divide-y divide-white/10">
@@ -483,6 +559,7 @@ function isWikiPageSelected(page: WikiDirectoryPage, selectedId?: string): boole
 
 
 function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; scope: KnowledgeScope; isAdmin: boolean; onRefresh: (updated: JsonRecord) => Promise<void> }) {
+  const toast = useToast();
   const sections = wikiSections(page);
   const pageCitations = records(page.citations);
   const pageSources = mergeWikiPageSources(sections, pageCitations);
@@ -491,7 +568,11 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
   const [version, setVersion] = useState("");
   const [view, setView] = useState<"all" | "common" | "differences">("all");
   const [editBody, setEditBody] = useState({ title: text(page.title), body: text(page.body) });
+  const [editReason, setEditReason] = useState("");
+  const [editBusy, setEditBusy] = useState(false);
+  const [editError, setEditError] = useState("");
   const [editOpen, setEditOpen] = useState(false);
+  const [wikiActionConfirm, setWikiActionConfirm] = useState<"publish" | "deprecate" | null>(null);
   const [revisions, setRevisions] = useState<JsonRecord[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [selectedRevision, setSelectedRevision] = useState<number | null>(null);
@@ -507,7 +588,10 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
     let active = true;
     setVersion("");
     setEditBody({ title: text(page.title), body: text(page.body) });
+    setEditReason("");
+    setEditError("");
     setEditOpen(false);
+    setWikiActionConfirm(null);
     setDiff("");
     setError("");
     setSelectedRevision(currentRevision || null);
@@ -575,7 +659,9 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
         </div>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {isAdmin && page.status !== "deprecated" && <button className={btnGhost} aria-expanded={editOpen} aria-controls="wiki-edit-panel" onClick={() => setEditOpen(true)}><Pencil size={13} /> Edit</button>}
+        {isAdmin && page.status !== "deprecated" && <button className={btnGhost} onClick={() => { setEditBody({ title: text(page.title), body: text(page.body) }); setEditReason(""); setEditError(""); setEditOpen(true); }}><Pencil size={13} /> Edit</button>}
+        {isAdmin && page.status !== "deprecated" && page.status !== "published" && <button className={btn} onClick={() => setWikiActionConfirm("publish")}>Publish</button>}
+        {isAdmin && page.status === "published" && <button className={btnDanger} onClick={() => setWikiActionConfirm("deprecate")}>Deprecate</button>}
         <button className={btnGhost} onClick={openHistory}><History size={13} /> Page history</button>
         <StatusBadge value={text(page.status, "draft")} />
       </div>
@@ -609,21 +695,66 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
     </div>}
     {notice && <p className="mt-4 rounded-md border border-mint/40 bg-mint/10 p-3 text-sm text-mint">{notice}</p>}
     <Err message={error} />
-    {editOpen && isAdmin && page.status !== "deprecated" && <div id="wiki-edit-panel" className="wiki-edit-panel mt-5" aria-label="Edit Wiki page">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div><h3 className="text-sm font-medium text-fg">Edit Wiki page</h3><p className="mt-1 text-xs text-muted">Changes require an audited reason. The reader remains unchanged until you save.</p></div>
-        <button className={btnGhost} onClick={() => setEditOpen(false)}>Cancel</button>
-      </div>
-      <div className="mt-4 space-y-3">
-        <input aria-label="Wiki page title" className={`${inputClass} w-full`} value={editBody.title} onChange={(event) => setEditBody({ ...editBody, title: event.target.value })} placeholder="Title" />
-        <textarea aria-label="Wiki page body" className="min-h-28 w-full rounded-md border border-white/10 bg-[var(--field)] px-3 py-2 text-sm text-fg outline-none focus:border-mint" value={editBody.body} onChange={(event) => setEditBody({ ...editBody, body: event.target.value })} placeholder="Body" />
-        <div className="flex flex-wrap items-center gap-2">
-          <ReasonAction label="Save edit" onRun={async (reason) => { if (await run(async () => asRecord((await api.knowledgeWikiEdit(text(page.id), { title: editBody.title, body: editBody.body, reason }, knowledgeItemScope(page, scope))).page), "Wiki page saved.")) setEditOpen(false); }} />
-          {page.status !== "published" && <ReasonAction label="Publish" onRun={async (reason) => { await run(async () => asRecord((await api.knowledgeWikiPublish(text(page.id), reason, knowledgeItemScope(page, scope))).page), "Wiki page published."); }} />}
-          {page.status === "published" && <ReasonAction label="Deprecate" tone="danger" onRun={async (reason) => { await run(async () => asRecord((await api.knowledgeWikiDeprecate(text(page.id), reason, knowledgeItemScope(page, scope))).page), "Wiki page deprecated."); }} />}
-        </div>
-      </div>
-    </div>}
+    <Dialog
+      wide
+      open={editOpen && isAdmin && page.status !== "deprecated"}
+      busy={editBusy}
+      dirty={editBody.title !== text(page.title) || editBody.body !== text(page.body) || Boolean(editReason.trim())}
+      onClose={() => setEditOpen(false)}
+      title="Edit Wiki page"
+      description="Changes require an audited reason. The reader remains unchanged until you save."
+      footer={<>
+        <Button type="button" variant="ghost" disabled={editBusy} onClick={() => setEditOpen(false)}>Cancel</Button>
+        <Button type="submit" form="edit-wiki-page-form" variant="primary" loading={editBusy} disabled={!editBody.title.trim() || !editBody.body.trim() || !editReason.trim()}>Save edit</Button>
+      </>}
+    >
+      <form
+        id="edit-wiki-page-form"
+        className="space-y-4"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (editBusy || !editReason.trim()) return;
+          setEditBusy(true); setEditError("");
+          try {
+            const updated = asRecord((await api.knowledgeWikiEdit(text(page.id), { title: editBody.title, body: editBody.body, reason: editReason.trim() }, knowledgeItemScope(page, scope))).page);
+            await onRefresh(updated);
+            setEditReason("");
+            setEditOpen(false);
+            toast.success("Wiki page saved.");
+          } catch (err) { setEditError(errText(err, "Unable to save Wiki page")); }
+          finally { setEditBusy(false); }
+        }}
+      >
+        <Field label="Title" required><Input value={editBody.title} onChange={(event) => setEditBody({ ...editBody, title: event.target.value })} placeholder="Title" required /></Field>
+        <Field label="Body" required><Textarea rows={10} value={editBody.body} onChange={(event) => setEditBody({ ...editBody, body: event.target.value })} placeholder="Body" required /></Field>
+        <Field label="Audit reason" required><Input value={editReason} onChange={(event) => setEditReason(event.target.value)} placeholder="Describe why this page is being updated" required /></Field>
+        {editError && <p role="alert" className="text-sm text-coral">{editError}</p>}
+      </form>
+    </Dialog>
+    <ConfirmDialog
+      open={Boolean(wikiActionConfirm)}
+      onClose={() => setWikiActionConfirm(null)}
+      title={wikiActionConfirm === "deprecate" ? "Deprecate Wiki page" : "Publish Wiki page"}
+      description={wikiActionConfirm === "deprecate"
+        ? `Deprecate "${text(page.title, text(page.pageKey))}"? It will be marked inactive and remain in revision history.`
+        : `Publish "${text(page.title, text(page.pageKey))}"? This makes the current revision visible as published.`}
+      confirmLabel={wikiActionConfirm === "deprecate" ? "Deprecate" : "Publish"}
+      tone={wikiActionConfirm === "deprecate" ? "danger" : "primary"}
+      requireReason
+      onConfirm={async (reason) => {
+        if (!reason) return;
+        const action = wikiActionConfirm;
+        if (action === "publish") {
+          const updated = asRecord((await api.knowledgeWikiPublish(text(page.id), reason, knowledgeItemScope(page, scope))).page);
+          await onRefresh(updated);
+          toast.success("Wiki page published.");
+        } else if (action === "deprecate") {
+          const updated = asRecord((await api.knowledgeWikiDeprecate(text(page.id), reason, knowledgeItemScope(page, scope))).page);
+          await onRefresh(updated);
+          toast.success("Wiki page deprecated.");
+        }
+      }}
+    />
     <Drawer open={historyOpen} onClose={() => setHistoryOpen(false)} title={`Page history · ${text(page.title, text(page.pageKey, "Wiki page"))}`} description="Each edit appends a revision. Rollback creates a new revision; it never rewrites history.">
       <div className="grid gap-5 lg:grid-cols-[14rem_minmax(0,1fr)]">
         <aside className="min-w-0">
@@ -678,7 +809,10 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
   const [page, setPage] = useState<JsonRecord>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const toast = useToast();
   const [showCreate, setShowCreate] = useState(false);
+  const [createBusy, setCreateBusy] = useState(false);
+  const [createError, setCreateError] = useState("");
   const [sources, setSources] = useState<JsonRecord[]>([]);
   const [sourceRefs, setSourceRefs] = useState<string[]>([]);
   const [create, setCreate] = useState({ pageKey: "", title: "", body: "", productVersion: "", reason: "" });
@@ -793,7 +927,7 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
         <div className="wiki-directory-actions">
           <button aria-label="Refresh Wiki outline" title="Refresh Wiki outline" className={btnGhost} disabled={Boolean(root?.loading)} onClick={() => void loadLevel("", true)}><RefreshCw size={13} className={root?.loading ? "animate-spin" : ""} /></button>
           {isAdmin && <Link aria-label="Open Wiki generation operations" title="Open Wiki generation operations" className={btnGhost} to={withKnowledgeScope("/knowledge/operations/wiki-generation", scope)}><Workflow size={13} /> Generation</Link>}
-          {isAdmin && <button className={btn} onClick={() => setShowCreate(!showCreate)}>New page</button>}
+          {isAdmin && <button className={btn} onClick={() => { setCreateError(""); setShowCreate(true); }}>New page</button>}
         </div>
       </header>
       <div className="wiki-directory-controls">
@@ -805,18 +939,59 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
         <div className="wiki-directory-status"><BookOpen size={12} aria-hidden="true" /><span><strong>{visibleCount.toLocaleString()}</strong> topics available</span></div>
         <p className="wiki-directory-legend">Expand a topic to load only its related branches and articles. The outline is navigation, not a real folder structure.</p>
       </div>
-      {showCreate && isAdmin && <div className="wiki-directory-create">
-        <div className="grid gap-2 sm:grid-cols-3"><input className={inputClass} placeholder="pageKey (stable identity)" value={create.pageKey} onChange={(event) => setCreate({ ...create, pageKey: event.target.value })} /><input className={inputClass} placeholder="Title" value={create.title} onChange={(event) => setCreate({ ...create, title: event.target.value })} /><input className={inputClass} placeholder="Product version (optional)" value={create.productVersion} onChange={(event) => setCreate({ ...create, productVersion: event.target.value })} /></div>
-        <label className="block space-y-1 text-xs text-subtle"><span>Published source documents</span><select multiple size={4} className={`${inputClass} h-auto w-full`} value={sourceRefs} onChange={(event) => setSourceRefs(Array.from(event.target.selectedOptions, (option) => option.value))}>{sources.map((source) => <option key={source.id} value={text(source.id)}>{text(source.title)}{source.productVersion ? ` — v${source.productVersion}` : ""}</option>)}</select></label>
-        <textarea className="min-h-24 w-full rounded-md border border-white/10 bg-[var(--field)] px-3 py-2 text-sm text-fg outline-none focus:border-mint" placeholder="Page body" value={create.body} onChange={(event) => setCreate({ ...create, body: event.target.value })} />
-        <div className="flex flex-wrap items-center gap-2"><input className={inputClass} placeholder="Audit reason (required)" value={create.reason} onChange={(event) => setCreate({ ...create, reason: event.target.value })} /><button className={btn} disabled={!sourceRefs.length || !create.pageKey.trim() || !create.title.trim() || !create.body.trim() || !create.reason.trim()} onClick={async () => { try { const data = await api.knowledgeWikiCreate({ ...scope, sourceRefs, pageKey: create.pageKey.trim(), title: create.title.trim(), body: create.body, productVersion: create.productVersion.trim() || undefined, reason: create.reason.trim() }); setNotice("Wiki page created."); setShowCreate(false); setCreate({ pageKey: "", title: "", body: "", productVersion: "", reason: "" }); setSourceRefs([]); await loadLevel("", true); if (data.page) openPage(asRecord(data.page)); } catch (err) { setError(errText(err, "Unable to create Wiki page")); } }}>Create</button></div>
-      </div>}
       {error && <Err message={error} />}
       {notice && <p className="mx-3 mb-2 rounded-md border border-mint/40 bg-mint/10 p-3 text-sm text-mint">{notice}</p>}
       <div className="wiki-directory-scroll">
         <WikiOutline level={root} levels={levels} expanded={expanded} selectedId={selectedId} onToggle={toggleTopic} onOpenPage={openPage} onOpenTopic={openTopic} />
       </div>
     </section>
+    <Dialog
+      wide
+      open={showCreate && isAdmin}
+      busy={createBusy}
+      dirty={Boolean(create.pageKey || create.title || create.body || create.productVersion || create.reason || sourceRefs.length)}
+      onClose={() => { setShowCreate(false); setCreateError(""); }}
+      title="Create Wiki page"
+      description="Link one or more published product sources and provide an audited creation reason."
+      footer={<>
+        <Button type="button" variant="ghost" disabled={createBusy} onClick={() => { setShowCreate(false); setCreateError(""); }}>Cancel</Button>
+        <Button type="submit" form="create-wiki-page-form" variant="primary" loading={createBusy} disabled={!sourceRefs.length || !create.pageKey.trim() || !create.title.trim() || !create.body.trim() || !create.reason.trim()}>Create page</Button>
+      </>}
+    >
+      <form
+        id="create-wiki-page-form"
+        className="space-y-4"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (createBusy || !sourceRefs.length || !create.pageKey.trim() || !create.title.trim() || !create.body.trim() || !create.reason.trim()) return;
+          setCreateBusy(true); setCreateError("");
+          try {
+            const data = await api.knowledgeWikiCreate({ ...scope, sourceRefs, pageKey: create.pageKey.trim(), title: create.title.trim(), body: create.body, productVersion: create.productVersion.trim() || undefined, reason: create.reason.trim() });
+            toast.success("Wiki page created.");
+            setShowCreate(false);
+            setCreate({ pageKey: "", title: "", body: "", productVersion: "", reason: "" });
+            setSourceRefs([]);
+            await loadLevel("", true);
+            if (data.page) openPage(asRecord(data.page));
+          } catch (err) { setCreateError(errText(err, "Unable to create Wiki page")); }
+          finally { setCreateBusy(false); }
+        }}
+      >
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Field label="Page key" required><Input placeholder="stable-page-key" value={create.pageKey} onChange={(event) => setCreate({ ...create, pageKey: event.target.value })} required /></Field>
+          <Field label="Title" required><Input placeholder="Page title" value={create.title} onChange={(event) => setCreate({ ...create, title: event.target.value })} required /></Field>
+          <Field label="Product version"><Input placeholder="Optional" value={create.productVersion} onChange={(event) => setCreate({ ...create, productVersion: event.target.value })} /></Field>
+        </div>
+        <Field label="Published source documents" required>
+          <select multiple size={5} className="ui-control h-auto w-full" value={sourceRefs} onChange={(event) => setSourceRefs(Array.from(event.target.selectedOptions, (option) => option.value))}>
+            {sources.map((source) => <option key={source.id} value={text(source.id)}>{text(source.title)}{source.productVersion ? ` — v${source.productVersion}` : ""}</option>)}
+          </select>
+        </Field>
+        <Field label="Page body" required><Textarea rows={6} placeholder="Markdown body" value={create.body} onChange={(event) => setCreate({ ...create, body: event.target.value })} required /></Field>
+        <Field label="Audit reason" required><Input placeholder="Reason for creating this page" value={create.reason} onChange={(event) => setCreate({ ...create, reason: event.target.value })} required /></Field>
+        {createError && <p role="alert" className="text-sm text-coral">{createError}</p>}
+      </form>
+    </Dialog>
     <main className="wiki-reading-panel">
       {page ? <><button className={`${btnGhost} wiki-mobile-back`} onClick={closePage}>← Back to outline</button><WikiDetail page={page} scope={scope} isAdmin={isAdmin} onRefresh={async (updated) => { setPage(updated); await loadLevel(selectedTopic || "", false); }} /></> : selectedTopic ? <WikiTopicLanding path={selectedTopic} level={topicLevel} onOpenPage={openPage} onOpenTopic={openTopic} /> : <div className="wiki-reader-empty">
         <div className="wiki-reader-empty-inner">

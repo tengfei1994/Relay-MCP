@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Boxes, Check, Database, Pencil, RefreshCw, Server, Trash2, Wrench } from "lucide-react";
 import { api } from "../api/client";
-import { Button, ConfirmDialog, Drawer, EmptyState, Field, Input, PageHeader, Select, Skeleton, StatusPill, Textarea, useToast } from "../components/ui";
+import { Button, ConfirmDialog, Dialog, Drawer, EmptyState, Field, Input, PageHeader, Select, Skeleton, StatusPill, Textarea, useToast } from "../components/ui";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
 
 type ServiceRecord = {
@@ -188,6 +188,7 @@ export default function InstancesPage() {
   const [editForm, setEditForm] = useState<EditForm | null>(null);
   const editInitialRef = useRef<string>("");
   const [rootHint, setRootHint] = useState("");
+  const [scanOpen, setScanOpen] = useState(false);
   const [error, setError] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<InstanceRecord | null>(null);
   const generation = useRef(0);
@@ -356,34 +357,11 @@ export default function InstancesPage() {
         description="LIMS instances with their paths, databases and services"
         actions={<div className="flex flex-wrap items-end justify-end gap-3">
           <Field label="Windows server"><Select value={serverId} onChange={(event) => changeServer(event.target.value)} className="min-w-52"><option value="">Select a Windows server</option>{servers.filter((server) => server.os === "windows").map((server) => <option key={server.id} value={server.id}>{server.name}</option>)}</Select></Field>
-          <Field label="Root hint"><Input value={rootHint} onChange={(event) => setRootHint(event.target.value)} placeholder="Optional custom root" className="w-52" /></Field>
-          <Button onClick={scan} disabled={!serverId || scanning} loading={scanning} variant="accent"><RefreshCw size={15} /> {scanning ? "Scanning" : "Scan"}</Button>
+          <Button variant="primary" disabled={!serverId} onClick={() => { setError(""); setScanOpen(true); }}><RefreshCw size={15} aria-hidden="true" /> Scan &amp; import</Button>
         </div>}
       />
 
-      {error && <div className="mb-5 rounded-[10px] border border-coral/40 bg-coral/10 px-4 py-3 text-sm text-coral" role="alert">{error}</div>}
-
-      {candidates.length > 0 && (
-        <section className="mb-8">
-          <div className="mb-3 flex items-center justify-between"><h2 className="font-display text-[22px] font-semibold text-fg">Discovered candidates</h2><span className="font-mono text-[13px] text-muted">{candidates.length} results</span></div>
-          <div className="glass divide-y divide-white/[.09]">
-            {candidates.map((candidate) => (
-              <div key={candidate.rootPath} className="flex items-start gap-4 px-4 py-4 sm:px-5">
-                <Boxes size={18} className="mt-1 shrink-0 text-sun" />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2"><span className="font-medium text-fg">{candidate.name}</span><span className="text-sm text-muted">{candidate.version || "Version unknown"}</span><StatusPill status={runtimeLabel(candidate.runtimeKind)} />{typeof candidate.confidence === "number" && <span className="font-mono text-[12px] text-muted">{candidate.confidence}% confidence</span>}</div>
-                  <p className="mt-1 truncate font-mono text-[13px] text-muted">{candidate.rootPath}</p>
-                  <p className="mt-2 text-[13px] text-muted">{candidate.services?.length ?? 0} services, database {candidate.databaseName ? `${candidate.databaseHost || "?"}\\${candidate.databaseName}` : "not detected"}, builder {candidate.buildProfile?.kind || "unknown"}</p>
-                  {candidate.databaseConfigSource && <p className="mt-1 truncate text-[13px] text-muted" title={candidate.databaseConfigSource}>Connection evidence: {candidate.databaseConfigSource}</p>}
-                  {candidate.databaseProbe?.status === "verified" && <p className="mt-1 text-[13px] text-mint">Schema verified: {candidate.databaseProbe.tableCount} tables, {candidate.databaseProbe.sampleManagerTableCount ?? 0} SampleManager core tables</p>}
-                  {(candidate.warnings?.length ?? 0) > 0 && <div className="mt-2 flex items-start gap-1 text-[13px] text-sun"><AlertTriangle size={14} className="mt-0.5 shrink-0" /><span>{candidate.warnings?.join(", ")}</span></div>}
-                </div>
-                <Button onClick={() => importCandidate(candidate)} disabled={loading || Boolean(listError) || scanning || saving !== null} loading={saving === candidate.rootPath} variant="ghost"><Check size={14} /> Import</Button>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+      {!scanOpen && error && <div className="mb-5 rounded-[10px] border border-coral/40 bg-coral/10 px-4 py-3 text-sm text-coral" role="alert">{error}</div>}
 
       <section>
         <div className="mb-3 flex items-center justify-between"><div><h2 className="font-display text-[22px] font-semibold text-fg">Confirmed instances</h2><p className="mt-1 text-sm text-muted">{selectedServer ? `Configured on ${selectedServer.name}` : "Select a Windows server to view instances"}</p></div><span className="font-mono text-[13px] text-muted">{instances.length} results</span></div>
@@ -410,9 +388,58 @@ export default function InstancesPage() {
           ))}
           {loading && <Skeleton className="m-3 h-16" role="status" aria-label="Loading instances" />}
           {listError && <p className="p-3" role="alert">{listError} <Button variant="ghost" onClick={() => setListAttempt((value) => value + 1)}>Retry</Button></p>}
-          {!loading && !listError && instances.length === 0 && <EmptyState title="No instances configured" description="Select a Windows server and scan for SampleManager instances." />}
+          {!loading && !listError && instances.length === 0 && (
+            <EmptyState
+              title="No instances configured"
+              description="Select a Windows server and scan for SampleManager instances."
+              action={serverId ? <Button variant="primary" onClick={() => { setError(""); setScanOpen(true); }}><RefreshCw size={15} aria-hidden="true" /> Scan &amp; import</Button> : undefined}
+            />
+          )}
         </div>
       </section>
+
+      <Dialog
+        wide
+        open={scanOpen}
+        busy={scanning || Boolean(saving)}
+        onClose={() => { if (!scanning && !saving) setScanOpen(false); }}
+        title={selectedServer ? `Scan & import instances · ${selectedServer.name}` : "Scan & import instances"}
+        description="Discover SampleManager installations on the selected Windows server and import them into Relay."
+        footer={<Button type="button" variant="ghost" disabled={scanning || Boolean(saving)} onClick={() => setScanOpen(false)}>Close</Button>}
+      >
+        <div className="space-y-4">
+          <form onSubmit={(event) => { event.preventDefault(); void scan(); }} className="flex flex-wrap items-end gap-3">
+            <Field label="Root hint" className="min-w-[240px] flex-1">
+              <Input value={rootHint} onChange={(event) => setRootHint(event.target.value)} placeholder="Optional custom root" />
+            </Field>
+            <Button type="submit" disabled={!serverId || scanning} loading={scanning} variant="primary"><RefreshCw size={15} aria-hidden="true" /> {scanning ? "Scanning" : "Scan"}</Button>
+          </form>
+          {error && <div className="rounded-[10px] border border-coral/40 bg-coral/10 px-4 py-3 text-sm text-coral" role="alert">{error}</div>}
+          {candidates.length > 0 ? (
+            <div>
+              <div className="mb-2 flex items-center justify-between"><h3 className="text-sm font-medium text-fg">Discovered candidates</h3><span className="font-mono text-xs text-muted">{candidates.length} results</span></div>
+              <div className="divide-y divide-line rounded-panel border border-line">
+                {candidates.map((candidate) => (
+                  <div key={candidate.rootPath} className="flex items-start gap-4 px-4 py-4">
+                    <Boxes size={18} className="mt-1 shrink-0 text-sun" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2"><span className="font-medium text-fg">{candidate.name}</span><span className="text-sm text-muted">{candidate.version || "Version unknown"}</span><StatusPill status={runtimeLabel(candidate.runtimeKind)} />{typeof candidate.confidence === "number" && <span className="font-mono text-[12px] text-muted">{candidate.confidence}% confidence</span>}</div>
+                      <p className="mt-1 truncate font-mono text-[13px] text-muted">{candidate.rootPath}</p>
+                      <p className="mt-2 text-[13px] text-muted">{candidate.services?.length ?? 0} services, database {candidate.databaseName ? `${candidate.databaseHost || "?"}\\${candidate.databaseName}` : "not detected"}, builder {candidate.buildProfile?.kind || "unknown"}</p>
+                      {candidate.databaseConfigSource && <p className="mt-1 truncate text-[13px] text-muted" title={candidate.databaseConfigSource}>Connection evidence: {candidate.databaseConfigSource}</p>}
+                      {candidate.databaseProbe?.status === "verified" && <p className="mt-1 text-[13px] text-mint">Schema verified: {candidate.databaseProbe.tableCount} tables, {candidate.databaseProbe.sampleManagerTableCount ?? 0} SampleManager core tables</p>}
+                      {(candidate.warnings?.length ?? 0) > 0 && <div className="mt-2 flex items-start gap-1 text-[13px] text-sun"><AlertTriangle size={14} className="mt-0.5 shrink-0" /><span>{candidate.warnings?.join(", ")}</span></div>}
+                    </div>
+                    <Button onClick={() => importCandidate(candidate)} disabled={loading || Boolean(listError) || scanning || saving !== null} loading={saving === candidate.rootPath} variant="ghost"><Check size={14} /> Import</Button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : !scanning && !error && (
+            <p className="py-4 text-sm text-muted">Run a scan to discover SampleManager installations on this server.</p>
+          )}
+        </div>
+      </Dialog>
 
       {editing && editForm && (
         <Drawer open busy={savingEdit} dirty={JSON.stringify(editForm) !== editInitialRef.current} onClose={() => { setEditing(null); setEditForm(null); }} title={`Edit instance, ${editing.name}`}>

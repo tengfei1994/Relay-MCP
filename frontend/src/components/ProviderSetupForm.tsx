@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { api } from "../api/client";
-import { Field, Button, Input, Select } from "./ui";
+import { Button, Dialog, Field, Input, Select } from "./ui";
 
 const providerKinds = ["embedding", "rerank", "wiki_llm", "candidate_llm"] as const;
 export type ProviderKind = typeof providerKinds[number];
@@ -12,8 +12,8 @@ const isProviderRecord = (value: unknown): value is { dimensions?: number } =>
   typeof value === "object" && value !== null &&
   (!("dimensions" in value) || value.dimensions === undefined || typeof value.dimensions === "number");
 
-export function ProviderSetupForm({ initial, onSaved, onCancel }: { initial?: ProviderSetupDefaults; onSaved: (dimensions?: number) => void; onCancel: () => void }) {
-  const [form, setForm] = useState<ProviderForm>({
+export function ProviderSetupForm({ open, initial, onSaved, onClose }: { open: boolean; initial?: ProviderSetupDefaults; onSaved: (dimensions?: number) => void; onClose: () => void }) {
+  const initialForm: ProviderForm = {
     ...empty,
     id: initial?.id ?? empty.id,
     kind: initial?.kind ?? empty.kind,
@@ -21,7 +21,9 @@ export function ProviderSetupForm({ initial, onSaved, onCancel }: { initial?: Pr
     baseUrl: initial?.baseUrl ?? empty.baseUrl,
     modelId: initial?.modelId ?? empty.modelId,
     token: "",
-  });
+  };
+  const initialSnapshotRef = useRef<string>(JSON.stringify(initialForm));
+  const [form, setForm] = useState<ProviderForm>(initialForm);
   const [models, setModels] = useState<Array<{ id: string }> | null>(null);
   const [filter, setFilter] = useState("");
   const [busy, setBusy] = useState<"" | "loading" | "saving">("");
@@ -48,15 +50,32 @@ export function ProviderSetupForm({ initial, onSaved, onCancel }: { initial?: Pr
     setBusy("saving"); setError(""); setNotice("");
     try {
       const result = await api.knowledgeProviderConfigure(form.id.trim(), { kind: form.kind, provider: form.provider.trim(), baseUrl: form.baseUrl.trim(), modelId: form.modelId, token: form.token.trim() });
+      initialSnapshotRef.current = JSON.stringify(empty);
       setForm(empty); setModels(null); setFilter(""); onSaved(isProviderRecord(result.provider) ? result.provider.dimensions : undefined);
     } catch (err) { setError(err instanceof Error ? err.message : "Unable to save provider"); }
     finally { setBusy(""); }
   };
   const shown = models?.filter((model) => model.id.toLowerCase().includes(filter.toLowerCase()) || model.id === form.modelId) ?? [];
-  return <section className="glass p-5" aria-label="Provider setup">
-    <h2 className="font-display text-lg font-semibold">{initial ? "Edit provider" : "Configure provider"}</h2>
-    <p className="mt-1 max-w-prose text-sm text-muted">Enter a gateway connection, fetch its models, then test and save your selection.</p>
-    <fieldset disabled={Boolean(busy)} className="mt-4 space-y-4">
+  const dirty = Boolean(open && (JSON.stringify(form) !== initialSnapshotRef.current || models !== null));
+  const canSave = Boolean(models && models.length > 0 && form.id.trim() && form.provider.trim() && models.some((model) => model.id === form.modelId));
+  return <Dialog
+    wide
+    open={open}
+    onClose={onClose}
+    busy={Boolean(busy)}
+    dirty={dirty}
+    title={initial ? "Edit provider" : "Configure provider"}
+    description="Enter a gateway connection, fetch its models, then test and save your selection."
+    footer={<>
+      <Button type="button" variant="ghost" disabled={Boolean(busy)} onClick={onClose}>Cancel</Button>
+      {models && models.length > 0 && (
+        <Button type="button" variant="primary" loading={busy === "saving"} disabled={Boolean(busy) || !canSave} onClick={() => void save()}>
+          {busy === "saving" ? "Testing and saving" : "Test and save"}
+        </Button>
+      )}
+    </>}
+  >
+    <fieldset disabled={Boolean(busy)} className="space-y-4">
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Provider ID"><Input value={form.id} disabled={Boolean(initial)} onChange={(event) => setForm({ ...form, id: event.target.value })} placeholder="For example, botcf-embedding" /></Field>
         <Field label="Provider name"><Input value={form.provider} onChange={(event) => setForm({ ...form, provider: event.target.value })} /></Field>
@@ -64,9 +83,9 @@ export function ProviderSetupForm({ initial, onSaved, onCancel }: { initial?: Pr
         <Field label="API token"><Input type="password" value={form.token} onChange={(event) => updateConnection("token", event.target.value)} autoComplete="new-password" spellCheck={false} placeholder={initial ? "Enter token to reconnect" : "Enter gateway token"} /></Field>
       </div>
       <p className="text-xs text-muted">Tokens are encrypted on the server and never returned to this page.</p>
-      <Button type="button" disabled={Boolean(busy) || !form.baseUrl.trim() || !form.token.trim()} onClick={() => void discover()}>{busy === "loading" ? "Fetching models" : "Fetch models"}</Button>
+      <Button type="button" loading={busy === "loading"} disabled={Boolean(busy) || !form.baseUrl.trim() || !form.token.trim()} onClick={() => void discover()}>{busy === "loading" ? "Fetching models" : "Fetch models"}</Button>
       {notice && <p role="status" className="text-sm text-fg">{notice}</p>}
-      {models && models.length > 0 && <div className="space-y-3 border-t border-white/10 pt-4">
+      {models && models.length > 0 && <div className="space-y-3 border-t border-line pt-4">
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Purpose"><Select value={form.kind} onChange={(event) => updateKind(event.target.value)}><option value="embedding">Embedding</option><option value="rerank">Rerank</option><option value="wiki_llm">Wiki generation</option><option value="candidate_llm">Candidate generation</option></Select></Field>
           <Field label="Search models"><Input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Filter by model name" /></Field>
@@ -74,10 +93,8 @@ export function ProviderSetupForm({ initial, onSaved, onCancel }: { initial?: Pr
         <Field label="Model"><Select value={form.modelId} onChange={(event) => setForm({ ...form, modelId: event.target.value })}><option value="">Select a model</option>{shown.map((model) => <option key={model.id} value={model.id}>{model.id}</option>)}</Select></Field>
         {!shown.length && <p className="text-sm text-muted">No models match this search.</p>}
         <p className="text-xs text-muted">The selected purpose is verified with a small API request before saving.{form.kind === "embedding" ? " Embedding dimensions are detected automatically." : ""}</p>
-        <Button type="button" disabled={Boolean(busy) || !form.id.trim() || !form.provider.trim() || !models.some((model) => model.id === form.modelId)} onClick={() => void save()}>{busy === "saving" ? "Testing and saving" : "Test and save"}</Button>
       </div>}
-      {initial && <Button type="button" variant="ghost" onClick={onCancel}>Cancel editing</Button>}
     </fieldset>
     {error && <p role="alert" className="mt-3 rounded-field border border-coral/40 bg-coral/10 p-3 text-sm text-coral">{error}</p>}
-  </section>;
+  </Dialog>;
 }

@@ -161,12 +161,15 @@ function ImportDialog({ scope, onClose, onComplete }: { scope: KnowledgeScope; o
 }
 
 function ClassificationQueue() {
+  const toast = useToast();
   const [documents, setDocuments] = useState<RecordValue[]>([]);
   const [offset, setOffset] = useState(0);
   const [reason, setReason] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
+  const [dialogError, setDialogError] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState("");
+  const [reviewDoc, setReviewDoc] = useState<RecordValue | null>(null);
   const [preview, setPreview] = useState<{id:string; body:string; offset:number; total:number; limit:number}>();
   const [previewBusy, setPreviewBusy] = useState("");
   const [reportOpen, setReportOpen] = useState(false);
@@ -179,25 +182,36 @@ function ClassificationQueue() {
   const loadReport = () => { setReportLoading(true); api.productClassificationReport(reportOffset).then(result => { setReport(result); setReportError(""); }).catch(err => setReportError(err instanceof Error ? err.message : "Unable to load classification report")).finally(() => setReportLoading(false)); };
   useEffect(() => { if (reportOpen) loadReport(); }, [reportOpen, reportOffset]);
   const showPreview = async (id:string, pageOffset = 0) => {
-    setPreviewBusy(id); setError("");
+    setPreviewBusy(id); setDialogError("");
     try {
       const result = await api.productClassificationPreview(id, pageOffset), doc = record(result.document), page = record(result.page);
       setPreview({id,body:text(doc.body, ""),offset:numberValue(page.offset),total:numberValue(page.total),limit:numberValue(page.limit)});
-    } catch (err) { setError(err instanceof Error ? err.message : "Preview unavailable"); }
+    } catch (err) { setDialogError(err instanceof Error ? err.message : "Preview unavailable"); }
     finally { setPreviewBusy(""); }
   };
-  const classify = async (id: string, value: "product" | "project") => { if (!reason[id]?.trim()) { setError("Enter a reason before classifying a document."); return; } setBusy(id); setError(""); try { await api.productClassify(id, value, reason[id]); setPreview(undefined); load(); if (reportOpen) loadReport(); } catch (err) { setError(err instanceof Error ? err.message : "Classification failed"); } finally { setBusy(""); } };
+  const classify = async (id: string, value: "product" | "project") => {
+    if (!reason[id]?.trim()) { setDialogError("Enter a reason before classifying a document."); return; }
+    setBusy(id); setDialogError("");
+    try {
+      await api.productClassify(id, value, reason[id]);
+      setReviewDoc(null);
+      setPreview(undefined);
+      toast.success("Document classified.");
+      load();
+      if (reportOpen) loadReport();
+    } catch (err) { setDialogError(err instanceof Error ? err.message : "Classification failed"); }
+    finally { setBusy(""); }
+  };
+  const reviewId = reviewDoc ? text(reviewDoc.id) : "";
+  const shown = reviewId && preview?.id === reviewId ? preview : undefined;
   return <section className="space-y-3">
     <div><h3 className="text-lg font-semibold">Documents awaiting classification</h3><p className="mt-1 text-sm text-[var(--ui-muted)]">Project-linked documents stay private until reviewed. Inspect the source before making it available to product Knowledge users.</p></div>
     {error && <ErrorState message={error} onRetry={load} />}
     {loading ? <LoadingState label="Loading classification queue" /> : !documents.length ? <EmptyState title="No documents awaiting classification on this page" description="New imports are classified when they are submitted." /> : <div className="space-y-3">{documents.map(doc => {
-      const id = text(doc.id), shown = preview?.id === id ? preview : undefined;
-      return <article key={id} className="ui-glass space-y-3 p-4">
-        <div><p className="font-medium">{text(doc.title)}</p><p className="mt-1 text-sm text-[var(--ui-muted)]">Project {text(doc.project_id, "none")} · version {text(doc.samplemanager_version, "unknown")} · {text(doc.lifecycle)}</p></div>
-        <button type="button" className="ui-button ui-button-ghost ui-button-sm" disabled={previewBusy === id} onClick={() => shown ? setPreview(undefined) : void showPreview(id)}>{shown ? "Hide source preview" : previewBusy === id ? "Loading preview…" : "Review source"}</button>
-        {shown && <div className="space-y-2"><pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded border border-[var(--ui-border)] p-3 text-sm">{shown.body || "This document is empty."}</pre><div className="flex flex-wrap items-center gap-2"><button type="button" className="ui-button ui-button-ghost ui-button-sm" disabled={!shown.offset || previewBusy === id} onClick={() => void showPreview(id,Math.max(0,shown.offset-shown.limit))}>Previous section</button><span className="text-xs text-[var(--ui-muted)]">Characters {Math.min(shown.offset+1,shown.total)}–{Math.min(shown.offset+shown.limit,shown.total)} of {shown.total}</span><button type="button" className="ui-button ui-button-ghost ui-button-sm" disabled={shown.offset+shown.limit>=shown.total || previewBusy === id} onClick={() => void showPreview(id,shown.offset+shown.limit)}>Next section</button></div></div>}
-        <label className="ui-field"><span className="ui-field-label">Classification reason</span><input className="ui-control" value={reason[id] ?? ""} onChange={event => setReason(current => ({ ...current, [id]: event.target.value }))} /></label>
-        <div className="flex flex-wrap gap-2"><button className="ui-button ui-button-primary ui-button-sm" disabled={busy === id || !reason[id]?.trim()} onClick={() => void classify(id, "product")}>Public product / solution</button><button className="ui-button ui-button-ghost ui-button-sm" disabled={busy === id || !reason[id]?.trim() || !doc.project_id} onClick={() => void classify(id, "project")}>Project only</button></div>
+      const id = text(doc.id);
+      return <article key={id} className="ui-glass flex flex-wrap items-center justify-between gap-3 p-4">
+        <div className="min-w-0 flex-1"><p className="break-words font-medium">{text(doc.title)}</p><p className="mt-1 text-sm text-[var(--ui-muted)]">Project {text(doc.project_id, "none")} · version {text(doc.samplemanager_version, "unknown")} · {text(doc.lifecycle)}</p></div>
+        <button type="button" className="ui-button ui-button-primary ui-button-sm" onClick={() => { setReviewDoc(doc); setDialogError(""); setPreview(undefined); void showPreview(id, 0); }}>Review &amp; classify</button>
       </article>;
     })}</div>}
     {(offset>0 || documents.length===50) && <div className="flex items-center gap-2"><button className="ui-button ui-button-ghost ui-button-sm" disabled={loading || !offset} onClick={()=>setOffset(Math.max(0,offset-50))}>Previous</button><span className="text-sm text-[var(--ui-muted)]">Page {offset/50+1}</span><button className="ui-button ui-button-ghost ui-button-sm" disabled={loading || documents.length<50} onClick={()=>setOffset(offset+50)}>Next</button></div>}
@@ -213,6 +227,38 @@ function ClassificationQueue() {
         </>}
       </div>}
     </div>
+    <SharedDialog
+      wide
+      open={Boolean(reviewDoc)}
+      busy={Boolean(busy)}
+      dirty={Boolean(reviewDoc && reason[reviewId]?.trim())}
+      onClose={() => { setReviewDoc(null); setPreview(undefined); setDialogError(""); }}
+      title={reviewDoc ? `Review & classify · ${text(reviewDoc.title)}` : "Review & classify"}
+      description="Inspect the source before making it available to product Knowledge users."
+      footer={<>
+        <button type="button" className="ui-button ui-button-ghost ui-button-sm" disabled={Boolean(busy)} onClick={() => { setReviewDoc(null); setPreview(undefined); setDialogError(""); }}>Cancel</button>
+        <button type="button" className="ui-button ui-button-ghost ui-button-sm" disabled={!reviewDoc || busy === reviewId || !reason[reviewId]?.trim() || !reviewDoc.project_id} onClick={() => void classify(reviewId, "project")}>Project only</button>
+        <button type="button" className="ui-button ui-button-primary ui-button-sm" disabled={!reviewDoc || busy === reviewId || !reason[reviewId]?.trim()} onClick={() => void classify(reviewId, "product")}>Public product / solution</button>
+      </>}
+    >
+      {reviewDoc && <div className="space-y-4">
+        <p className="text-sm text-[var(--ui-muted)]">Project {text(reviewDoc.project_id, "none")} · version {text(reviewDoc.samplemanager_version, "unknown")} · {text(reviewDoc.lifecycle)}</p>
+        {previewBusy === reviewId && !shown ? <LoadingState label="Loading source preview" /> : shown ? (
+          <div className="space-y-2">
+            <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded border border-[var(--ui-border)] p-3 text-sm">{shown.body || "This document is empty."}</pre>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className="ui-button ui-button-ghost ui-button-sm" disabled={!shown.offset || previewBusy === reviewId} onClick={() => void showPreview(reviewId, Math.max(0, shown.offset - shown.limit))}>Previous section</button>
+              <span className="text-xs text-[var(--ui-muted)]">Characters {Math.min(shown.offset + 1, shown.total)}–{Math.min(shown.offset + shown.limit, shown.total)} of {shown.total}</span>
+              <button type="button" className="ui-button ui-button-ghost ui-button-sm" disabled={shown.offset + shown.limit >= shown.total || previewBusy === reviewId} onClick={() => void showPreview(reviewId, shown.offset + shown.limit)}>Next section</button>
+            </div>
+          </div>
+        ) : (
+          <button type="button" className="ui-button ui-button-ghost ui-button-sm" disabled={previewBusy === reviewId} onClick={() => void showPreview(reviewId, 0)}>Load source preview</button>
+        )}
+        <label className="ui-field"><span className="ui-field-label">Classification reason</span><input className="ui-control" value={reason[reviewId] ?? ""} onChange={event => setReason(current => ({ ...current, [reviewId]: event.target.value }))} placeholder="Explain why this document belongs to product or project scope" /></label>
+        {dialogError && <p role="alert" className="ui-field-error">{dialogError}</p>}
+      </div>}
+    </SharedDialog>
   </section>;
 }
 

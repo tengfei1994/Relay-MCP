@@ -1,7 +1,8 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { Badge, cardClass, formatDate } from "./KnowledgePrimitives";
+import { Button, Dialog, Field, Textarea } from "./ui";
 
 type Narrative = {
   title: string; summary: string; assessment: string; recommendation: string;
@@ -61,6 +62,9 @@ export function CandidateReviewDetail({ document, evidenceRefs, reviews, onBack,
   const card = document.card ?? {}; const narrative: Narrative = document.narrative ?? fallback;
   const [reason, setReason] = useState(""); const [busy, setBusy] = useState(""); const [error, setError] = useState("");
   const [evidencePage, setEvidencePage] = useState(0); const [edit, setEdit] = useState(false);
+  const [editReason, setEditReason] = useState("");
+  const [editError, setEditError] = useState("");
+  const editInitialRef = useRef("");
   const [summary, setSummary] = useState(String(card.summary ?? ""));
   const [problem, setProblem] = useState(String(card.problemStatement ?? ""));
   const [actions, setActions] = useState((Array.isArray(card.actions) ? card.actions : []).join("\n"));
@@ -72,15 +76,36 @@ export function CandidateReviewDetail({ document, evidenceRefs, reviews, onBack,
   const [confirmed, setConfirmed] = useState(false);
   const lifecycle: string = document.lifecycle ?? "draft";
   const draft = lifecycle === "draft";
+  const currentEditSnapshot = (overrideReason = editReason) => JSON.stringify({ summary, problem, actions, businessPurpose, affectedProcess, businessImpact, technicalPurpose, editReason: overrideReason });
+  const openEditDialog = () => {
+    setEditReason(reason);
+    setEditError("");
+    editInitialRef.current = currentEditSnapshot(reason);
+    setEdit(true);
+  };
   const perform = async (action: string) => {
     if (!reason.trim()) { setError("Enter a reason for this decision or edit."); return; }
     setBusy(action); setError(""); setSuccess("");
     try {
-      const patch = action === "edit_card" ? { card: { summary, problemStatement: problem, actions: actions.split(/\r?\n/).filter(Boolean), businessContext: { businessPurpose, affectedProcess, businessImpact, technicalComponentPurpose: technicalPurpose, confidence: "provided" } } } : undefined;
-      await onReview(action, reason.trim(), patch);
-      await refresh(); setReason(""); setEdit(false);
-      setSuccess(action === "accept" ? "Reproduction confirmed and Case created." : action === "edit_card" ? "Details saved; earlier versions remain in the review history." : "Decision recorded.");
+      await onReview(action, reason.trim());
+      await refresh(); setReason("");
+      setSuccess(action === "accept" ? "Reproduction confirmed and Case created." : "Decision recorded.");
     } catch (err) { setError(err instanceof Error ? err.message : "Unable to save. Try again."); }
+    finally { setBusy(""); }
+  };
+  const saveEditDetails = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (busy === "edit_card") return;
+    if (!editReason.trim()) { setEditError("Enter a reason for this edit."); return; }
+    setBusy("edit_card"); setEditError(""); setSuccess("");
+    try {
+      const patch = { card: { summary, problemStatement: problem, actions: actions.split(/\r?\n/).filter(Boolean), businessContext: { businessPurpose, affectedProcess, businessImpact, technicalComponentPurpose: technicalPurpose, confidence: "provided" } } };
+      await onReview("edit_card", editReason.trim(), patch);
+      await refresh();
+      setEditReason("");
+      setEdit(false);
+      setSuccess("Details saved; earlier versions remain in the review history.");
+    } catch (err) { setEditError(err instanceof Error ? err.message : "Unable to save. Try again."); }
     finally { setBusy(""); }
   };
   const hasEdit = reviews.some((r) => r.action === "edit.card");
@@ -128,7 +153,7 @@ export function CandidateReviewDetail({ document, evidenceRefs, reviews, onBack,
           <div className="mt-3 flex flex-wrap gap-2">
             {draft && <button disabled={!!busy || !confirmed || !evidenceRefs.length} onClick={() => perform("accept")} className="rounded-ctl bg-mint px-3 py-2 text-sm text-ink disabled:opacity-40">Confirm reproduction and create Case</button>}
             {draft && <button disabled={!!busy} onClick={() => perform("reject")} className="rounded-ctl border border-coral/40 bg-coral/10 px-3 py-2 text-sm text-coral disabled:opacity-40">Reject candidate</button>}
-            <button disabled={!!busy} onClick={() => setEdit(!edit)} className="rounded-ctl border border-line px-3 py-2 text-sm text-muted transition-colors hover:bg-white/[.06] hover:text-fg">{edit ? "Cancel editing" : "Add or edit details"}</button>
+            <button disabled={!!busy} onClick={openEditDialog} className="rounded-ctl border border-line px-3 py-2 text-sm text-muted transition-colors hover:bg-[var(--hover)] hover:text-fg">Add or edit details</button>
             {!draft && lifecycle !== "deprecated" && <button disabled={!!busy} onClick={() => perform("deprecate")} className="rounded-ctl border border-line px-3 py-2 text-sm text-muted transition-colors hover:bg-white/[.06] hover:text-fg">Deactivate candidate</button>}
           </div>
           {lifecycle === "reproduced" && <Link to={"/knowledge/cases?document=" + encodeURIComponent("case-" + document.id)} className="mt-3 block text-sm text-mint">View Case</Link>}
@@ -136,7 +161,34 @@ export function CandidateReviewDetail({ document, evidenceRefs, reviews, onBack,
         </div>
       </section>
     </div>
-    {edit && <section className={cardClass}><h3 className="font-medium text-fg">Add details and recommendations</h3><label className="mt-3 block text-sm text-muted">Summary<textarea className={field + " mt-1 min-h-20"} value={summary} onChange={(e) => setSummary(e.target.value)} /></label><label className="mt-3 block text-sm text-muted">Problem description<textarea className={field + " mt-1 min-h-24"} value={problem} onChange={(e) => setProblem(e.target.value)} /></label><div className="mt-4 border-t border-line pt-4"><p className="text-sm font-medium text-fg">Business context (retained with the Case)</p><label className="mt-3 block text-sm text-muted">Business purpose<textarea className={field + " mt-1 min-h-20"} value={businessPurpose} onChange={(e) => setBusinessPurpose(e.target.value)} /></label><label className="mt-3 block text-sm text-muted">Affected process<textarea className={field + " mt-1 min-h-20"} value={affectedProcess} onChange={(e) => setAffectedProcess(e.target.value)} /></label><label className="mt-3 block text-sm text-muted">Business impact<textarea className={field + " mt-1 min-h-20"} value={businessImpact} onChange={(e) => setBusinessImpact(e.target.value)} /></label><label className="mt-3 block text-sm text-muted">Technical component purpose<textarea className={field + " mt-1 min-h-20"} value={technicalPurpose} onChange={(e) => setTechnicalPurpose(e.target.value)} /></label></div><label className="mt-3 block text-sm text-muted">Recommended actions (one per line)<textarea className={field + " mt-1 min-h-20"} value={actions} onChange={(e) => setActions(e.target.value)} /></label><button disabled={!!busy} className="mt-3 rounded-ctl bg-mint px-3 py-2 text-sm text-ink disabled:opacity-40" onClick={() => perform("edit_card")}>Save details</button></section>}
+    <Dialog
+      wide
+      open={edit}
+      busy={busy === "edit_card"}
+      dirty={edit && currentEditSnapshot() !== editInitialRef.current}
+      onClose={() => setEdit(false)}
+      title="Add details and recommendations"
+      description="Update candidate details and business context. Earlier versions remain in review history."
+      footer={<>
+        <Button type="button" variant="ghost" disabled={busy === "edit_card"} onClick={() => setEdit(false)}>Cancel</Button>
+        <Button type="submit" form="candidate-edit-form" variant="primary" loading={busy === "edit_card"} disabled={!editReason.trim()}>Save details</Button>
+      </>}
+    >
+      <form id="candidate-edit-form" onSubmit={saveEditDetails} className="space-y-4">
+        <Field label="Summary"><Textarea rows={3} value={summary} onChange={(e) => setSummary(e.target.value)} /></Field>
+        <Field label="Problem description"><Textarea rows={4} value={problem} onChange={(e) => setProblem(e.target.value)} /></Field>
+        <div className="space-y-4 border-t border-line pt-4">
+          <p className="text-sm font-medium text-fg">Business context (retained with the Case)</p>
+          <Field label="Business purpose"><Textarea rows={2} value={businessPurpose} onChange={(e) => setBusinessPurpose(e.target.value)} /></Field>
+          <Field label="Affected process"><Textarea rows={2} value={affectedProcess} onChange={(e) => setAffectedProcess(e.target.value)} /></Field>
+          <Field label="Business impact"><Textarea rows={2} value={businessImpact} onChange={(e) => setBusinessImpact(e.target.value)} /></Field>
+          <Field label="Technical component purpose"><Textarea rows={2} value={technicalPurpose} onChange={(e) => setTechnicalPurpose(e.target.value)} /></Field>
+        </div>
+        <Field label="Recommended actions (one per line)"><Textarea rows={3} value={actions} onChange={(e) => setActions(e.target.value)} /></Field>
+        <Field label="Audit reason" required><Textarea rows={2} value={editReason} onChange={(e) => setEditReason(e.target.value)} placeholder="Explain what details were added or updated" required /></Field>
+        {editError && <p role="alert" className="text-sm text-coral">{editError}</p>}
+      </form>
+    </Dialog>
 
     <details className={cardClass}><summary className="cursor-pointer text-sm font-medium text-fg">Technical details and original fields</summary>
       <p className="mt-3 text-xs text-muted">The description above is derived from the original event. The source signals and original card remain available here for review.</p>

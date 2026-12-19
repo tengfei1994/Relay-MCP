@@ -181,6 +181,7 @@ export function DataTable<Row>({ columns, rows, rowKey, onRowClick, selectedRowK
 export interface PaginationProps extends HTMLAttributes<HTMLElement> { page: number; total: number; limit: number; onPageChange: (page: number) => void; }
 export function Pagination({ page, total, limit, onPageChange, className = '', ...props }: PaginationProps) { const pageCount = Math.max(1, Math.ceil(total / Math.max(1, limit))); const from = total === 0 ? 0 : (page - 1) * limit + 1; const to = Math.min(total, page * limit); return <nav className={`ui-pagination ${className}`.trim()} aria-label="Pagination" {...props}><span className="ui-pagination-count">Showing {from} to {to} of {total}</span><span className="ui-pagination-actions"><Button size="sm" variant="ghost" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>Previous</Button><Button size="sm" variant="ghost" disabled={page >= pageCount} onClick={() => onPageChange(page + 1)}>Next</Button></span></nav>; }
 
+const focusTrapStack: Array<RefObject<HTMLElement>> = [];
 function focusableElements(container: HTMLElement): HTMLElement[] { return Array.from(container.querySelectorAll<HTMLElement>('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')); }
 function useFocusTrap(open: boolean, containerRef: RefObject<HTMLElement>, onClose: () => void) {
   const previousFocus = useRef<HTMLElement | null>(null);
@@ -188,12 +189,14 @@ function useFocusTrap(open: boolean, containerRef: RefObject<HTMLElement>, onClo
   closeRef.current = onClose;
   useEffect(() => {
     if (!open) return;
+    focusTrapStack.push(containerRef);
     previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const container = containerRef.current;
     const existingFocus = document.activeElement instanceof HTMLElement && container?.contains(document.activeElement) ? document.activeElement : null;
     const focusTarget = existingFocus ?? (container ? focusableElements(container)[0] ?? container : null);
     const frame = requestAnimationFrame(() => focusTarget?.focus());
     const onKeyDown = (event: KeyboardEvent) => {
+      if (focusTrapStack[focusTrapStack.length - 1] !== containerRef) return;
       if (event.key === 'Escape') { event.preventDefault(); closeRef.current(); return; }
       if (event.key !== 'Tab' || !container) return;
       const elements = focusableElements(container);
@@ -203,7 +206,11 @@ function useFocusTrap(open: boolean, containerRef: RefObject<HTMLElement>, onClo
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     };
     document.addEventListener('keydown', onKeyDown);
-    return () => { cancelAnimationFrame(frame); document.removeEventListener('keydown', onKeyDown); previousFocus.current?.focus(); previousFocus.current = null; };
+    return () => {
+      const index = focusTrapStack.lastIndexOf(containerRef);
+      if (index >= 0) focusTrapStack.splice(index, 1);
+      cancelAnimationFrame(frame); document.removeEventListener('keydown', onKeyDown); previousFocus.current?.focus(); previousFocus.current = null;
+    };
   }, [containerRef, open]);
 }
 
@@ -264,7 +271,7 @@ export function Drawer({ open, onClose, title, description, children, footer, bu
   }
   if (!open) return null;
   return <div ref={panelRef} role="region" aria-labelledby={id} tabIndex={-1} className={"ui-inline-drawer " + className}
-    onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented) requestClose(); }} {...props}>
+    onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented && focusTrapStack.length === 0) requestClose(); }} {...props}>
     <div className="ui-dialog-header"><div className="ui-dialog-header-copy"><h2 id={id} className="ui-dialog-title">{title}</h2>
       {description && <p className="ui-dialog-description">{description}</p>}</div>
       {dismissible ? <IconButton aria-label="Close details" disabled={busy} onClick={requestClose}><X size={18} aria-hidden="true" /></IconButton> : null}</div>

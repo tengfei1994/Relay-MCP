@@ -3,7 +3,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowRight, RefreshCw } from "lucide-react";
 import { api, type RelayJob, type RelayJobLog } from "../api/client";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
-import { Button, Drawer, EmptyState, ErrorState, Field, Input, Select, Skeleton, StatusPill } from "../components/ui";
+import { Button, Drawer, EmptyState, ErrorState, Field, Input, PageHeader, Select, Skeleton, StatusPill } from "../components/ui";
 import { useProjectScope } from "../context/ProjectScope";
 
 const states = [
@@ -167,17 +167,18 @@ export default function JobsPage({ embedded = false }: { embedded?: boolean }) {
   ).sort((a, b) => (sort === "oldest" ? 1 : -1) * a.startedAt.localeCompare(b.startedAt));
   const content = (
     <>
-      <header className="mb-5 flex flex-wrap items-end justify-between gap-3">
-        <div><h1 className="text-2xl font-semibold">Jobs</h1><p className="text-sm text-muted">{selectedProject?.name ?? "All projects"}</p></div>
-        <div className="flex flex-wrap items-end gap-2">
+      <PageHeader
+        title="Jobs"
+        description={selectedProject?.name ?? "All projects"}
+        actions={<div className="flex flex-wrap items-end gap-2">
           <Field label="Job ID or tool"><Input value={query} onChange={(event) => setFilter("q", event.target.value)} /></Field>
           <Field label="Order"><Select value={sort} onChange={(event) => setFilter("sort", event.target.value)}><option value="newest">Newest first</option><option value="oldest">Oldest first</option></Select></Field>
           <Field label="Status"><Select value={status} onChange={(event) => setFilter("status", event.target.value)}>
             {states.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </Select></Field>
           <Button variant="ghost" onClick={refresh} loading={refreshing}><RefreshCw size={16} aria-hidden="true" />Refresh</Button>
-        </div>
-      </header>
+        </div>}
+      />
       <p className="mb-3 text-sm text-muted">Latest 100 account jobs. Project and search filters apply within this window.
         {lastSuccess && <> Last refreshed <time dateTime={lastSuccess}>{formatDate(lastSuccess)}</time>.</>}</p>
       {error && <ErrorState role="alert" className="mb-3" message="Could not refresh jobs" description="Automatic retries continue. Previously loaded jobs are still shown." onRetry={refresh} />}

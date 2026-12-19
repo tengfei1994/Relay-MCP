@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { BookOpen, CheckCircle2, ChevronRight, CircleAlert, Filter, Search, X } from "lucide-react";
 import { api } from "../api/client";
-import { Badge, Drawer, Skeleton } from "../components/ui";
+import { Badge, Drawer, PageHeader, Skeleton } from "../components/ui";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
 
 import "./tools.css";
@@ -223,8 +223,9 @@ export default function ToolsPage() {
     : filtered.length;
 
   return (
-    <AppPageFrame variant="wide">
+    <AppPageFrame variant="standard">
       <div className="tools-page">
+        <PageHeader title="Tools" description="MCP tools available to connected agents" />
         <div className="tools-layout">
           <aside className="tools-category-rail" aria-label="Tools category">
             <div className="tools-category-heading"><span>Tools</span><strong>Category</strong></div>

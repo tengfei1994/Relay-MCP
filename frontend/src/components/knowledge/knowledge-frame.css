@@ -2,11 +2,11 @@
   box-sizing: border-box;
   width: 100%;
   margin-inline: auto;
-  padding: 18px clamp(20px,3vw,40px) 44px;
+  padding: 18px var(--page-gutter) 44px;
 }
 
 .knowledge-page-frame-standard {
-  max-width: 1280px;
+  max-width: 1600px;
 }
 
 .knowledge-page-frame-workspace {

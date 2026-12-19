@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { Archive, ChevronRight, Eye, Ellipsis, File, FileImage, FileText, Folder, Plus, Server as ServerIcon, Link2, Unlink, Settings, Pencil, Trash2 } from "lucide-react";
 import { api } from "../api/client";
 import { useProjectScope } from "../context/ProjectScope";
-import { Button, Combobox, ConfirmDialog, Dialog, Drawer, Field, Input, Select } from "../components/ui";
+import { Button, Combobox, ConfirmDialog, Dialog, Drawer, Field, Input, Select, useToast } from "../components/ui";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
 
 type Project = { id: number; name: string; description?: string };
@@ -260,6 +260,7 @@ function FileTreeRow({ file, path, projectId, actions, depth = 0 }: {
 }
 
 export default function ProjectsPage() {
+  const toast = useToast();
   const location = useLocation();
   const navigate = useNavigate();
   const { projects, selectedProject: selected, refresh: refreshScope, loading: projectsLoading, error: projectsError } = useProjectScope();
@@ -272,6 +273,7 @@ export default function ProjectsPage() {
   const [projectSize, setProjectSize] = useState<number>();
   const [projectSizeLoading, setProjectSizeLoading] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
+  const [creatingProject, setCreatingProject] = useState(false);
   const [newName, setNewName] = useState("");
   const [newDesc, setNewDesc] = useState("");
   const [error, setError] = useState("");
@@ -422,7 +424,7 @@ export default function ProjectsPage() {
     if (!selected || !renameTarget || !renameName.trim()) return;
     const request = filesRequest.current;
     setFileBusy(true); setWorkspaceError("");
-    try { await api.renameFile(selected.id, renameTarget.path, renameName.trim()); if (request !== filesRequest.current) return; setRenameTarget(null); await refreshFiles(selected.id, currentPath); }
+    try { await api.renameFile(selected.id, renameTarget.path, renameName.trim()); if (request !== filesRequest.current) return; setRenameTarget(null); toast.success("File renamed"); await refreshFiles(selected.id, currentPath); }
     catch (err: unknown) { if (request === filesRequest.current) setWorkspaceError(err instanceof Error ? err.message : "Unable to rename item"); }
     finally { setFileBusy(false); }
   };
@@ -431,13 +433,15 @@ export default function ProjectsPage() {
     if (!selected || !deleteFileTarget) return;
     const request = filesRequest.current;
     setFileBusy(true); setWorkspaceError("");
-    try { await api.deleteFile(selected.id, deleteFileTarget.path); if (request !== filesRequest.current) return; setDeleteFileTarget(null); await refreshFiles(selected.id, currentPath); }
+    try { await api.deleteFile(selected.id, deleteFileTarget.path); if (request !== filesRequest.current) return; setDeleteFileTarget(null); toast.success("File deleted"); await refreshFiles(selected.id, currentPath); }
     catch (err: unknown) { if (request === filesRequest.current) setWorkspaceError(err instanceof Error ? err.message : "Unable to delete item"); }
     finally { setFileBusy(false); }
   };
 
   const createProject = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creatingProject) return;
+    setCreatingProject(true);
     setError("");
     try {
       const r = await api.createProject(newName, newDesc);
@@ -447,8 +451,11 @@ export default function ProjectsPage() {
       setShowCreate(false);
       setNewName("");
       setNewDesc("");
+      toast.success("Project created");
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Unable to create project");
+    } finally {
+      setCreatingProject(false);
     }
   };
 
@@ -461,6 +468,7 @@ export default function ProjectsPage() {
     await api.deleteProject(confirm.id);
     refreshScope();
     setConfirm(null);
+    toast.success("Project deleted");
   };
 
   function closeTargetEditor() {
@@ -685,8 +693,8 @@ export default function ProjectsPage() {
               </Field>
               {error && <p className="text-sm text-coral" role="alert">{error}</p>}
               <div className="flex gap-2">
-                <Button type="submit" size="sm" className="flex-1">Create</Button>
-                <Button type="button" size="sm" variant="ghost" onClick={() => setShowCreate(false)} className="flex-1">Cancel</Button>
+                <Button type="submit" size="sm" className="flex-1" loading={creatingProject}>Create</Button>
+                <Button type="button" size="sm" variant="ghost" disabled={creatingProject} onClick={() => setShowCreate(false)} className="flex-1">Cancel</Button>
               </div>
             </form>
           </div>
@@ -699,7 +707,7 @@ export default function ProjectsPage() {
           <div className="project-start"><div className="project-start-icon"><Folder size={28} /></div><h2>{projects.length ? "Select a project" : "No projects yet"}</h2><p>{projects.length ? "Open a project to browse files and manage its runtime links." : "Create a project to start organizing files and runtime links."}</p>{!projectsLoading && !workspaceError && <Button variant="ghost" onClick={() => projects.length ? openProject(projects[0]) : setShowCreate(true)}>{projects.length ? "Open a project" : "Create a project"}<ChevronRight size={15} /></Button>}</div>
         ) : showServers ? (
           /* Server association panel */
-          <div className="max-w-2xl flex-1 overflow-y-auto p-6">
+          <div className="max-w-5xl flex-1 overflow-y-auto p-6">
 
             <div className="mb-6 flex items-center gap-2">
               <ServerIcon size={16} className="text-mint" />

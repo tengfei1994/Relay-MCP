@@ -2,9 +2,9 @@ export type Tone = 'ok' | 'warn' | 'bad' | 'neutral';
 
 export function toneOf(status: unknown): Tone {
   const text = String(status ?? 'unknown');
-  if (/failed|error|deprecated|rejected/i.test(text)) return 'bad';
-  if (/warning|partial|needs_review|stale|queued|running/i.test(text)) return 'warn';
-  if (/approved|succeeded|verified|ready|healthy|accepted/i.test(text)) return 'ok';
+  if (/failed|error|deprecated|rejected|\b(disconnected|offline|revoked|expired|unhealthy)\b/i.test(text)) return 'bad';
+  if (/warning|partial|needs_review|stale|queued|running|pending|waiting|degraded/i.test(text)) return 'warn';
+  if (/approved|succeeded|verified|ready|healthy|accepted|\b(active|connected|online|enabled|completed|success)\b/i.test(text)) return 'ok';
   return 'neutral';
 }
 

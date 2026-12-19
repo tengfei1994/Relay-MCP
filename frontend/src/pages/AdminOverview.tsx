@@ -4,6 +4,7 @@ import { Link, useLocation } from "react-router-dom";
 import { api } from "../api/client";
 import { useRelayHealth } from "../context/RelayHealth";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
+import { PageHeader } from "../components/ui";
 import "./console-overview.css";
 import { useAuth } from "../App";
 import UsersPage from "./Users";
@@ -58,14 +59,15 @@ export default function AdminOverview() {
   const runtimeState = health === "healthy" ? "Healthy" : health === "offline" ? "Offline" : health === "degraded" ? "Degraded" : "Checking";
 
   return <AppPageFrame variant="standard" className="admin-overview-page">
-    <header className="admin-header">
-      <div><h1>Admin</h1><span>Instance management</span></div>
-      <div className="admin-header-actions">
-        <Link className="admin-button admin-button-primary" to="/projects?create=1"><FolderPlus size={15} aria-hidden="true" />New project</Link>
-        <Link className="admin-button" to="/admin?view=tokens&create=1"><KeyRound size={15} aria-hidden="true" />Create token</Link>
-        <Link className="admin-button" to="/workspace">Workspace <ArrowRight size={15} aria-hidden="true" /></Link>
-      </div>
-    </header>
+    <PageHeader
+      title="Admin"
+      description="Instance management"
+      actions={<>
+        <Link className="ui-button ui-button-primary" to="/projects?create=1"><FolderPlus size={15} aria-hidden="true" />New project</Link>
+        <Link className="ui-button ui-button-ghost" to="/admin?view=tokens&create=1"><KeyRound size={15} aria-hidden="true" />Create token</Link>
+        <Link className="ui-button ui-button-ghost" to="/workspace">Workspace <ArrowRight size={15} aria-hidden="true" /></Link>
+      </>}
+    />
 
     <AdminSectionNav />
 

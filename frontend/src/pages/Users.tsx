@@ -23,6 +23,8 @@ export default function UsersPage({ embedded: embeddedProp = false }: { embedded
   const toast = useToast();
   const [users, setUsers] = useState<UserRecord[]>([]);
   const [showCreate, setShowCreate] = useState(false);
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [changingPwd, setChangingPwd] = useState(false);
   const [newUser, setNewUser] = useState<UserForm>(emptyUser);
   const [pwdTarget, setPwdTarget] = useState<UserRecord | null>(null);
   const [newPwd, setNewPwd] = useState("");
@@ -64,6 +66,8 @@ export default function UsersPage({ embedded: embeddedProp = false }: { embedded
 
   const createUser = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (creatingUser) return;
+    setCreatingUser(true);
     setError("");
     try {
       const result = await api.createUser(newUser.username, newUser.password, newUser.isAdmin, newUser.knowledgeEnabled);
@@ -72,6 +76,7 @@ export default function UsersPage({ embedded: embeddedProp = false }: { embedded
       setShowCreate(false);
       toast.success("User created.");
     } catch (reason: unknown) { setError(messageOf(reason)); }
+    finally { setCreatingUser(false); }
   };
 
   const deleteUser = async () => {
@@ -104,7 +109,8 @@ export default function UsersPage({ embedded: embeddedProp = false }: { embedded
 
   const changePassword = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!pwdTarget) return;
+    if (!pwdTarget || changingPwd) return;
+    setChangingPwd(true);
     setPwdError("");
     try {
       await api.changePassword(pwdTarget.id, newPwd, currentPwd || undefined);
@@ -113,6 +119,7 @@ export default function UsersPage({ embedded: embeddedProp = false }: { embedded
       setCurrentPwd("");
       toast.success("Password changed.");
     } catch (reason: unknown) { setPwdError(messageOf(reason)); }
+    finally { setChangingPwd(false); }
   };
 
   const openReview = (target: UserRecord, action: "active" | "rejected" | "disabled") => {
@@ -196,18 +203,28 @@ export default function UsersPage({ embedded: embeddedProp = false }: { embedded
           </div> : <p>This account could not be found.</p>}
         </Dialog>
         <ConfirmDialog open={Boolean(selected && permissionChange)} onClose={() => setPermissionChange(undefined)}
-          title={permissionLabel} description={selected?.username}
+          title={permissionLabel}
+          tone={permissionChange === "admin" && selected?.isAdmin ? "danger" : "primary"}
+          description={selected ? (
+            permissionChange === "admin"
+              ? selected.isAdmin
+                ? `Revoke administrator privileges from "${selected.username}"? They will lose access to admin controls and other users' projects.`
+                : `Grant administrator privileges to "${selected.username}"? They will gain full access to all projects, Knowledge, and admin controls.`
+              : selected.knowledgeEnabled
+                ? `Disable product Knowledge and general Memory access for "${selected.username}"?`
+                : `Enable product Knowledge and general Memory access for "${selected.username}"?`
+          ) : ""}
           confirmLabel={permissionLabel} onConfirm={async () => {
             if (!selected) return;
             if (permissionChange === "admin") await toggleAdmin(selected);
             else if (permissionChange === "knowledge") await toggleKnowledge(selected);
           }} />
 
-        <Dialog open={showCreate} onClose={() => setShowCreate(false)} title="Add user"><form onSubmit={createUser} className="space-y-4"><Field label="Username"><Input required value={newUser.username} onChange={(event) => setNewUser((current) => ({ ...current, username: event.target.value }))} /></Field><Field label="Password"><Input required type="password" value={newUser.password} onChange={(event) => setNewUser((current) => ({ ...current, password: event.target.value }))} /></Field><label className="flex min-h-10 items-center gap-2 text-sm text-fg"><input type="checkbox" checked={newUser.isAdmin} onChange={(event) => setNewUser((current) => ({ ...current, isAdmin: event.target.checked }))} /> Grant admin privileges</label><label className="flex min-h-10 items-center gap-2 text-sm text-fg"><input type="checkbox" disabled={newUser.isAdmin} checked={newUser.knowledgeEnabled} onChange={(event) => setNewUser((current) => ({ ...current, knowledgeEnabled: event.target.checked }))} /> Allow product Knowledge and general Memory</label><p className="text-sm text-muted">Administrators can access all projects and Knowledge. For other users, Project Memory follows project access and this setting controls product Knowledge and general Memory.</p>{error && <p className="text-sm text-coral" role="alert">{error}</p>}<div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={() => setShowCreate(false)}>Cancel</Button><Button type="submit" variant="primary">Create user</Button></div></form></Dialog>
-        <Dialog open={Boolean(pwdTarget)} onClose={() => setPwdTarget(null)} title="Change password" description={pwdTarget?.username}><form onSubmit={changePassword} className="space-y-4">{pwdTarget?.id === me?.id && <Field label="Current password"><Input required type="password" value={currentPwd} onChange={(event) => setCurrentPwd(event.target.value)} autoComplete="current-password" /></Field>}<Field label="New password"><Input required minLength={6} type="password" value={newPwd} onChange={(event) => setNewPwd((event.target as HTMLInputElement).value)} autoComplete="new-password" /></Field>{pwdError && <p className="text-sm text-coral" role="alert">{pwdError}</p>}<div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={() => setPwdTarget(null)}>Cancel</Button><Button type="submit" variant="primary">Save password</Button></div></form></Dialog>
+        <Dialog open={showCreate} busy={creatingUser} onClose={() => setShowCreate(false)} title="Add user"><form onSubmit={createUser} className="space-y-4"><Field label="Username"><Input required value={newUser.username} onChange={(event) => setNewUser((current) => ({ ...current, username: event.target.value }))} /></Field><Field label="Password"><Input required type="password" value={newUser.password} onChange={(event) => setNewUser((current) => ({ ...current, password: event.target.value }))} /></Field><label className="flex min-h-10 items-center gap-2 text-sm text-fg"><input type="checkbox" checked={newUser.isAdmin} onChange={(event) => setNewUser((current) => ({ ...current, isAdmin: event.target.checked }))} /> Grant admin privileges</label><label className="flex min-h-10 items-center gap-2 text-sm text-fg"><input type="checkbox" disabled={newUser.isAdmin} checked={newUser.knowledgeEnabled} onChange={(event) => setNewUser((current) => ({ ...current, knowledgeEnabled: event.target.checked }))} /> Allow product Knowledge and general Memory</label><p className="text-sm text-muted">Administrators can access all projects and Knowledge. For other users, Project Memory follows project access and this setting controls product Knowledge and general Memory.</p>{error && <p className="text-sm text-coral" role="alert">{error}</p>}<div className="flex justify-end gap-2"><Button type="button" variant="ghost" disabled={creatingUser} onClick={() => setShowCreate(false)}>Cancel</Button><Button type="submit" variant="primary" loading={creatingUser}>Create user</Button></div></form></Dialog>
+        <Dialog open={Boolean(pwdTarget)} busy={changingPwd} onClose={() => setPwdTarget(null)} title="Change password" description={pwdTarget?.username}><form onSubmit={changePassword} className="space-y-4">{pwdTarget?.id === me?.id && <Field label="Current password"><Input required type="password" value={currentPwd} onChange={(event) => setCurrentPwd(event.target.value)} autoComplete="current-password" /></Field>}<Field label="New password"><Input required minLength={6} type="password" value={newPwd} onChange={(event) => setNewPwd((event.target as HTMLInputElement).value)} autoComplete="new-password" /></Field>{pwdError && <p className="text-sm text-coral" role="alert">{pwdError}</p>}<div className="flex justify-end gap-2"><Button type="button" variant="ghost" disabled={changingPwd} onClick={() => setPwdTarget(null)}>Cancel</Button><Button type="submit" variant="primary" loading={changingPwd}>Save password</Button></div></form></Dialog>
         <Dialog open={Boolean(reviewTarget)} busy={reviewBusy} onClose={() => setReviewTarget(null)} title={reviewAction === "rejected" ? "Reject request" : reviewAction === "disabled" ? "Disable account" : "Approve or enable account"} description={reviewTarget?.username}><form onSubmit={submitReview} className="space-y-4"><p className="text-sm text-muted">{reviewAction === "active" ? "Product Knowledge and general Memory remain controlled by their separate permission." : "Access to protected resources stops on the next request."}</p><Field label="Reason (optional)"><Input value={reviewReason} maxLength={500} onChange={(event) => setReviewReason((event.target as HTMLInputElement).value)} /></Field>{reviewError && <p role="alert" className="text-sm text-coral">{reviewError}</p>}<div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={() => setReviewTarget(null)} disabled={reviewBusy}>Cancel</Button><Button type="submit" variant="primary" loading={reviewBusy}>{reviewAction === "rejected" ? "Reject" : reviewAction === "disabled" ? "Disable" : "Approve"}</Button></div></form></Dialog>
-        <ConfirmDialog open={Boolean(deleteTarget)} onClose={() => setDeleteTarget(null)} title="Delete user" description={deleteTarget ? "Delete " + deleteTarget.username + "? All their projects and servers will be deleted." : ""} confirmLabel="Delete user" tone="danger" onConfirm={deleteUser} />
+        <ConfirmDialog open={Boolean(deleteTarget)} onClose={() => setDeleteTarget(null)} title="Delete user" description={deleteTarget ? `Delete ${deleteTarget.username}? Their projects and servers will also be removed. This cannot be undone.` : ""} confirmLabel="Delete user" tone="danger" onConfirm={deleteUser} />
       </div>
   );
-  return embedded ? content : <AppPageFrame variant="wide">{content}</AppPageFrame>;
+  return embedded ? content : <AppPageFrame variant="standard">{content}</AppPageFrame>;
 }

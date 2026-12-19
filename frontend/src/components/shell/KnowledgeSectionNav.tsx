@@ -7,16 +7,18 @@ export function KnowledgeSectionNav() {
   const { pathname } = useLocation();
   return (
     <nav className="knowledge-section-nav" aria-label="Knowledge sections">
-      <span className="knowledge-section-nav-label">Knowledge</span>
-      <div className="knowledge-section-nav-links">
-        {knowledgeNavigation.map(({ label, path, matches }) => {
-          const active = matches(pathname);
-          return (
-            <Link key={path} to={path} aria-current={active ? "page" : undefined}>
-              {label}
-            </Link>
-          );
-        })}
+      <div className="knowledge-section-nav-inner">
+        <span className="knowledge-section-nav-label">Knowledge</span>
+        <div className="knowledge-section-nav-links">
+          {knowledgeNavigation.map(({ label, path, matches }) => {
+            const active = matches(pathname);
+            return (
+              <Link key={path} to={path} aria-current={active ? "page" : undefined}>
+                {label}
+              </Link>
+            );
+          })}
+        </div>
       </div>
     </nav>
   );

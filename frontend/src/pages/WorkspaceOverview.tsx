@@ -5,6 +5,7 @@ import { api } from "../api/client";
 import { useProjectScope } from "../context/ProjectScope";
 import { healthLabels, useRelayHealth } from "../context/RelayHealth";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
+import { PageHeader } from "../components/ui";
 import { useAuth } from "../App";
 import "./workspace-overview.css";
 
@@ -55,10 +56,10 @@ export default function WorkspaceOverview() {
 
   return (
     <AppPageFrame className="workspace-home">
-      <header className="workspace-home-header">
-        <h1>Workspace</h1>
-        <Link className="workspace-action-primary" to="/projects?create=1"><FolderPlus size={18} aria-hidden="true" />New project</Link>
-      </header>
+      <PageHeader
+        title="Workspace"
+        actions={<Link className="ui-button ui-button-primary" to="/projects?create=1"><FolderPlus size={18} aria-hidden="true" />New project</Link>}
+      />
       <dl className="workspace-home-signals" aria-label="Workspace status">
         <div><dt>Relay API</dt><dd data-health={health}><i aria-hidden="true" />{healthLabels[health]}</dd></div>
         <div><dt>Projects</dt><dd>{loading ? "Loading…" : error ? "Unavailable" : projects.length}</dd></div>

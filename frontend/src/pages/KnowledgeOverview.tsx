@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { useAuth } from "../App";
 import { useProjectScope } from "../context/ProjectScope";
-import { Button, ErrorState, Skeleton } from "../components/ui";
+import { Button, ErrorState, PageHeader, Skeleton } from "../components/ui";
 import AttentionList from "../components/knowledge/AttentionList";
 import IngestRunList, { type IngestRun } from "../components/knowledge/IngestRunList";
 import { StandardPage } from "../components/knowledge/KnowledgeFrame";
@@ -157,10 +157,10 @@ export default function KnowledgeOverview() {
 
   return (
     <StandardPage className="overview-page">
-      <header className="knowledge-summary-heading">
-        <h1>Knowledge</h1>
-        <Button variant="ghost" loading={loading && !current} onClick={() => void load()}><RefreshCw size={15} aria-hidden="true" />Refresh</Button>
-      </header>
+      <PageHeader
+        title="Knowledge"
+        actions={<Button variant="ghost" loading={loading && !current} onClick={() => void load()}><RefreshCw size={15} aria-hidden="true" />Refresh</Button>}
+      />
       {scopeError && <p className="mb-3 text-sm text-coral" role="status">Project data is unavailable. Account-level Knowledge is shown below.</p>}
       <section className="knowledge-summary" aria-label="Knowledge overview">
         <div className="knowledge-summary-index">

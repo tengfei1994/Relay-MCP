@@ -4,7 +4,6 @@ import { BookOpen, KeyRound, UserPlus } from "lucide-react";
 import { api } from "../api/client";
 import { useAuth } from "../App";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
-import { AdminSectionNav } from "../components/shell/AdminSectionNav";
 import { Button, ConfirmDialog, DataTable, Dialog, EmptyState, ErrorState, Field, Input, Select, Skeleton, StatusPill, useToast } from "../components/ui";
 import "./users.css";
 
@@ -155,8 +154,7 @@ export default function UsersPage({ embedded: embeddedProp = false }: { embedded
   ];
 
   const content = (
-      <div className="mx-auto max-w-[1100px] px-3 sm:px-0">
-        {embedded && <AdminSectionNav />}
+      <div className={embedded ? "admin-embedded-users" : "mx-auto max-w-[1100px] px-3 sm:px-0"}>
         <div className="users-page-toolbar">
           <div className="users-page-title"><strong>{mode === "requests" ? "Access requests" : mode === "permissions" ? "Knowledge permissions" : "Users"}</strong></div>
           <div className="users-page-actions">

@@ -57,9 +57,6 @@ export default function AdminOverview() {
   const knowledgeQueue = pendingCandidates + pendingSubmissions + pendingClassification;
   const runtimeState = health === "healthy" ? "Healthy" : health === "offline" ? "Offline" : health === "degraded" ? "Degraded" : "Checking";
 
-  if (adminView === "users") return <UsersPage embedded />;
-  if (adminView === "tokens") return <TokensPage embedded />;
-
   return <AppPageFrame variant="standard" className="admin-overview-page">
     <header className="admin-header">
       <div><h1>Admin</h1><span>Instance management</span></div>
@@ -72,6 +69,7 @@ export default function AdminOverview() {
 
     <AdminSectionNav />
 
+    {adminView === "users" ? <UsersPage embedded /> : adminView === "tokens" ? <TokensPage embedded /> : <>
     {error && <div className="admin-error" role="alert"><CircleAlert size={15} aria-hidden="true" />{error}<button type="button" onClick={() => void load()}>Retry</button></div>}
 
     <section className="admin-status-strip" aria-label="System status">
@@ -96,5 +94,6 @@ export default function AdminOverview() {
         )) : <div className="admin-list-empty">{loading ? "Loading accounts..." : "No users found."}</div>}
       </div>
     </section>
+    </>}
   </AppPageFrame>;
 }

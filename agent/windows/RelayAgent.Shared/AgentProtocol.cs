@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
@@ -13,6 +14,43 @@ namespace RelayAgent.Shared
         public static string ConnectionStatusPath(string agentId)
         {
             return "/api/agents/" + Uri.EscapeDataString(agentId);
+        }
+
+        public static bool IsAutomaticServiceStartType(string scQcOutput)
+        {
+            if (string.IsNullOrWhiteSpace(scQcOutput))
+            {
+                return false;
+            }
+
+            var match = Regex.Match(scQcOutput, @"START_TYPE\s*:\s*(\d+)\s+(\S+)", RegexOptions.IgnoreCase);
+            if (!match.Success)
+            {
+                return false;
+            }
+
+            var code = match.Groups[1].Value;
+            var mode = match.Groups[2].Value;
+            return string.Equals(code, "2", StringComparison.Ordinal) ||
+                   mode.StartsWith("AUTO", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool ShouldStartMinimized(string[] args)
+        {
+            if (args == null || args.Length == 0)
+            {
+                return false;
+            }
+
+            foreach (var arg in args)
+            {
+                if (string.Equals(arg, "--minimized", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(arg, "--tray", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         public static async Task ValidateHeartbeatAsync(HttpResponseMessage response, string agentId)

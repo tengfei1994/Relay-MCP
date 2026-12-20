@@ -101,6 +101,26 @@ internal static class AgentProtocolTests
         using (var response = Response(HttpStatusCode.Unauthorized,
             "{\"error\":\"response-secret\"}", "application/json"))
             await ExpectFailure(() => AgentProtocol.ValidateConnectionAsync(response, "FIXTURE-AGENT"), "HTTP 401");
+
+        Require(AgentProtocol.IsAutomaticServiceStartType("        START_TYPE         : 2   AUTO_START"),
+            "Standard AUTO_START must be recognized as automatic.");
+        Require(AgentProtocol.IsAutomaticServiceStartType("        START_TYPE         : 2   AUTO_START  (DELAYED)"),
+            "Delayed AUTO_START must be recognized as automatic.");
+        Require(!AgentProtocol.IsAutomaticServiceStartType("        START_TYPE         : 3   DEMAND_START"),
+            "DEMAND_START must not be treated as automatic.");
+        Require(!AgentProtocol.IsAutomaticServiceStartType("        START_TYPE         : 4   DISABLED"),
+            "DISABLED must not be treated as automatic.");
+        Require(!AgentProtocol.IsAutomaticServiceStartType(""),
+            "Empty sc qc output must not be treated as automatic.");
+
+        Require(AgentProtocol.ShouldStartMinimized(new[] { "--minimized" }),
+            "--minimized must start minimized to tray.");
+        Require(AgentProtocol.ShouldStartMinimized(new[] { "--TRAY" }),
+            "--tray must start minimized to tray (case-insensitive).");
+        Require(!AgentProtocol.ShouldStartMinimized(new string[0]),
+            "No arguments must open the window normally.");
+        Require(!AgentProtocol.ShouldStartMinimized(new[] { "--service" }),
+            "--service must not be treated as start-minimized.");
     }
 
     private static int Main()

@@ -36,6 +36,8 @@ namespace RelayAgent.Client
         private Forms.NotifyIcon _trayIcon;
         private Drawing.Icon _trayIconImage;
         private WindowState _windowStateBeforeMinimize = WindowState.Normal;
+        private readonly bool _startMinimized;
+        private bool _startupMinimizeApplied;
         private bool _trayHintShown;
         private int _auditRefreshGeneration;
         private int _auditDetailGeneration;
@@ -51,7 +53,13 @@ namespace RelayAgent.Client
         private const int MaximumAgentLogTailBytes = 512 * 1024;
 
         public MainWindow()
+            : this(false)
         {
+        }
+
+        public MainWindow(bool startMinimized)
+        {
+            _startMinimized = startMinimized;
             PermissionRows = new ObservableCollection<PermissionRow>();
             AuditRows = new List<AuditRow>();
             PlaywrightSuites = new ObservableCollection<PlaywrightSuite>();
@@ -116,7 +124,7 @@ namespace RelayAgent.Client
                 _updateProgressTimer.Stop();
                 DisposeTrayIcon();
             };
-            Loaded += delegate { UpdateResponsiveLayout(); };
+            Loaded += MainWindow_Loaded;
             SizeChanged += delegate { UpdateResponsiveLayout(); };
             StateChanged += MainWindow_StateChanged;
         }
@@ -233,6 +241,22 @@ namespace RelayAgent.Client
             catch
             {
                 DisposeTrayIcon();
+            }
+        }
+
+        private void MainWindow_Loaded(object sender, RoutedEventArgs e)
+        {
+            UpdateResponsiveLayout();
+            RefreshAgentStartupPathIfStale();
+
+            if (_startMinimized && _trayIcon != null && !_startupMinimizeApplied)
+            {
+                _startupMinimizeApplied = true;
+                _trayHintShown = true;
+                _trayIcon.Visible = true;
+                ShowInTaskbar = false;
+                WindowState = WindowState.Minimized;
+                Hide();
             }
         }
 
@@ -1058,11 +1082,21 @@ namespace RelayAgent.Client
             var result = RunSc("config " + AgentConfig.ServiceName + " start= " + startMode);
             if (result.ExitCode == 0)
             {
-                SetFooter(startMode == "auto" ? "Relay Agent service will start with Windows." : "Relay Agent service automatic startup disabled.");
+                if (startMode == "auto")
+                {
+                    ConfigureServiceRecovery();
+                }
+                SetFooter(startMode == "auto"
+                    ? "Relay Agent service will start with Windows with crash recovery enabled."
+                    : "Relay Agent service automatic startup disabled.");
                 LogClientAction("Windows Service startup mode set to " + startMode + ".");
             }
             else
             {
+                if (result.ExitCode == 5)
+                {
+                    SetFooter("Administrator privileges are required to change Windows Service startup mode.");
+                }
                 RefreshRuntimeStatus();
             }
         }
@@ -1132,6 +1166,7 @@ namespace RelayAgent.Client
             {
                 RunSc("description " + AgentConfig.ServiceName +
                     " \"Outbound Relay MCP agent for server-side command execution.\"");
+                ConfigureServiceRecovery();
                 LogClientAction("Windows Service installed or updated: " + clientExe);
                 SetFooter("Windows Service installed or updated.");
             }
@@ -2265,7 +2300,7 @@ namespace RelayAgent.Client
             var serviceInstalled = service != "not installed";
             _updatingStartupOptions = true;
             AgentStartupCheckBox.IsChecked = IsAgentStartupEnabled();
-            ServiceAutoStartCheckBox.IsChecked = serviceInstalled && string.Equals(QueryServiceStartMode(), "auto", StringComparison.OrdinalIgnoreCase);
+            ServiceAutoStartCheckBox.IsChecked = serviceInstalled && IsServiceAutoStartEnabled();
             _updatingStartupOptions = false;
             ServiceAutoStartCheckBox.IsEnabled = serviceInstalled;
             StartServiceButton.IsEnabled = serviceInstalled && service != "running";
@@ -2369,21 +2404,83 @@ namespace RelayAgent.Client
             return "installed";
         }
 
-        private string QueryServiceStartMode()
+        private bool IsServiceAutoStartEnabled()
         {
+            try
+            {
+                using (var key = Registry.LocalMachine.OpenSubKey(
+                    @"SYSTEM\CurrentControlSet\Services\" + AgentConfig.ServiceName, false))
+                {
+                    var startValue = key == null ? null : key.GetValue("Start");
+                    if (startValue is int)
+                    {
+                        return (int)startValue == 2;
+                    }
+                }
+            }
+            catch
+            {
+                // Fall back to sc.exe qc when the registry key cannot be read.
+            }
+
             var result = RunProcess("sc.exe", "qc " + AgentConfig.ServiceName);
-            if (result.ExitCode != 0) return "";
-            var match = Regex.Match(result.Output, "START_TYPE\\s*:\\s*\\d+\\s+(\\S+)", RegexOptions.IgnoreCase);
-            return match.Success ? match.Groups[1].Value : "";
+            return result.ExitCode == 0 && AgentProtocol.IsAutomaticServiceStartType(result.Output);
+        }
+
+        private void ConfigureServiceRecovery()
+        {
+            RunSc("failure " + AgentConfig.ServiceName + " reset= 86400 actions= restart/5000/restart/15000/restart/30000");
+            RunSc("failureflag " + AgentConfig.ServiceName + " 1");
+        }
+
+        private static string GetAgentStartupCommandLine()
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false))
+            {
+                return key == null ? null : key.GetValue("RelayMcpAgent") as string;
+            }
+        }
+
+        private static string ExtractStartupExecutablePath(string commandLine)
+        {
+            if (string.IsNullOrWhiteSpace(commandLine))
+            {
+                return "";
+            }
+            var trimmed = commandLine.Trim();
+            if (trimmed.StartsWith("\"", StringComparison.Ordinal))
+            {
+                var closingQuote = trimmed.IndexOf('"', 1);
+                return closingQuote > 1 ? trimmed.Substring(1, closingQuote - 1) : "";
+            }
+            var argIndex = trimmed.IndexOf(" --", StringComparison.OrdinalIgnoreCase);
+            return (argIndex > 0 ? trimmed.Substring(0, argIndex) : trimmed).Trim();
+        }
+
+        private static void RefreshAgentStartupPathIfStale()
+        {
+            try
+            {
+                var commandLine = GetAgentStartupCommandLine();
+                if (string.IsNullOrWhiteSpace(commandLine))
+                {
+                    return;
+                }
+                var recordedPath = ExtractStartupExecutablePath(commandLine);
+                if (string.IsNullOrWhiteSpace(recordedPath) || !File.Exists(recordedPath))
+                {
+                    SetAgentStartupEnabled(true);
+                }
+            }
+            catch
+            {
+                // Ignore non-fatal startup registry refresh failures.
+            }
         }
 
         private static bool IsAgentStartupEnabled()
         {
-            using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false))
-            {
-                var value = key == null ? null : key.GetValue("RelayMcpAgent") as string;
-                return !string.IsNullOrWhiteSpace(value);
-            }
+            return !string.IsNullOrWhiteSpace(GetAgentStartupCommandLine());
         }
 
         private static void SetAgentStartupEnabled(bool enabled)
@@ -2394,7 +2491,7 @@ namespace RelayAgent.Client
                 if (enabled)
                 {
                     var executable = Process.GetCurrentProcess().MainModule.FileName;
-                    key.SetValue("RelayMcpAgent", "\"" + executable + "\"");
+                    key.SetValue("RelayMcpAgent", "\"" + executable + "\" --minimized");
                 }
                 else
                 {

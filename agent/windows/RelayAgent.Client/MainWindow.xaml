@@ -651,7 +651,7 @@
                                         <CheckBox x:Name="AgentStartupCheckBox" Content="Start Agent UI when I sign in" Click="AgentStartup_Click" Margin="0,0,0,8"/>
                                         <CheckBox x:Name="ServiceAutoStartCheckBox" Content="Start Relay Agent service with Windows" Click="ServiceAutoStart_Click"/>
                                     </StackPanel>
-                                    <TextBlock Text="The service runs in the background. The UI startup option only opens this control panel after sign-in."
+                                    <TextBlock Text="The Windows Service runs automatically in the background before sign-in with crash recovery. The UI option opens this control panel minimized in the notification tray after sign-in."
                                                Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" LineHeight="20" Margin="0,10,0,0"/>
                                     <Border Margin="0,10,0,0" Padding="12" Background="{StaticResource DangerSoftBrush}" CornerRadius="8">
                                         <StackPanel>
@@ -1244,7 +1244,7 @@
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Text="Client update" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4"/>
                                     <TextBlock x:Name="UpdateStatusText"
-                                               Text="Current version v0.7.5"
+                                               Text="Current version v1.0.0"
                                                Foreground="{StaticResource MutedBrush}"
                                                TextWrapping="Wrap"
                                                LineHeight="22"/>

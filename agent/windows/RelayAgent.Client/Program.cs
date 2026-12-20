@@ -2,6 +2,7 @@ using System;
 using System.ServiceProcess;
 using System.Windows;
 using RelayAgent.Service;
+using RelayAgent.Shared;
 
 namespace RelayAgent.Client
 {
@@ -22,11 +23,12 @@ namespace RelayAgent.Client
                 return;
             }
 
+            var startMinimized = AgentProtocol.ShouldStartMinimized(args);
             var application = new Application
             {
                 ShutdownMode = ShutdownMode.OnMainWindowClose
             };
-            application.Run(new MainWindow());
+            application.Run(new MainWindow(startMinimized));
         }
     }
 }

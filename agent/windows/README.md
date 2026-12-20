@@ -68,10 +68,14 @@ If the service already exists, Install Service updates its executable path
 instead of trying to create a duplicate service.
 
 The Service page also provides two startup controls. “Start Agent UI when I
-sign in” stores a per-user Windows startup entry for the control panel. “Start
-Relay Agent service with Windows” sets the Windows Service start mode to
-Automatic. The service option requires administrator permission and is
-available after the service has been installed.
+sign in” stores a per-user Windows startup entry that launches the control panel
+with `--minimized`, so it starts silently in the notification tray after
+sign-in (stale paths pointing to moved or deleted executables are refreshed
+automatically on launch). “Start Relay Agent service with Windows” sets the
+Windows Service start mode to Automatic and configures crash recovery actions
+(`sc failure` restarts after 5s, 15s, and 30s with a 24h reset period, and
+`failureflag 1` covers non-crash failures). The service option requires
+administrator permission and is available after the service has been installed.
 
 ## Client Pages
 

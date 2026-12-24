@@ -7,6 +7,7 @@ import { Badge, cardClass, confidenceLabel, formatDate, inputClass, jsonValue, S
 import { Drawer } from "../components/ui";
 import { CandidateReviewDetail } from "../components/CandidateReviewDetail";
 import { StandardPage } from "../components/knowledge/KnowledgeFrame";
+import { PageTabs } from "../components/shell/PageTabs";
 
 type Section = "evidence" | "observations" | "candidates" | "cases" | "patterns" | "playbooks";
 type JsonRecord = Record<string, unknown>;
@@ -200,7 +201,7 @@ export default function KnowledgeProject() {
     if (!selected) throw new Error("A Knowledge document must be selected before review.");
     await api.knowledgeReview({ action, documentId: selected, reason, ...(payload ?? {}) }, `ui-${action}-${selected}-${Date.now()}`);
   };
-  const title = section === "evidence" ? "Evidence" : section === "observations" ? "Observations" : section === "candidates" ? "Candidate insights" : section === "cases" ? "Cases" : section === "patterns" ? "Patterns" : "Playbooks";
+  const title = section === "evidence" ? "Evidence" : section === "observations" ? "Observations" : section === "candidates" ? "Candidates" : section === "cases" ? "Cases" : section === "patterns" ? "Patterns" : "Playbooks";
   const detailKind = section === "candidates" ? "Candidates" : section === "cases" ? "Cases" : section === "patterns" ? "Patterns" : section === "playbooks" ? "Playbooks" : title;
   const listPath = (targetSection: string) => {
     const next = new URLSearchParams(params);
@@ -209,11 +210,12 @@ export default function KnowledgeProject() {
     return `/knowledge/${targetSection}${query ? `?${query}` : ""}`;
   };
   return <StandardPage>
+    <PageTabs section="memory" className="knowledge-local-tabs mb-6" />
     <EnvironmentPicker environment={environment} setEnvironment={selectEnvironment} />
     {scopeError && <p className="mb-4 rounded-field border border-coral/40 bg-coral/10 p-3 text-sm text-coral">{scopeError}</p>}
     <ScopeBanner project={selectedProject?.name} environment={environment} scope="project runtime" acl="owner / granted reviewers" />
-    <nav className="mt-5 flex flex-wrap gap-2" aria-label="Knowledge records">{["evidence", "observations", "candidates", "cases", "patterns"].map((item) => <Link key={item} to={listPath(item)} className={`rounded-ctl px-3 py-2 text-sm ${section === item ? "bg-mint text-ink" : "border border-white/10 text-muted hover:border-white/20"}`}>{item === "candidates" ? "Candidate insights" : item[0].toUpperCase() + item.slice(1)}</Link>)}</nav>
-    {scopeLoading ? <div className="mt-5"><StatePanel state="loading" message="Loading project scope..." /></div> : projectId ? <div className="mt-5"><ProjectList section={section} projectId={projectId} environment={environment} onSelect={(id) => { const next = new URLSearchParams(params); next.set("document", id); navigate(`/knowledge/${section}?${next.toString()}`); }} /></div> : <div className="mt-5"><StatePanel state="empty" message="Select a project to inspect records. Use Memory workspace for candidate insights and confirmed memory." /></div>}
+    {!["evidence", "observations"].includes(section) && <nav className="mt-5 flex flex-wrap gap-2" aria-label="Historical project records">{(["candidates", "cases", "patterns"] as const).map((item) => <Link key={item} to={listPath(item)} className={`rounded-ctl px-3 py-2 text-sm ${section === item ? "bg-mint text-ink" : "border border-white/10 text-muted hover:border-white/20"}`}>{item[0].toUpperCase() + item.slice(1)}</Link>)}</nav>}
+    {scopeLoading ? <div className="mt-5"><StatePanel state="loading" message="Loading project scope..." /></div> : projectId ? <div className="mt-5"><ProjectList key={section} section={section} projectId={projectId} environment={environment} onSelect={(id) => { const next = new URLSearchParams(params); next.set("document", id); navigate(`/knowledge/${section}?${next.toString()}`); }} /></div> : <div className="mt-5"><StatePanel state="empty" message="Select a project to inspect records. Use Memory workspace for candidate insights and confirmed memory." /></div>}
     <Drawer open={Boolean(selected && projectId)} onClose={() => navigate(listPath(section))} title={title}>
       {selected && projectId && (section === "evidence" ? <EvidenceDetail id={selected} onBack={() => navigate(listPath("evidence"))} /> : section === "observations" ? <ObservationDetail id={selected} onBack={() => navigate(listPath("observations"))} /> : <KnowledgeDetail id={selected} projectId={projectId} kind={detailKind} onBack={() => navigate(listPath(section))} onReview={review} />)}
     </Drawer>

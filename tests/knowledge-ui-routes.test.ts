@@ -94,6 +94,30 @@ test("Memory workspace is non-linear and separates Candidate Insights from Confi
   assert.doesNotMatch(primitives, /Evidence.*→.*Observation.*→.*Candidate.*→.*Case.*→.*Pattern.*→.*Playbook/);
 });
 
+test("all Memory sub-navigation tabs share the same PageTabs bar without conflicting local nav", () => {
+  const app = readFileSync(join(root, "App.tsx"), "utf8");
+  const memory = readFileSync(join(root, "pages", "KnowledgeMemory.tsx"), "utf8");
+  const project = readFileSync(join(root, "pages", "KnowledgeProject.tsx"), "utf8");
+  const memoryTabPaths = [
+    "knowledge/memory",
+    "knowledge/sessions",
+    "knowledge/evidence",
+    "knowledge/observations",
+    "knowledge/candidate-insights",
+    "knowledge/confirmed-memory",
+    "knowledge/memory-submissions",
+  ];
+  for (const path of memoryTabPaths) {
+    assert.match(app, new RegExp(`path="${path.replaceAll("/", "\\/")}" element=\\{<(KnowledgeMemory|KnowledgeProject) />\\}`));
+  }
+  assert.match(memory, /<PageTabs section="memory"/);
+  assert.match(project, /<PageTabs section="memory"/);
+  assert.doesNotMatch(project, /aria-label="Knowledge records"/);
+  assert.doesNotMatch(project, /\[\s*"evidence",\s*"observations",\s*"candidates"/);
+  assert.doesNotMatch(project, /item === "candidates" \? "Candidate insights"/);
+  assert.match(project, /<ProjectList key=\{section\}/);
+});
+
 test("Wiki generation UI exposes normalized progress and job-scoped pause/resume controls", () => {
   const client = readFileSync(join(root, "api", "client.ts"), "utf8");
   const wiki = readFileSync(join(root, "pages", "KnowledgeIntegrated.tsx"), "utf8");

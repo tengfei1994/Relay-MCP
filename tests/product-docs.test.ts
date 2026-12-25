@@ -49,15 +49,23 @@ test("product document import expands ZIP batches and rejects traversal", async 
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test("product knowledge import extracts a real Windows CHM before indexing its HTML", { skip: process.platform !== "win32" || !existsSync("C:\\Windows\\Help\\mui\\0409\\mmc.CHM") }, () => {
+const mmcHelp = process.platform === "win32" && [
+  { locale: "0409", language: "en" },
+  { locale: "0804", language: "zh" },
+].map(({ locale, language }) => ({
+  path: join(process.env.SystemRoot ?? "C:\\Windows", "Help", "mui", locale, "mmc.CHM"), language,
+})).find(({ path }) => existsSync(path));
+
+test("product knowledge import extracts a real Windows CHM before indexing its HTML", { skip: !mmcHelp }, () => {
+  assert.ok(mmcHelp);
   const root = mkdtempSync(join(tmpdir(), "relay-real-chm-"));
   const chm = join(root, "mmc.CHM");
-  copyFileSync("C:\\Windows\\Help\\mui\\0409\\mmc.CHM", chm);
+  copyFileSync(mmcHelp.path, chm);
   const previousExtractor = process.env.RELAY_CHM_EXTRACTOR;
   process.env.RELAY_CHM_EXTRACTOR = "hh.exe";
   const store = createKnowledgeStore({ dbPath: join(root, "knowledge.db") });
   try {
-    const report = importKnowledgeProducts(store, { root: chm, sampleManagerVersion: "chm-format-audit", language: "en", idempotencyKey: "real-chm-1" });
+    const report = importKnowledgeProducts(store, { root: chm, sampleManagerVersion: "chm-format-audit", language: mmcHelp.language, idempotencyKey: "real-chm-1" });
     assert.equal(report.status, "succeeded");
     assert.equal(report.failed, 0);
     assert.ok(report.imported >= 2, `expected extracted HTML pages, got ${report.imported}`);

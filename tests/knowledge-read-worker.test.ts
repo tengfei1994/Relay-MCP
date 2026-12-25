@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -25,7 +26,13 @@ test("long Knowledge reads leave the event loop responsive and cancellation rele
     assert.equal(result.value, 7);
     const [fallback] = await readKnowledgeInWorker(db, [{ mode: "get", sql: "SELECT * FROM missing_table", fallback: { count: 0 } }]);
     assert.deepEqual(fallback, { count: 0 });
-  } finally { controller.abort(); db.close(); rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    controller.abort();
+    db.close();
+    // On Windows the cancelled worker can still hold the SQLite file until
+    // its native call returns. Keep cleanup bounded and fail if it stays open.
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
 });
 
 test("in-memory reads use the original connection", async () => {

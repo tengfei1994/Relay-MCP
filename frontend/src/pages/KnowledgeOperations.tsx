@@ -156,7 +156,7 @@ function IndexOps() {
   const modelProviders = providers.filter((provider) => Boolean(provider.id && provider.kind));
   const engines = providers.filter((provider) => !Boolean(provider.id && provider.kind));
   const engineRole: Record<string, string> = { lexical: "Keyword search", vector: "Vector index", rerank: "Result reranking", inference: "Optional inference", redaction: "Sensitive-data redaction" };
-  const providerPurpose: Record<string, string> = { embedding: "Embedding", rerank: "Rerank", wiki_llm: "Wiki generation", candidate_llm: "Candidate generation" };
+  const providerPurpose: Record<string, string> = { embedding: "Embedding", rerank: "Rerank", wiki_llm: "Wiki generation", candidate_llm: "Candidate generation", vision_llm: "Image descriptions (Vision)" };
   const runConfirmed = (title: string, confirmLabel: string, tone: Tone, run: () => Promise<void>) => setConfirmation({ title, description: "This action is recorded in the audit log.", confirmLabel, tone, run: async () => { try { await run(); } catch (err) { setError(errorText(err, `${title} failed`)); throw err; } } });
   if (error && !data) return <StatePanel state="error" message={error} onRetry={() => void load()} />;
   if (!data) return <StatePanel state="loading" message="Loading FTS, vector, rerank, inference, and redaction state…" />;

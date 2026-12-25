@@ -20,6 +20,9 @@ test("concurrent KnowledgeStore startup waits through a writer lock and leaves a
   const root = mkdtempSync(join(process.cwd(), ".tmp-knowledge-store-concurrency-"));
   const dbPath = join(root, "knowledge.db");
   const first = createKnowledgeStore({dbPath});
+  // Force a write on startup. A fully migrated database can otherwise
+  // finish on the read-only fast path before the parent releases its lock.
+  first.db.exec("DELETE FROM schema_migrations WHERE version='knowledge-post-repair-backfill-v2'");
   first.close();
   const holder = new Database(dbPath, {timeout: 1_000});
   holder.pragma("busy_timeout = 1000");
@@ -35,10 +38,11 @@ test("concurrent KnowledgeStore startup waits through a writer lock and leaves a
   let stderr = "";
   child.stdout.on("data", (chunk) => { stdout += String(chunk); });
   child.once("error", (error) => { stderr += String(error); });
+  const closed = once(child, "close");
   try {
     await waitForRealLock(180);
     holder.exec("COMMIT");
-    const [exitCode] = await once(child, "close") as [number | null];
+    const [exitCode] = await closed as [number | null];
     assert.equal(exitCode, 0, stderr || stdout);
     const report = JSON.parse(stdout.trim().split(/\r?\n/).at(-1) ?? "{}");
     assert.deepEqual(report, {foreignKeyViolations: 0, hasTopicIndexes: true, hasRepairMarker: true});

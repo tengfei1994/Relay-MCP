@@ -2,12 +2,17 @@ import type { KnowledgeStore } from "./store.js";
 import { MigrationController } from "./migration-control.js";
 import { tokenize } from "./providers.js";
 import { managedControlPlane } from "./engine-service.js";
-import { WeKnoraError, type WeKnoraClient, type WeKnoraReferenceMetadata } from "./weknora.js";
+import { WeKnoraError, type WeKnoraClient, type WeKnoraReferenceMetadata, type WeKnoraSourceLocator } from "./weknora.js";
+import { productImageLookup, type ImageSelection } from "./product-images.js";
 import { publicSourceLocation } from "./source-display.js";
 
 type Row = Record<string, unknown>;
 type Control = { knowledgeBaseId: string; client: Pick<WeKnoraClient, "search" | "getChunk" | "readDocument" | "requestJson"> };
-export interface ProductSearchInput { query: string; productVersion?: string; solution?: string; module?: string; language?: string; limit?: number; }
+export interface ProductSearchInput { query: string; productVersion?: string; solution?: string; module?: string; language?: string; limit?: number; imageMode?: "refs" | "none"; }
+
+function imageSource(row: Row, locators?: WeKnoraSourceLocator[]) {
+  return { rawSha: String(row.raw_sha256), normalizedSha: String(row.normalized_content_sha256), version: String(row.product_version), locators };
+}
 
 function engineRows(store: KnowledgeStore, knowledgeBaseId: string, input: Partial<ProductSearchInput> = {}): Row[] {
   const rows = store.db.prepare(`SELECT w.*,
@@ -44,13 +49,17 @@ async function engine<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 function unchanged(original: Row, current: Row | undefined): boolean {
-  return Boolean(current && ["id", "local_document_id", "external_document_id", "external_knowledge_base_id", "external_chunk_ids_json", "normalized_content_sha256", "raw_sha256", "upstream_verified_at"].every(key => current[key] === original[key]));
+  return Boolean(current && [
+    "id", "local_document_id", "external_document_id", "external_knowledge_base_id", "external_chunk_ids_json",
+    "product_version", "parser_version", "normalized_content_sha256", "raw_sha256", "upstream_verified_at",
+  ].every(key => current[key] === original[key]));
 }
 
 /** Product retrieval is independent of project scope; only reviewed product classifications are eligible. */
 export async function searchPublicProductChunks(store: KnowledgeStore, input: ProductSearchInput, injected?: Control) {
   const query = input.query.trim(); if (!query) throw new Error("query is required");
   const limit = Math.max(1, Math.min(100, Math.trunc(input.limit ?? 10)));
+  const images = input.imageMode === "refs" ? productImageLookup(store) : undefined;
   if (new MigrationController(store).activeProductProvider() === "relay_local") {
     const tokens = tokenize(query).slice(0, 32);
     if (!tokens.length) return { references: [], provider: "relay_local" };
@@ -62,7 +71,13 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
       JOIN knowledge_chunks c ON c.id=knowledge_product_chunk_fts.chunk_id AND c.document_id=d.id AND c.content=knowledge_product_chunk_fts.body
       JOIN knowledge_product_documents p ON p.id=d.id JOIN knowledge_product_classifications classification ON classification.document_id=d.id
       WHERE ${where.join(" AND ")} ORDER BY rank,d.id,c.ordinal LIMIT ?`).all(...params, limit) as Row[];
-    return { provider: "relay_local", references: rows.map(row => ({ documentId: row.document_id, chunkId: row.chunk_id, title: row.title, snippet: row.content, version: row.samplemanager_version, solution: row.solution, module: row.module, language: row.language, sourceLocator: publicSourceLocation(row.source_locator), sourcePath: publicSourceLocation(row.source_path), sourceSha256: row.source_sha256, ordinal:row.ordinal, citation:{ documentId:row.document_id, chunkId:row.chunk_id, ordinal:row.ordinal, sourceLocator:publicSourceLocation(row.source_locator) }, score: row.rank })) };
+    return { provider: "relay_local", references: rows.map(row => ({
+      documentId: row.document_id, chunkId: row.chunk_id, title: row.title, snippet: row.content, version: row.samplemanager_version,
+      solution: row.solution, module: row.module, language: row.language, sourceLocator: publicSourceLocation(row.source_locator),
+      sourcePath: publicSourceLocation(row.source_path), sourceSha256: row.source_sha256, ordinal:row.ordinal,
+      citation:{ documentId:row.document_id, chunkId:row.chunk_id, ordinal:row.ordinal, sourceLocator:publicSourceLocation(row.source_locator) }, score: row.rank,
+      ...images?.({ documentId: String(row.document_id), chunk: String(row.content), ordinal: Number(row.ordinal) }, {}, 3),
+    })) };
   }
   const control = await engine(async () => activeControl(store, injected)), rows = engineRows(store, control.knowledgeBaseId, input);
   if (!rows.length) {
@@ -84,7 +99,8 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
     const documentId = String(row.local_document_id ?? row.id);
     references.push({ provider:"weknora" as const, documentId, externalDocumentId:ref.documentId, chunkId:ref.chunkId,
       ...sourceMetadata(row), snippet:chunk.content, sourceLocators:chunk.sourceLocators, score:ref.score, retrievalRunId:result.retrievalRunId,
-      citation:{documentId,chunkId:ref.chunkId,sourceLocators:chunk.sourceLocators} });
+      citation:{documentId,chunkId:ref.chunkId,sourceLocators:chunk.sourceLocators},
+      ...images?.({ documentId, chunk: chunk.content, engine: imageSource(row, chunk.sourceLocators) }, {}, 3) });
   }
   // Publication/classification may change while waiting for the engine.
   const current = new Map(engineRows(store, control.knowledgeBaseId, input).map(row => [String(row.external_document_id), row]));
@@ -92,7 +108,8 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
   return { provider: "weknora", retrievalRunId: result.retrievalRunId, references };
 }
 
-export async function readPublicProduct(store: KnowledgeStore, input: { documentId: string; chunkId?: string }, injected?: Control) {
+export async function readPublicProduct(store: KnowledgeStore, input: { documentId: string; chunkId?: string } & ImageSelection, injected?: Control) {
+  const images = input.imageMode === "refs" ? productImageLookup(store) : undefined;
   if (new MigrationController(store).activeProductProvider() === "relay_local") {
     const row = store.db.prepare(`SELECT d.*,p.source_path,p.version,p.language FROM knowledge_documents d
       JOIN knowledge_product_documents p ON p.id=d.id JOIN knowledge_product_classifications c ON c.document_id=d.id
@@ -100,13 +117,15 @@ export async function readPublicProduct(store: KnowledgeStore, input: { document
     if (!row) throw new Error("Product document not found or access denied");
     const chunk = input.chunkId ? store.db.prepare("SELECT id,content,ordinal FROM knowledge_chunks WHERE id=? AND document_id=?").get(input.chunkId, input.documentId) as Row | undefined : undefined;
     if (input.chunkId && !chunk) throw new Error("Product chunk not found");
-    return { id: row.id, documentId: row.id, chunkId: chunk?.id, title: row.title, body: chunk ? chunk.content : row.body, version: row.version, language: row.language, sourceLocator: publicSourceLocation(row.source_locator), sourcePath: publicSourceLocation(row.source_path), sourceSha256: row.source_sha256, citations:[{documentId:row.id,chunkId:chunk?.id,sourceLocator:publicSourceLocation(row.source_locator),sourcePath:publicSourceLocation(row.source_path),sourceSha256:row.source_sha256,version:row.version,ordinal:chunk?.ordinal}] };
+    return { id: row.id, documentId: row.id, chunkId: chunk?.id, title: row.title, body: chunk ? chunk.content : row.body, version: row.version, language: row.language, sourceLocator: publicSourceLocation(row.source_locator), sourcePath: publicSourceLocation(row.source_path), sourceSha256: row.source_sha256,
+      ...images?.({ documentId: input.documentId, chunk: chunk?.content as string | undefined, ordinal: chunk?.ordinal as number | undefined }, input),
+      citations:[{documentId:row.id,chunkId:chunk?.id,sourceLocator:publicSourceLocation(row.source_locator),sourcePath:publicSourceLocation(row.source_path),sourceSha256:row.source_sha256,version:row.version,ordinal:chunk?.ordinal}] };
   }
   const control = await engine(async () => activeControl(store, injected)), rows = engineRows(store, control.knowledgeBaseId);
   const row = rows.find(item => [item.id, item.local_document_id, item.external_document_id].some(id => id === input.documentId));
   if (!row) throw new Error("Product document not found or access denied");
   const documentId = String(row.external_document_id), allowed = chunks(row);
-  let body: string, sourceLocators: unknown;
+  let body: string, sourceLocators: WeKnoraSourceLocator[] | undefined;
   if (input.chunkId) {
     if (!allowed.includes(input.chunkId)) throw new Error("Product chunk not found");
     const chunk = await engine(() => control.client.getChunk(input.chunkId!));
@@ -118,5 +137,8 @@ export async function readPublicProduct(store: KnowledgeStore, input: { document
     body = doc.content; sourceLocators = doc.chunks.flatMap(chunk => chunk.sourceLocators ?? []);
   }
   if (!unchanged(row,engineRows(store, control.knowledgeBaseId).find(item => item.id === row.id))) throw new Error("Product publication changed during read");
-  return { documentId: String(row.local_document_id ?? row.id), externalDocumentId: documentId, chunkId: input.chunkId, title: row.title, body, ...sourceMetadata(row), sourceLocators, citations:[{documentId:String(row.local_document_id ?? row.id),chunkId:input.chunkId,sourceLocators}] };
+  const canonicalId = String(row.local_document_id ?? row.id);
+  return { documentId: canonicalId, externalDocumentId: documentId, chunkId: input.chunkId, title: row.title, body, ...sourceMetadata(row), sourceLocators,
+    ...images?.({ documentId: canonicalId, chunk: input.chunkId ? body : undefined, engine: imageSource(row, sourceLocators) }, input),
+    citations:[{documentId:canonicalId,chunkId:input.chunkId,sourceLocators}] };
 }

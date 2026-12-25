@@ -1,5 +1,18 @@
 import { buildKnowledgeScope, withKnowledgeScope, type KnowledgeScope } from "../knowledge/integrated-search";
 
+export interface ImageBackfillJob {
+  id: string;
+  action: "scan" | "apply";
+  status: "queued" | "running" | "failed" | "succeeded";
+  updatedAt: string;
+  error?: string;
+  canApply: boolean;
+  result?: {
+    processed: number; total: number; linked?: number; matched?: number;
+    unmatched?: number; existing?: number; skipped?: number; failed?: number;
+  };
+}
+
 export interface RelayJob {
   id: string;
   userId?: number;
@@ -189,9 +202,19 @@ export const api = {
   productDocumentImport: (body: Record<string, unknown>, idempotencyKey?: string) => request<unknown>("POST", "/knowledge/product-docs/import", body, idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined),
   productDocumentImportGlobal: (body: Record<string, unknown>, idempotencyKey?: string) => request<unknown>("POST", "/knowledge/product-documents/import", body, idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined),
   productDocument: (id: string, scope: KnowledgeScope = {}) => request<{ document: unknown; sections: unknown[] }>("GET", withKnowledgeScope(`/knowledge/product-docs/${encodeURIComponent(id)}`, scope)),
-  productDocumentGlobal: (id: string, scope: KnowledgeScope = {}) => request<{ document: unknown; sections: unknown[] }>("GET", withKnowledgeScope(`/knowledge/product-documents/${encodeURIComponent(id)}`, scope)),
+  productDocumentGlobal: (id: string, scope: KnowledgeScope = {}, imageOffset?: number) =>
+    request<{ document: unknown; sections: unknown[] }>("GET", withKnowledgeScope(`/knowledge/product-documents/${encodeURIComponent(id)}${imageOffset === undefined ? "" : `?imageMode=refs&imageOffset=${imageOffset}`}`, scope)),
+  productImagePreview: (id: string, imageId: string) =>
+    requestBlob(`/knowledge/product-documents/${encodeURIComponent(id)}/images/${encodeURIComponent(imageId)}/preview`),
+  describeProductImage: (id: string, imageId: string, providerId: string) =>
+    request<{ vision: { summary: string; controls: string[]; keywords: string[] } }>("POST", `/knowledge/product-documents/${encodeURIComponent(id)}/images/${encodeURIComponent(imageId)}/describe`, { providerId }),
   productDocumentImports: (limit = 50) => request<{ runs: unknown[] }>("GET", `/knowledge/product-documents/imports?limit=${limit}`),
   productDocumentImportDetail: (id: string) => request<unknown>("GET", `/knowledge/product-documents/imports/${encodeURIComponent(id)}`),
+  productImageBackfillStatus: (id: string) => request<{ job: ImageBackfillJob | null }>(
+    "GET", `/knowledge/product-documents/imports/${encodeURIComponent(id)}/backfill-images`),
+  productImageBackfill: (id: string, input: { action: "scan" } | { action: "apply"; scanId: string }) =>
+    request<{ job: ImageBackfillJob }>("POST", `/knowledge/product-documents/imports/${encodeURIComponent(id)}/backfill-images`,
+      input, { "Idempotency-Key": `image-backfill-${crypto.getRandomValues(new Uint32Array(4)).join("-")}` }),
   productDocumentRetry: (id: string, idempotencyKey?: string) => request<unknown>("POST", `/knowledge/product-documents/imports/${encodeURIComponent(id)}/retry`, {}, idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined),
   productDocumentVersions: (params: Record<string, string | number | undefined> = {}) => { const query = new URLSearchParams(); Object.entries(params).forEach(([key, value]) => { if (value !== undefined && value !== "") query.set(key, String(value)); }); return request<{ versions: unknown[]; page?: unknown }>("GET", `/knowledge/product-documents/versions?${query.toString()}`); },
   productDocumentDiffs: (left: string, right: string) => request<unknown>("GET", `/knowledge/product-documents/diffs?left=${encodeURIComponent(left)}&right=${encodeURIComponent(right)}`),

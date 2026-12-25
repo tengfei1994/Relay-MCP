@@ -21,13 +21,17 @@ Web 会话、MCP Access Token 与 Relay Agent Token 分别用于对应入口，�
 
 | 工具 | 用途 |
 |---|---|
-| `knowledge_search` | `query` 必填；可选 `productVersion`、`solution`、`module`、`language`、`limit`。返回已发布产品文档的 Chunk、文档和片段 ID、来源及引用；不接受 Project 过滤。 |
-| `knowledge_get` | 用 `documentId` 读取文档，或同时传 `chunkId` 读取属于该文档的一个片段。 |
+| `knowledge_search` | `query` 必填，可选 `productVersion`、`solution`、`module`、`language`、`limit`。返回已发布产品文档的片段、来源及引用。传 `imageMode="refs"` 可获取每个片段的候选图片。 |
+| `knowledge_get` | 用 `documentId` 读取文档，传 `chunkId` 可限定片段。用 `imageMode` 选择 `refs`、`preview` 或 `download`，配合 `imageIds` 获取选定的预览或原图。 |
 | `memory_search` | 搜索管理员确认的 Memory；`query` 可为空。`scope` 为 `project`、`general` 或 `both`，支持 `projectId`、`type`、`limit`、`offset`。有默认 Project 时默认搜索该项目和通用 Memory，否则默认通用。 |
 | `knowledge_confirmed_memory_get` | 按 `memoryId` 读取一条有权访问的已确认 Memory。 |
 | `memory_capture` | 用 `action: "submit"` 提交候选，或用 `action: "status"` 查询提交状态。该工具有写入操作，不能审核或发布。 |
 
 旧 Knowledge MCP 工具、`context_record_fact`、`context_search` 和 `knowledge://` Resource 均已移除，没有兼容模式。客户端应重新获取工具列表并迁移，不要继续调用旧名称。旧 Work Session、Candidate、Wiki、Evidence 和运维数据仍保留，相关操作使用网页或受控后台接口。
+
+## 产品文档配图
+
+省略 `imageMode` 或传 `none` 保持原有文本结果。配图跟随已发布产品文档的读取权限，支持没有 Project 范围的只读 MCP 令牌。接入时先查候选图，再用相同的文档和片段 ID 预览并下载。管理员可以单独启用识图说明。详见[产品知识配图与标书引用](knowledge-images.md)。
 
 ## 本地 Agent 提交候选
 

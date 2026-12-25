@@ -50,6 +50,9 @@ import { WIKI_GENERATION_CONTROLS_MIGRATION } from "./migrations/053-wiki-genera
 import { WIKI_DIRECTORY_ASSIGNMENTS_MIGRATION } from "./migrations/054-wiki-directory-assignments.js";
 import { KNOWLEDGE_ACCESS_MIGRATION } from "./migrations/055-knowledge-access.js";
 import { KNOWLEDGE_OVERVIEW_INDEXES_MIGRATION } from "./migrations/056-knowledge-overview-indexes.js";
+import { PRODUCT_IMAGES_MIGRATION } from "./migrations/057-product-images.js";
+import { VISION_PROVIDER_MIGRATION } from "./migrations/058-vision-provider.js";
+import { localChunkRanges } from "./product-chunks.js";
 import { PROVIDER_SECRETS_MIGRATION } from "./migrations/039-provider-secrets.js";
 import { WEKNORA_DOCUMENT_MIGRATION } from "./migrations/031-weknora-documents.js";
 import { WORK_SESSION_MIGRATION } from "./migrations/029-work-sessions.js";
@@ -132,6 +135,8 @@ const KNOWLEDGE_MIGRATIONS: Array<{ version: string; sql: string; requiresForeig
   WIKI_DIRECTORY_ASSIGNMENTS_MIGRATION,
   KNOWLEDGE_ACCESS_MIGRATION,
   KNOWLEDGE_OVERVIEW_INDEXES_MIGRATION,
+  PRODUCT_IMAGES_MIGRATION,
+  VISION_PROVIDER_MIGRATION,
 ];
 
 const KNOWLEDGE_BUSY_TIMEOUT_MS = parseBoundedNumber(
@@ -829,13 +834,7 @@ export class KnowledgeStore {
 
   /** Keep deterministic chunk rows in sync with the canonical document. */
   private syncDocumentChunks(document: KnowledgeDocument, replaceExisting = true): void {
-    const chunkSize = 2_000;
-    const chunks: string[] = [];
-    // Prefer semantic document sections (the Product parser emits Markdown
-    // heading boundaries) and retain a bounded fallback for long sections.
-    const sections = document.body.split(/(?=^#{1,6}\s+)/m).map((section) => section.trim()).filter(Boolean);
-    for (const section of (sections.length ? sections : [document.body])) for (let offset = 0; offset < section.length; offset += chunkSize) chunks.push(section.slice(offset, offset + chunkSize));
-    if (chunks.length === 0) chunks.push("");
+    const chunks = localChunkRanges(document.body).map(({ start, end }) => document.body.slice(start, end));
     const remove = this.db.prepare("DELETE FROM knowledge_chunks WHERE document_id = ?");
     const insert = this.db.prepare("INSERT INTO knowledge_chunks(id,document_id,ordinal,content,content_sha256) VALUES (?,?,?,?,?)");
     const ftsRemove = this.db.prepare("DELETE FROM knowledge_fts WHERE document_id = ?");

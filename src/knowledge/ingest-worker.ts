@@ -8,6 +8,7 @@ import type { EngineModelBinding } from "./engine-model-gateway.js";
 import { importKnowledgeProductsAsync, type ProductDocumentImportOptions, type ProductDocumentImportReport } from "./knowledge-products.js";
 import { listWikiTopicGroups, WikiGenerationService } from "./wiki-generation.js";
 import { ingestArtifactSet, type ArtifactIngestReport } from "./artifact-ingest.js";
+import { BackfillUnavailable, executeImageBackfill, IMAGE_BACKFILL_KIND } from "./product-image-backfill.js";
 
 interface MigrationRuntimeBinding {
   knowledgeBaseId: string;
@@ -222,6 +223,15 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
   const isOwner = () => store.db.open && Boolean(store.db.prepare("SELECT 1 FROM knowledge_ingest_jobs WHERE id=? AND status='running' AND owner_token=?").get(id, ownerToken));
   const assertOwner = () => { if (!isOwner()) throw new Error("Ingest execution owner changed"); };
   try {
+    if (row.kind === IMAGE_BACKFILL_KIND) {
+      try {
+        await executeImageBackfill(store, id, String(row.payload_json), assertOwner);
+      } catch (error) {
+        // Filesystem errors can contain the private source path.
+        throw new Error(error instanceof BackfillUnavailable ? error.message : "Cannot process the original source. Check access and archive integrity, then scan again.");
+      }
+      return ingestJobSnapshot(store, id);
+    }
     if (row.kind === "product_migration") {
       const payload = JSON.parse(String(row.payload_json)) as { migrationId: string; input: CreateFromLocalInput; runtimeBinding?: MigrationRuntimeBinding };
       const summarize = (value: Record<string, unknown>) => ({ migrationId: payload.migrationId, total: value.total ?? 0, mapped: value.mapped ?? 0, failed: value.failed ?? 0, withdrawn: value.withdrawn ?? 0, processed: Number(value.mapped ?? 0) + Number(value.failed ?? 0) + Number(value.withdrawn ?? 0), pending: value.pending ?? 0, yielded: value.yielded === true, ...(value.deferredUntil ? { deferredUntil: value.deferredUntil } : {}), ...(value.reason ? { reason: value.reason } : {}) });

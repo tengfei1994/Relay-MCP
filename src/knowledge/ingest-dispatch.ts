@@ -106,6 +106,7 @@ function fail(store: KnowledgeStore, id: string, error: string, token: string | 
     const row = store.db.prepare("SELECT kind,result_json FROM knowledge_ingest_jobs WHERE id=? AND status='running' AND owner_token IS ?").get(id, token) as { kind?: string; result_json?: string } | undefined;
     if (!row) return false;
     if (row.kind === "product_migration") error = "Migration worker interrupted or failed; progress is preserved, retry explicitly";
+    if (row.kind === "product_image_backfill") error = "Image backfill was interrupted. Scan again to resume.";
     const changed = store.db.prepare("UPDATE knowledge_ingest_jobs SET status='failed',error=?,finished_at=?,updated_at=? WHERE id=? AND status='running' AND owner_token IS ?").run(error, now, now, id, token);
     if (!changed.changes) return false;
     const progress = JSON.parse(row.result_json ?? "{}");

@@ -4,9 +4,13 @@ import { ProviderUnavailableError } from "./providers.js";
 import { admitProviderInvocation } from "./provider-admission.js";
 import { ProviderPolicy, ProviderBindingStaleError, ProviderCredentialsChangedError, type ProviderConfig, type ProviderHealth, type ProviderPolicyOptions, type ProviderCallOptions } from "./provider-runtime.js";
 import type { SecretResolver } from "./provider-secret.js";
-import { ManagedProviderError, providerErrorAuditDetails, callOpenAiChat, callOpenAiEmbedding, callOpenAiRerank, validateChatGenerationOptions, type ManagedChatGenerationOptions, type ManagedHttpOptions, type ManagedChatMessage, type ProviderTokenUsage } from "./provider-probe.js";
+import {
+  ManagedProviderError, providerErrorAuditDetails, callOpenAiChat, callOpenAiEmbedding, callOpenAiRerank,
+  callOpenAiVision, probeOpenAiVision, validateChatGenerationOptions, type ManagedChatGenerationOptions,
+  type ManagedHttpOptions, type ManagedChatMessage, type ProviderTokenUsage, type VisionPreview,
+} from "./provider-probe.js";
 
-export type ManagedProviderKind = "embedding" | "rerank" | "wiki_llm" | "candidate_llm";
+export type ManagedProviderKind = "embedding" | "rerank" | "wiki_llm" | "candidate_llm" | "vision_llm";
 export type ManagedProviderStatus = "ready" | "pending_reindex" | "degraded" | "disabled";
 export interface ProviderQuotaConfig { maxCalls: number; windowMs: number; }
 export interface ProviderConfigInput { id: string; kind: ManagedProviderKind; provider: string; baseUrl?: string; modelId: string; dimensions?: number; batchSize?: number; timeoutMs?: number; concurrency?: number; maxRetries?: number; dataResidency?: string; secretRef?: string; quota?: ProviderQuotaConfig; actorId: number; }
@@ -107,6 +111,7 @@ export interface ManagedProviderHandle {
   embed(texts: string[]): Promise<ManagedEmbeddingResult>;
   rerank(query: string, documents: Array<{ id: string; text: string; score: number }>): Promise<ManagedRerankResult>;
   complete(prompt: string, maxTokens?: number): Promise<ManagedChatResult>;
+  describeImage(image: VisionPreview, prompt: string, assertVisible: () => void): Promise<ManagedChatResult>;
   chat(messages: ManagedChatMessage[], maxTokens?: number, responseFormat?: {type: "text" | "json_object"}, options?:ManagedChatOptions): Promise<ManagedChatResult>;
 }
 
@@ -319,7 +324,7 @@ export class ProviderRegistry {
           const result = await invoke("probe", (options) => callOpenAiRerank({ ...options, query: "relay", documents: [RERANK_PROBE_DOCUMENT] }));
           return { latencyMs: result.latencyMs, httpStatus: result.status, tokenUsage: result.tokenUsage };
         }
-        const result = await invoke("probe", (options) => callOpenAiChat({ ...options, prompt: CHAT_PROBE_PROMPT, maxTokens: 8 }));
+        const result = await invoke("probe", (options) => kind === "vision_llm" ? probeOpenAiVision(options) : callOpenAiChat({ ...options, prompt: CHAT_PROBE_PROMPT, maxTokens: 8 }));
         return { latencyMs: result.latencyMs, httpStatus: result.status, tokenUsage: result.tokenUsage };
       },
       embed: async (texts: string[]) => {
@@ -332,14 +337,22 @@ export class ProviderRegistry {
         const result = await invoke("rerank", (options) => callOpenAiRerank({ ...options, query, documents: documents.map((document) => document.text) }));
         return { results: result.scores.map((score) => ({ id: documents[score.index].id, score: score.score })), tokenUsage: result.tokenUsage };
       },
+      describeImage: async (image, prompt, assertVisible) => {
+        if (kind !== "vision_llm") throw new ProviderUnavailableError("Provider is not a vision provider");
+        const result = await invoke("vision", options => {
+          assertVisible();
+          return callOpenAiVision(options, image, prompt);
+        });
+        return { text: result.text, finishReason: result.finishReason, tokenUsage: result.tokenUsage };
+      },
       chat: async (messages, maxTokens, responseFormat, callOptions) => {
-        if (kind === "embedding" || kind === "rerank") throw new ProviderUnavailableError("Provider is not a chat provider");
+        if (kind !== "wiki_llm" && kind !== "candidate_llm") throw new ProviderUnavailableError("Provider is not a chat provider");
         const controls = validateChatGenerationOptions(callOptions ?? {});
         const result = await invoke("chat", (options) => callOpenAiChat({ ...options, messages, maxTokens, responseFormat, ...controls }),callOptions);
         return { text: result.text, finishReason: result.finishReason, tokenUsage: result.tokenUsage };
       },
       complete: async (prompt, maxTokens) => {
-        if (kind === "embedding" || kind === "rerank") throw new ProviderUnavailableError(`Provider '${id}' is not a chat provider`);
+        if (kind !== "wiki_llm" && kind !== "candidate_llm") throw new ProviderUnavailableError(`Provider '${id}' is not a chat provider`);
         const result = await invoke("chat", (options) => callOpenAiChat({ ...options, prompt, maxTokens }));
         return { text: result.text, finishReason: result.finishReason, tokenUsage: result.tokenUsage };
       },

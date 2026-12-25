@@ -3,6 +3,16 @@ import { db } from "./db/index.js";
 import { mcpTokenProjectScopes, mcpTokens, projects, users } from "./db/schema.js";
 import { normalizeMcpTokenPermission } from "../shared/mcp-permissions.js";
 
+/** Product reads do not grant or require access to a Project workspace. */
+export function authorizeProductImageTransfer(userId: number, tokenId: number): void {
+  const user = db.select({ status: users.accountStatus, knowledge: users.knowledgeEnabled, admin: users.isAdmin })
+    .from(users).where(eq(users.id, userId)).get();
+  const token = db.select({ active: mcpTokens.active }).from(mcpTokens)
+    .where(and(eq(mcpTokens.id, tokenId), eq(mcpTokens.userId, userId))).get();
+  if (user?.status !== "active" || !(user.knowledge || user.admin) || !token?.active)
+    throw new Error("Product image access denied");
+}
+
 /** Recheck the live role, project and any originating MCP token on each transfer. */
 export function authorizeTransfer(
   userId: number,

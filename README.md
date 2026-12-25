@@ -333,11 +333,11 @@ pm2 save
 
 然后按以下顺序配置：
 
-1. **Servers**：创建 SSH Server，或创建带 `agentId` 的 Agent Server。
+1. **Agents & servers**：通过 **Pair agent** 配对 Windows 服务器，或用 **Add SSH server** 添加 SSH 主机。也可在项目的 **Link server** 窗口直接配对。
 2. **Projects**：独立创建 Project，并按 environment 关联一个或多个 Server。
 3. **LIMS Instances**：对 Agent Server 执行只读扫描，审核候选结果后再导入并绑定到 Project link。
 4. **MCP Access Tokens**：为 Codex 等客户端创建 token，配置操作权限（**Read-write** 读写或 **Read-only** 只读）、Project 范围、Allowed Servers 和可选默认目标。可以不选择 Project；无项目范围的 token 不能调用项目工具或创建项目。只读 token 仅允许在授权范围内执行查询和读取类工具，不能开启项目创建权限。
-5. **Relay Agent Tokens**：为每个 Agent 创建独立 token；token 只显示一次（此权限控制仅针对 MCP Access Token，不改变 Windows Agent Token 的用途）。
+5. **Relay Agent Tokens** 仅用于检查或撤销 Agent 凭证。配对时由系统完成签发和绑定，无需单独创建。
 
 Web 登录会话、MCP Access Token 和 Relay Agent Token 不能互相替代。编辑 MCP Access Token 的权限（如在只读与读写之间切换）或范围后，变更会立即对后续请求生效，无需重新签发 Token；降级为只读后，由该 Token 预先创建的待上传传输会话也会被拒绝。点击 **Delete** 后，凭证的后续请求立即失效；已在处理中的请求可能完成。账号被停用时，现有会话和 Token 的下一次请求会被拒绝。升级前生成的短期上传和下载链接需要重新创建，避免保留来源不明的访问权限。
 
@@ -350,11 +350,13 @@ Web 登录会话、MCP Access Token 和 Relay Agent Token 不能互相替代。�
 
 **Relay Agent**（Windows）：
 
-1. 从 [Release](https://github.com/tengfei1994/Relay-MCP/releases/tag/v0.6.3) 下载 `RelayAgent.Client.exe`。
-2. 在目标 Windows Server 上以管理员身份运行。
-3. 输入 Web API 地址，例如 `https://relay.example.com`，不要填写 `/mcp`。
-4. 输入 Server 中配置的 Agent ID 和对应 Agent Token。
-5. 保存配置，执行 **Install Service**，然后 **Start**。
+1. 更新 Relay Web 服务，使用支持配对的 Windows 客户端（v1.1.0 起，见 [客户端构建和使用说明](agent/windows/README.md)）。已连接的旧客户端可以继续使用。
+2. 在目标机的固定目录以管理员身份运行 `RelayAgent.Client.exe`，在 **Connection** 输入可信的 Relay 根地址，例如 `https://relay.example.com`，点击 **Get pairing code**。保持客户端打开。
+3. 登录 Web，在 **Agents & servers → Pair agent** 输入一次性配对码。配对码 10 分钟内有效，务必保密。核对机器名，选择新建或使用已有服务器，再点击 **Approve & connect**。确认后该账号可通过 Agent 运行任务。
+4. Windows 客户端自动领取凭证并加密保存，安装或启动服务。收到新凭证的首次心跳后，Web 显示在线。点击 **Link to project** 选择项目、环境和可选远程路径。从项目发起时，点击 **Continue to project** 即可回填服务器，确认项目关联。
+5. 可通过 **Finish later** 暂停，随后在原记录用 **Continue setup** 继续。配对码失效时重新取码并复用原记录。通过 **Manage connection → Replace credentials** 换凭证时，未完成的配对会立即作废，旧的有效凭证在新凭证首次心跳后停用。
+
+旧客户端可选择 **Pair agent → Manual setup**，一次生成服务器记录、Agent ID 和 Token。在客户端手动填入三项连接信息，保存后安装并启动服务。下载的连接信息包含明文密钥，请妥善保管并及时清理。
 
 Relay URL 和 Agent Token 使用 Windows DPAPI `LocalMachine` 范围加密。安装为服务后，界面程序可以关闭，Windows Service 会继续运行。Agent 配置、日志和审计文件位于：
 

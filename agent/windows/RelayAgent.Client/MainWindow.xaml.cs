@@ -102,7 +102,7 @@ namespace RelayAgent.Client
             LoadConfigurationIntoView();
             LoadSqlServers();
             PopulatePermissionGrid(null);
-            ShowPage("OverviewPage");
+            ShowPage(string.IsNullOrEmpty(_loadedConfig.Token) ? "ConnectionPage" : "OverviewPage");
 
             _initialized = true;
             RefreshAll();
@@ -120,6 +120,7 @@ namespace RelayAgent.Client
             _updateProgressTimer.Tick += delegate { RefreshUpdateElapsedText(); };
             Closed += delegate
             {
+                _pairing?.Cancel();
                 _refreshTimer.Stop();
                 _updateProgressTimer.Stop();
                 DisposeTrayIcon();
@@ -926,6 +927,10 @@ namespace RelayAgent.Client
 
         private void LoadConfigurationIntoView()
         {
+            PairComputerText.Text = "Computer · " + Environment.MachineName;
+            PairHelp.Text = string.IsNullOrEmpty(_loadedConfig.RelayUrl)
+                ? "Use your trusted Relay base address, for example https://relay.example.com."
+                : "Leave blank to use the saved Relay address, or enter a new base URL.";
             RelayUrlBox.Text = AgentConfig.MaskRelayUrl(_loadedConfig.RelayUrl);
             RelayUrlBox.IsReadOnly = true;
             RelayUrlBox.Tag = "protected";
@@ -937,6 +942,20 @@ namespace RelayAgent.Client
             AgentTokenBox.IsEnabled = false;
             AgentTokenBox.Tag = "protected";
             AgentTokenBox.Background = new SolidColorBrush(Color.FromRgb(248, 249, 251));
+            if (string.IsNullOrEmpty(_loadedConfig.RelayUrl))
+            {
+                RelayUrlBox.Text = "";
+                RelayUrlBox.IsReadOnly = false;
+                RelayUrlBox.Tag = "";
+                RelayUrlBox.Background = Brushes.White;
+            }
+            if (string.IsNullOrEmpty(_loadedConfig.Token))
+            {
+                AgentTokenBox.Password = "";
+                AgentTokenBox.IsEnabled = true;
+                AgentTokenBox.Tag = "";
+                AgentTokenBox.Background = Brushes.White;
+            }
 
             PollSecondsBox.Text = Clamp(_loadedConfig.PollSeconds, 2, 120).ToString();
             AuditEnabledCheck.IsChecked = _loadedConfig.AuditEnabled;
@@ -1148,13 +1167,13 @@ namespace RelayAgent.Client
             RefreshAll();
         }
 
-        private void InstallService()
+        private bool InstallService()
         {
             var clientExe = Process.GetCurrentProcess().MainModule.FileName;
             if (!File.Exists(clientExe))
             {
                 SetFooter("Unable to locate RelayAgent.Client.exe.");
-                return;
+                return false;
             }
 
             var serviceArgs = "binPath= \"\\\"" + clientExe + "\\\" --service\" start= auto";
@@ -1171,6 +1190,7 @@ namespace RelayAgent.Client
                 SetFooter("Windows Service installed or updated.");
             }
             RefreshAll();
+            return result.ExitCode == 0;
         }
 
         private void RestartService()

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
-import { eq, and } from "drizzle-orm";
+import { eq, and, ne, sql, gt, desc } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { servers } from "../db/schema.js";
+import { agentPairings, agentTokens, servers } from "../db/schema.js";
 import { z } from "zod";
 import { execFile } from "child_process";
 import { promisify } from "util";
@@ -71,6 +71,29 @@ if (-not (Test-Path -LiteralPath $keyPath) -or -not (Select-String -LiteralPath 
   ].join(" && "));
 }
 
+function agentIdInUse(userId: number, id: string, except?: number) {
+  return db.select({ id: servers.id }).from(servers).where(and(
+    eq(servers.userId, userId), eq(servers.connectionMode, "agent"), except ? ne(servers.id, except) : undefined,
+    sql`lower(${servers.agentId}) = lower(${id})`,
+  )).get();
+}
+
+function agentStatus(server: typeof servers.$inferSelect, now: number) {
+  if (server.connectionMode !== "agent" || !server.agentId) return {};
+  const state = getAgentStore().getAgentState(server.userId, server.agentId);
+  const lastSeenAt = state?.lastSeenAt ?? null;
+  const heartbeat = !lastSeenAt ? "never_seen" : agentHeartbeatIsFresh(lastSeenAt, now) ? "online" : "offline";
+  const pairing = db.select({ expiresAt: agentPairings.expiresAt, ref: agentPairings.setupRef }).from(agentPairings)
+    .where(and(eq(agentPairings.serverId, server.id), gt(agentPairings.expiresAt, now))).get();
+  const keys = db.select({ pending: agentTokens.setupPending, ref: agentTokens.setupRef }).from(agentTokens)
+    .where(and(eq(agentTokens.serverId, server.id), eq(agentTokens.agentId, server.agentId), eq(agentTokens.active, true)))
+    .orderBy(desc(agentTokens.id)).all();
+  const setupState = pairing ? "approved" : keys.some(key => key.pending) ? "waiting" :
+    !keys.length ? "unpaired" : heartbeat === "never_seen" ? "waiting" : heartbeat;
+  return { heartbeat, lastSeenAt, machine: state?.machine, setupState, pairingExpiresAt: pairing?.expiresAt,
+    hasCredentials: keys.length > 0, setupRef: pairing?.ref ?? keys.find(key => key.ref)?.ref };
+}
+
 export async function serverRoutes(app: FastifyInstance) {
   // List servers
   app.get(
@@ -84,12 +107,9 @@ export async function serverRoutes(app: FastifyInstance) {
         .all();
       // Don't expose private key path
       const now = Date.now();
-      const sanitized = result.map(({ privateKeyPath, ...server }) => {
-        if (server.connectionMode !== "agent" || !server.agentId) return server;
-        const state = getAgentStore().getAgentState(server.userId, server.agentId);
-        const lastSeenAt = state?.lastSeenAt ?? null;
-        const heartbeat = !lastSeenAt ? "never_seen" : agentHeartbeatIsFresh(lastSeenAt, now) ? "online" : "offline";
-        return { ...server, heartbeat, lastSeenAt };
+      const sanitized = result.map(row => {
+        const { privateKeyPath: _path, ...server } = row;
+        return { ...server, ...agentStatus(row, now) };
       });
       return reply.header("Cache-Control", "no-store").send({ servers: sanitized });
     }
@@ -114,8 +134,11 @@ export async function serverRoutes(app: FastifyInstance) {
       if (connectionMode === "ssh" && (!host || !sshUser)) {
         return reply.status(400).send({ error: "Host and SSH user are required for SSH servers" });
       }
-      if (connectionMode === "agent" && !agentId) {
+      if (connectionMode === "agent" && (!agentId || /[\r\n]/.test(agentId))) {
         return reply.status(400).send({ error: "Agent ID is required for Agent servers" });
+      }
+      if (connectionMode === "agent" && agentId && agentIdInUse(userId, agentId)) {
+        return reply.status(409).send({ error: "This Agent ID already exists. Continue setup on the existing server." });
       }
 
       // Generate unique key pair for this server
@@ -171,7 +194,7 @@ export async function serverRoutes(app: FastifyInstance) {
         .get();
       if (!server) return reply.status(404).send({ error: "Not found" });
       const { privateKeyPath, ...safe } = server;
-      return reply.send({ server: safe });
+      return reply.header("Cache-Control", "no-store").send({ server: { ...safe, ...agentStatus(server, Date.now()) } });
     }
   );
 
@@ -200,22 +223,40 @@ export async function serverRoutes(app: FastifyInstance) {
         .get();
       if (!server) return reply.status(404).send({ error: "Not found" });
       const nextConnectionMode = body.data.connectionMode ?? server.connectionMode ?? "ssh";
-      if (nextConnectionMode === "ssh" && (!body.data.host && !server.host || !body.data.sshUser && !server.sshUser)) {
+      if (nextConnectionMode === "ssh" && (!(body.data.host ?? server.host).trim() || !(body.data.sshUser ?? server.sshUser).trim())) {
         return reply.status(400).send({ error: "Host and SSH user are required for SSH servers" });
       }
       if (nextConnectionMode === "agent" && !(body.data.agentId ?? server.agentId)) {
         return reply.status(400).send({ error: "Agent ID is required for Agent servers" });
       }
+      const nextId = (body.data.agentId ?? server.agentId)?.trim();
+      if (nextConnectionMode === "agent" && (!nextId || /[\r\n]/.test(nextId) || agentIdInUse(server.userId, nextId, server.id))) {
+        return reply.status(409).send({ error: "Enter a unique Agent ID." });
+      }
+      if (body.data.agentId !== undefined) body.data.agentId = nextId;
 
-      const updated = db
-        .update(servers)
-        .set({ ...body.data, status: "pending" })
-        .where(eq(servers.id, Number(id)))
-        .returning()
-        .get();
+      // A paired Windows server has no SSH key until it is switched to SSH.
+      let keys: { privateKeyPath: string; publicKey: string } | undefined;
+      if (nextConnectionMode === "ssh" && !server.publicKey) {
+        try {
+          const privateKeyPath = resolveWorkspacePath(SSH_KEYS_DIR, `user-${server.userId}/${randomUUID()}`);
+          keys = { privateKeyPath, publicKey: await generateSshKeyPair(privateKeyPath) };
+        } catch {
+          return reply.status(500).send({ error: "Failed to generate SSH key pair" });
+        }
+      }
+      const updated = db.transaction(tx => {
+        if (server.connectionMode === "agent" && (nextConnectionMode !== "agent" || nextId !== server.agentId)) {
+          tx.delete(agentPairings).where(eq(agentPairings.serverId, server.id)).run();
+          tx.update(agentTokens).set({ active: false, setupPending: false })
+            .where(and(eq(agentTokens.serverId, server.id), eq(agentTokens.setupPending, true))).run();
+        }
+        return tx.update(servers).set({ ...body.data, ...keys, status: "pending" })
+          .where(eq(servers.id, server.id)).returning().get();
+      });
 
       const { privateKeyPath, ...safe } = updated;
-      return reply.send({ server: safe });
+      return reply.send({ server: { ...safe, ...agentStatus(updated, Date.now()) }, publicKey: keys?.publicKey });
     }
   );
 

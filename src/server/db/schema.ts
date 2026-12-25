@@ -141,6 +141,20 @@ export const agentTokens = sqliteTable("agent_tokens", {
   agentId: text("agent_id").notNull(),
   serverId: integer("server_id").references(() => servers.id, { onDelete: "set null" }),
   active: integer("active", { mode: "boolean" }).default(true),
+  setupPending: integer("setup_pending", { mode: "boolean" }).notNull().default(false),
+  setupRef: text("setup_ref"),
   createdAt: text("created_at").default(sql`(datetime('now'))`),
   lastUsedAt: text("last_used_at"),
+});
+
+export const agentPairings = sqliteTable("agent_pairings", {
+  deviceHash: text("device_hash").primaryKey(),
+  codeHash: text("code_hash").notNull().unique(),
+  machine: text("machine").notNull(),
+  expiresAt: integer("expires_at").notNull(),
+  setupRef: text("setup_ref"),
+  approvedBy: integer("approved_by").references(() => users.id, { onDelete: "cascade" }),
+  serverId: integer("server_id").unique().references(() => servers.id, { onDelete: "cascade" }),
+  agentId: text("agent_id"),
+  ownerId: integer("owner_id").references(() => users.id, { onDelete: "cascade" }),
 });

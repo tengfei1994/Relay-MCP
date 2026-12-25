@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { Plus, RefreshCw, Server as ServerIcon, CheckCircle, XCircle, Clock, Trash2, Key, Pencil, Terminal } from "lucide-react";
-import { Link } from "react-router-dom";
+import { AgentSetupDialog } from "../components/AgentSetupDialog";
 import { api } from "../api/client";
 import { Button, ConfirmDialog, CopyButton, Dialog, Field, Input, PageHeader, Select, Skeleton, StatusPill, useToast } from "../components/ui";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
@@ -16,6 +16,8 @@ type Server = {
   connectionMode?: "ssh" | "agent" | string;
   agentId?: string;
   heartbeat?: string;
+  setupState?: string;
+  machine?: string;
   lastSeenAt?: string;
   status: ServerStatus;
 };
@@ -47,6 +49,8 @@ function serverFrom(value: unknown): Server | null {
     connectionMode: optionalString(record.connectionMode),
     agentId: optionalString(record.agentId),
     heartbeat: optionalString(record.heartbeat),
+    setupState: optionalString(record.setupState),
+    machine: optionalString(record.machine),
     lastSeenAt: optionalString(record.lastSeenAt),
     status: value.status,
   };
@@ -86,6 +90,7 @@ export default function ServersPage() {
   const [servers, setServers] = useState<Server[]>([]);
   const [confirm, setConfirm] = useState<ConfirmState>(null);
   const [showAdd, setShowAdd] = useState(false);
+  const [pairing, setPairing] = useState<{ serverId?: number } | null>(null);
   const [newServer, setNewServer] = useState<ServerForm>(emptyNewServer);
   const [savingAdd, setSavingAdd] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
@@ -170,8 +175,7 @@ export default function ServersPage() {
         port: Number(newServer.port),
         sshUser: newServer.sshUser,
         os: newServer.os as "linux" | "windows",
-        connectionMode: newServer.connectionMode as "ssh" | "agent",
-        agentId: newServer.agentId,
+        connectionMode: "ssh",
       });
       const added = addedServerFrom(r);
       if (!added) throw new Error("The server returned an invalid server.");
@@ -182,10 +186,10 @@ export default function ServersPage() {
       addInitialRef.current = JSON.stringify(emptyNewServer);
       setNewServer(emptyNewServer);
 
-      if (newServer.connectionMode === "ssh" && pwd) {
+      if (pwd) {
         // Auto-launch terminal setup
         setTerminal({ serverId: added.server.id, password: pwd });
-      } else if (newServer.connectionMode === "ssh") {
+      } else {
         // Show public key for manual copy
         setAddedKey({ id: added.server.id, key: added.publicKey });
       }
@@ -234,18 +238,17 @@ export default function ServersPage() {
     try {
       const r = await api.updateServer(serverId, {
         name: editForm.name,
-        host: editForm.host,
-        port: Number(editForm.port),
-        sshUser: editForm.sshUser,
         os: editForm.os as "linux" | "windows",
-        connectionMode: editForm.connectionMode as "ssh" | "agent",
-        agentId: editForm.agentId,
+        ...(editForm.connectionMode === "agent"
+          ? { connectionMode: "agent", agentId: editForm.agentId.trim() }
+          : { connectionMode: "ssh", host: editForm.host.trim(), port: Number(editForm.port), sshUser: editForm.sshUser.trim() }),
       });
       const server = serverFrom(typeof r === "object" && r !== null && "server" in r ? r.server : null);
       if (!server) throw new Error("The server returned an invalid server.");
       setServers((s) => s.map((sv) => (sv.id === serverId ? server : sv)));
       setServerAttempt((attempt) => attempt + 1);
       setEditServer(null);
+      if (r.publicKey) setAddedKey({ id: serverId, key: r.publicKey });
       toast.success("Server updated");
     } catch (err: unknown) {
       setError(messageFrom(err));
@@ -301,7 +304,8 @@ export default function ServersPage() {
         description={!loadingServers && !listError ? (servers.length ? servers.length + " configured" : "No servers added yet.") : undefined}
         actions={<>
           <Button variant="ghost" loading={loadingServers} onClick={() => { setLoadingServers(true); setServerAttempt((attempt) => attempt + 1); }}><RefreshCw size={15} aria-hidden="true" />Refresh</Button>
-          <Button variant="primary" onClick={() => { addInitialRef.current = JSON.stringify(emptyNewServer); setNewServer(emptyNewServer); setError(""); setShowAdd(true); }}><Plus size={14} /> Add server</Button>
+          <Button variant="ghost" onClick={() => { addInitialRef.current = JSON.stringify(emptyNewServer); setNewServer(emptyNewServer); setError(""); setShowAdd(true); }}>Add SSH server</Button>
+          <Button onClick={() => setPairing({})}><Plus size={15} aria-hidden="true" />Pair agent</Button>
         </>}
       />
 
@@ -316,7 +320,7 @@ export default function ServersPage() {
                 <p className="text-sm font-medium text-fg">{s.name}</p>
                 <p className="truncate text-xs text-muted" title={(s.connectionMode ?? "ssh") === "agent" ? `agent: ${s.agentId ?? "-"}` : `${s.sshUser}@${s.host}:${s.port}`}>
                   {(s.connectionMode ?? "ssh") === "agent"
-                    ? `agent: ${s.agentId ?? "-"}`
+                    ? [s.machine !== s.name && s.machine, s.agentId].filter(Boolean).join(" · ")
                     : `${s.sshUser}@${s.host}:${s.port}`}
                 </p>
               </div>
@@ -324,10 +328,14 @@ export default function ServersPage() {
             <div className="flex flex-wrap items-center justify-end gap-3">
               {isAgentServer(s) ? (
                 <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-                  <StatusPill status={listError ? "Agent status unavailable" : s.heartbeat === "never_seen" ? "Agent never connected" : s.heartbeat === "online" ? "Agent online" : s.heartbeat === "offline" ? "Agent offline" : "Agent status unavailable"}
-                    tone={listError ? "neutral" : s.heartbeat === "online" ? "ok" : s.heartbeat === "offline" ? "warn" : "neutral"} />
+                  <StatusPill status={listError ? "Status unavailable" : s.setupState === "approved" ? "Pairing approved" :
+                    s.setupState === "waiting" ? "Awaiting heartbeat" : s.setupState === "unpaired" ? "Not paired" :
+                    s.heartbeat === "online" ? "Agent online" : s.heartbeat === "offline" ? "Agent offline" : "Awaiting setup"}
+                    tone={listError ? "neutral" : s.setupState === "online" ? "ok" : s.setupState === "offline" ? "warn" : "neutral"} />
                   {s.lastSeenAt && <time dateTime={s.lastSeenAt} title={new Date(s.lastSeenAt).toLocaleString()}>Heartbeat {heartbeatAge(s.lastSeenAt)}</time>}
-                  {!listError && s.heartbeat !== "online" && <Link className="inline-flex min-h-10 items-center font-medium text-mint hover:underline" to="/tokens/agents">Agent tokens</Link>}
+                  <Button variant="ghost" size="sm" onClick={() => setPairing({ serverId: s.id })}>
+                    {s.setupState === "online" ? "Manage connection" : s.setupState === "offline" ? "Reconnect" : "Continue setup"}
+                  </Button>
                 </div>
               ) : <div className="flex items-center gap-1 text-xs text-muted">
                 {STATUS_ICON[s.status] ?? STATUS_ICON.pending}
@@ -374,18 +382,22 @@ export default function ServersPage() {
         ))}
       </div>}
 
+      {pairing && <AgentSetupDialog serverId={pairing.serverId} onClose={() => {
+        setPairing(null);
+        setServerAttempt(attempt => attempt + 1);
+      }} />}
       <Dialog
         open={showAdd}
         busy={savingAdd}
         dirty={addDirty}
         onClose={() => setShowAdd(false)}
-        title="Add server"
-        description="Connect a remote host or relay agent."
+        title="Add SSH server"
+        description="Connect a remote host using SSH."
         footer={
           <>
             <Button type="button" variant="ghost" disabled={savingAdd} onClick={() => setShowAdd(false)}>Cancel</Button>
             <Button type="submit" form="add-server-form" loading={savingAdd}>
-              {newServer.connectionMode === "agent" ? "Add agent server" : newServer.password ? "Add and set up" : "Generate SSH key and add"}
+              {newServer.password ? "Add and set up" : "Generate SSH key and add"}
             </Button>
           </>
         }
@@ -394,41 +406,24 @@ export default function ServersPage() {
           <Field label="Name" required>
             <Input value={newServer.name} onChange={(e) => setNewServer((s) => ({ ...s, name: e.target.value }))} placeholder="my-prod-server" required />
           </Field>
-          <Field label="Connection">
-            <div role="group" aria-label="Connection" className="flex flex-wrap gap-2">
-              {(["ssh", "agent"] as const).map((mode) => <Button key={mode} type="button"
-                variant={newServer.connectionMode === mode ? "primary" : "ghost"}
-                aria-pressed={newServer.connectionMode === mode} onClick={() => setNewServer((s) => ({ ...s, connectionMode: mode }))}>{mode === "ssh" ? "SSH" : "Relay agent"}</Button>)}
-            </div>
+          <Field label="Host" required>
+            <Input value={newServer.host} onChange={(e) => setNewServer((s) => ({ ...s, host: e.target.value }))} placeholder="192.168.1.100" required />
           </Field>
-          {newServer.connectionMode === "ssh" ? (
-            <>
-              <Field label="Host" required>
-                <Input value={newServer.host} onChange={(e) => setNewServer((s) => ({ ...s, host: e.target.value }))} placeholder="192.168.1.100" required />
-              </Field>
-              <Field label="Port">
-                <Input value={newServer.port} onChange={(e) => setNewServer((s) => ({ ...s, port: e.target.value }))} placeholder="22" inputMode="numeric" />
-              </Field>
-              <Field label="SSH user">
-                <Input value={newServer.sshUser} onChange={(e) => setNewServer((s) => ({ ...s, sshUser: e.target.value }))} placeholder="root" />
-              </Field>
-            </>
-          ) : (
-            <Field label="Agent ID" required hint="Choose an ID now and use the same ID in the Relay Agent client. The agent does not need to be connected to add this server.">
-              <Input value={newServer.agentId} onChange={(e) => setNewServer((s) => ({ ...s, agentId: e.target.value }))} placeholder="VGSM-SERVER" required />
-            </Field>
-          )}
+          <Field label="Port">
+            <Input value={newServer.port} onChange={(e) => setNewServer((s) => ({ ...s, port: e.target.value }))} placeholder="22" inputMode="numeric" />
+          </Field>
+          <Field label="SSH user">
+            <Input value={newServer.sshUser} onChange={(e) => setNewServer((s) => ({ ...s, sshUser: e.target.value }))} placeholder="root" required />
+          </Field>
           <Field label="Operating system">
             <Select value={newServer.os} onChange={(e) => setNewServer((s) => ({ ...s, os: e.target.value }))}>
               <option value="linux">Linux / Unix</option>
               <option value="windows">Windows</option>
             </Select>
           </Field>
-          {newServer.connectionMode === "ssh" && (
-            <Field label="SSH password" hint="Optional; used to push the key automatically.">
-              <Input type="password" value={newServer.password} onChange={(e) => setNewServer((s) => ({ ...s, password: e.target.value }))} placeholder="Leave blank to copy the key manually" />
-            </Field>
-          )}
+          <Field label="SSH password" hint="Optional; used to push the key automatically.">
+            <Input type="password" value={newServer.password} onChange={(e) => setNewServer((s) => ({ ...s, password: e.target.value }))} placeholder="Leave blank to copy the key manually" />
+          </Field>
           {error && <p className="text-sm text-coral" role="alert">{error}</p>}
         </form>
       </Dialog>
@@ -466,8 +461,8 @@ export default function ServersPage() {
               <Field label="Port">
                 <Input value={editForm.port} onChange={(e) => setEditForm((f) => ({ ...f, port: e.target.value }))} inputMode="numeric" />
               </Field>
-              <Field label="SSH user">
-                <Input value={editForm.sshUser} onChange={(e) => setEditForm((f) => ({ ...f, sshUser: e.target.value }))} />
+              <Field label="SSH user" required>
+                <Input value={editForm.sshUser} required onChange={(e) => setEditForm((f) => ({ ...f, sshUser: e.target.value }))} />
               </Field>
             </>
           ) : (
@@ -482,7 +477,9 @@ export default function ServersPage() {
             </Select>
           </Field>
           {error && <p className="text-sm text-coral" role="alert">{error}</p>}
-          <p className="text-sm text-sun">Changing host or user will reset status to pending.</p>
+          {editForm.connectionMode === "ssh" ? <p className="text-sm text-sun">Changing the host or user resets connection status to pending.</p>
+            : editServer?.agentId && editForm.agentId.trim() !== editServer.agentId &&
+              <p role="alert" className="text-sm text-sun">Changing the Agent ID disconnects the current agent. Pair it again after saving.</p>}
         </form>
       </Dialog>
 

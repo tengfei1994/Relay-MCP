@@ -5,6 +5,7 @@ import { api } from "../api/client";
 import { useProjectScope } from "../context/ProjectScope";
 import { Button, Combobox, ConfirmDialog, Dialog, Drawer, EmptyState, Field, Input, Select, useToast } from "../components/ui";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
+import { AgentSetupDialog } from "../components/AgentSetupDialog";
 
 type Project = { id: number; name: string; description?: string };
 type FileTarget = { linkId: number; path?: string; server: string; instance?: string; environment?: string };
@@ -32,7 +33,7 @@ type ProjectServer = {
   connectionMode?: "ssh" | "agent" | string;
   serverConnectionMode?: "ssh" | "agent" | string;
 };
-type Server = { id: number; name: string; host?: string; agentId?: string; connectionMode?: "ssh" | "agent" | string };
+type Server = { id: number; userId?: number; name: string; host?: string; agentId?: string; connectionMode?: string; setupState?: string };
 type Instance = { id: number; name?: string; version?: string; runtimeKind?: string; databaseName?: string };
 type ConfirmState = { kind: "project" | "link"; id: number } | null;
 function present<T>(value: T | null): value is T {
@@ -92,6 +93,8 @@ function serverFrom(value: unknown): Server | null {
   return {
     id: value.id,
     name: value.name,
+    userId: typeof record.userId === "number" ? record.userId : undefined,
+    setupState: optionalString(record.setupState),
     host: optionalString(record.host),
     agentId: optionalString(record.agentId),
     connectionMode: optionalString(record.connectionMode),
@@ -303,6 +306,7 @@ export default function ProjectsPage() {
   const targetRequest = useRef(0);
   const [linkedServers, setLinkedServers] = useState<ProjectServer[]>([]);
   const [allServers, setAllServers] = useState<Server[]>([]);
+  const [pairing, setPairing] = useState<{ serverId?: number } | null>(null);
   const [availableInstances, setAvailableInstances] = useState<Instance[]>([]);
   const [linkForm, setLinkForm] = useState(emptyLinkForm);
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
@@ -541,6 +545,7 @@ export default function ProjectsPage() {
 
   useLayoutEffect(() => {
     const request = ++linksRequest.current;
+    setPairing(null);
     instancesRequest.current += 1;
     setLinkedServers([]);
     setAvailableInstances([]);
@@ -669,6 +674,16 @@ export default function ProjectsPage() {
     linkInitialRef.current = JSON.stringify(emptyLinkForm);
     setAvailableInstances([]);
   };
+
+  const linkTarget = allServers.find(s => String(s.id) === linkForm.serverId);
+  function chooseServer(server?: Server) {
+    setLinkForm(current => ({ ...current, serverId: server ? String(server.id) : "",
+      limsInstanceId: "", connectionMode: server?.connectionMode ?? "ssh" }));
+    setAvailableInstances([]);
+    setLinkError("");
+    if (server) void loadLinkInstances(server.id);
+    else { instancesRequest.current += 1; setInstancesLoading(false); }
+  }
 
 
   return (
@@ -869,8 +884,14 @@ export default function ProjectsPage() {
           {error && <p className="text-sm text-coral" role="alert">{error}</p>}
         </form>
       </Dialog>
+      {pairing && selected && <AgentSetupDialog project={selected} serverId={pairing.serverId} onClose={server => {
+        setPairing(null);
+        if (!server) return;
+        setAllServers(current => [...current.filter(item => item.id !== server.id), server]);
+        chooseServer(server);
+      }} />}
       <Dialog
-        open={linkDialogOpen}
+        open={linkDialogOpen && !pairing}
         busy={linkSaving}
         dirty={linkDialogOpen && JSON.stringify(linkForm) !== linkInitialRef.current}
         onClose={closeLinkDialog}
@@ -888,20 +909,22 @@ export default function ProjectsPage() {
             <Select
               value={linkForm.serverId}
               disabled={Boolean(editingLinkId)}
-              onChange={(e) => {
-                const server = allServers.find((s) => String(s.id) === e.target.value);
-                setLinkForm((f) => ({ ...f, serverId: e.target.value, limsInstanceId: "", connectionMode: server?.connectionMode ?? "ssh" }));
-                setAvailableInstances([]);
-                if (server) void loadLinkInstances(server.id);
-                else { instancesRequest.current += 1; setInstancesLoading(false); }
-              }}
+              onChange={e => chooseServer(allServers.find(s => String(s.id) === e.target.value))}
             >
               <option value="">Select server…</option>
-              {allServers.map((s) => (
+              {allServers.filter(s => !s.userId || !selected?.userId || s.userId === selected.userId).map((s) => (
                 <option key={s.id} value={s.id}>{s.name} ({(s.connectionMode ?? "ssh") === "agent" ? s.agentId : s.host})</option>
               ))}
             </Select>
           </Field>
+          {!editingLinkId && <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="ghost" size="sm" disabled={linkSaving} onClick={() => setPairing({})}>
+              <Plus size={14} /> Pair agent
+            </Button>
+            {linkTarget?.connectionMode === "agent" && linkTarget.setupState !== "online" &&
+              <Button type="button" variant="ghost" size="sm" disabled={linkSaving}
+                onClick={() => setPairing({ serverId: linkTarget.id })}>Continue setup</Button>}
+          </div>}
           <Field label="LIMS instance" hint={instancesLoading ? "Loading instances..." : linkForm.serverId && availableInstances.length === 0 ? "No confirmed instances on this server. Scan and import one from LIMS Instances." : undefined}>
             <Select value={linkForm.limsInstanceId} onChange={(e) => setLinkForm((f) => ({ ...f, limsInstanceId: e.target.value }))} disabled={!linkForm.serverId || instancesLoading}>
               <option value="">No instance binding</option>

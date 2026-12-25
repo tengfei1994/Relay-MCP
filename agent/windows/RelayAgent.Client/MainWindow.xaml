@@ -529,6 +529,7 @@
                                 <StackPanel>
                                     <TextBlock Text="Quick actions" Style="{StaticResource SectionTitleStyle}"/>
                                     <WrapPanel>
+                                        <Button Style="{StaticResource BaseButtonStyle}" Click="OpenConnection_Click">Pair agent</Button>
                                         <Button Style="{StaticResource BaseButtonStyle}" Click="TestRelay_Click">Test relay</Button>
                                         <Button Style="{StaticResource BaseButtonStyle}" Click="RestartService_Click">Restart service</Button>
                                         <Button Style="{StaticResource BaseButtonStyle}" Click="OpenDatabasePage_Click">Check database</Button>
@@ -543,11 +544,35 @@
                 <ScrollViewer x:Name="ConnectionPage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel>
                         <TextBlock Text="Connection" Style="{StaticResource PageTitleStyle}"/>
-                        <TextBlock Text="Set the Relay endpoint, Agent token, and polling cadence used by the Windows Service."
+                        <TextBlock Text="Connect this Windows server to your Relay workspace."
                                    Style="{StaticResource PageSubtitleStyle}" Margin="0,0,0,18"/>
-                        <Border Style="{StaticResource SectionStyle}">
+                        <Border Style="{StaticResource SectionStyle}" Margin="0,0,0,14">
                             <StackPanel>
-                                <TextBlock Text="Connection configuration" Style="{StaticResource SectionTitleStyle}"/>
+                                <TextBlock Text="Pair with Relay" Style="{StaticResource SectionTitleStyle}"/>
+                                <TextBlock x:Name="PairComputerText" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,8"/>
+                                <TextBlock Text="Relay URL" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6"/>
+                                <TextBox x:Name="PairUrl" AutomationProperties.Name="Pairing Relay URL" MaxLength="2048"/>
+                                <TextBlock x:Name="PairHelp" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,6,0,12"/>
+                                <Border x:Name="PairCodePanel" Visibility="Collapsed" Background="{StaticResource PrimarySoftBrush}" CornerRadius="8" Padding="16,12" Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <DockPanel>
+                                            <Button DockPanel.Dock="Right" Click="PairCopy_Click" Style="{StaticResource BaseButtonStyle}" Margin="12,0,0,0">Copy code</Button>
+                                            <TextBlock x:Name="PairCode" VerticalAlignment="Center" FontSize="28" FontWeight="SemiBold" FontFamily="Consolas" Foreground="{StaticResource PrimaryBrush}"/>
+                                        </DockPanel>
+                                        <TextBlock Text="Single use · 10 minutes. Only enter this code in your own Relay console." TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                    </StackPanel>
+                                </Border>
+                                <TextBlock x:Name="PairStatus" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,14"
+                                           Text="After you approve the connection, Relay saves the credentials securely and installs or starts the Windows service. The approving account can run jobs on this computer."/>
+                                <WrapPanel>
+                                    <Button x:Name="PairStart" Click="PairStart_Click" Style="{StaticResource PrimaryButtonStyle}">Get pairing code</Button>
+                                    <Button x:Name="PairCancel" Click="PairCancel_Click" Style="{StaticResource BaseButtonStyle}" Visibility="Collapsed">Cancel pairing</Button>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource SectionStyle}">
+                            <Expander x:Name="ManualSetup" Header="Manual setup and connection settings">
+                            <StackPanel Margin="0,16,0,0">
                                 <Grid x:Name="ConnectionFieldsGrid">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="160"/>
@@ -592,6 +617,7 @@
                                     <Button Style="{StaticResource BaseButtonStyle}" Click="TestRelay_Click">Test relay</Button>
                                 </WrapPanel>
                             </StackPanel>
+                            </Expander>
                         </Border>
                     </StackPanel>
                 </ScrollViewer>
@@ -1244,7 +1270,7 @@
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Text="Client update" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4"/>
                                     <TextBlock x:Name="UpdateStatusText"
-                                               Text="Current version v1.0.0"
+                                               Text="Current version v1.1.0"
                                                Foreground="{StaticResource MutedBrush}"
                                                TextWrapping="Wrap"
                                                LineHeight="22"/>

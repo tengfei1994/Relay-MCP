@@ -17,6 +17,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="AgentProtocolTests.cs" />
+    <Compile Include="..\RelayAgent.Client\AgentPairingClient.cs" />
     <Compile Include="..\RelayAgent.Shared\AgentProtocol.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

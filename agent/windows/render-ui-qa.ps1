@@ -209,6 +209,27 @@ foreach ($viewport in $viewports) {
       -Name ($viewport.Name + "-" + $page.Name) `
       -Width $viewport.Width `
       -Height $viewport.Height
+    if ($page.Page -eq "ConnectionPage") {
+      $statusText = $window.FindName("PairStatus")
+      $savedText = $statusText.Text
+      $savedColor = $statusText.Foreground
+      $window.FindName("PairStart").Visibility = "Collapsed"
+      $window.FindName("PairCancel").Visibility = "Visible"
+      $window.FindName("PairUrl").IsEnabled = $false
+      $window.FindName("ManualSetup").IsEnabled = $false
+      $displayCode = $windowType.GetMethod("DisplayPairingCode", [Reflection.BindingFlags]::Instance -bor [Reflection.BindingFlags]::NonPublic)
+      $displayCode.Invoke($window, @("ABCD-2345")) | Out-Null
+      Save-WindowPng -Name ($viewport.Name + "-pairing") -Width $viewport.Width -Height $viewport.Height
+      $window.FindName("PairCodePanel").Visibility = "Collapsed"
+      $window.FindName("PairCode").Text = ""
+      $window.FindName("PairStart").Visibility = "Visible"
+      $window.FindName("PairCancel").Visibility = "Collapsed"
+      $window.FindName("PairUrl").IsEnabled = $true
+      $window.FindName("ManualSetup").IsEnabled = $true
+      $statusText.Text = $savedText
+      $statusText.Foreground = $savedColor
+      $window.FindName("ConnectionPage").ScrollToTop()
+    }
   }
 
   $showPage.Invoke($window, @("PlaywrightPage")) | Out-Null

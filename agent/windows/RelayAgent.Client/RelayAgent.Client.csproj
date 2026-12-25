@@ -43,6 +43,8 @@
       <DependentUpon>MainWindow.xaml</DependentUpon>
     </Compile>
     <Compile Include="AutoUpdater.cs" />
+    <Compile Include="AgentPairingClient.cs" />
+    <Compile Include="MainWindow.Pairing.cs" />
     <Compile Include="DatabaseAccessManager.cs" />
     <Compile Include="ViewModels\AuditRow.cs" />
     <Compile Include="ViewModels\PermissionRow.cs" />

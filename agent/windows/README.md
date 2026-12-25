@@ -37,7 +37,7 @@ agent\windows\out
 For repeatable UI layout QA, build the client and run:
 
 ```powershell
-.\render-ui-qa.ps1
+.\render-ui-qa.ps1 -AssemblyPath .\out\RelayAgent.Client.exe
 ```
 
 For isolated large-output memory QA, run:
@@ -46,19 +46,41 @@ For isolated large-output memory QA, run:
 .\test-memory-qa.ps1
 ```
 
-The script renders every main page and Playwright tab at 1240 x 820,
+The UI script renders the pairing code, each main page and every Playwright tab at 1240 x 820,
 1060 x 680, 980 x 760, and 900 x 700 without requiring interactive window
 automation. It also verifies minimize-to-tray and restore behavior.
 If the normal output exe is currently running, `build.ps1` writes the new
 binary to `RelayAgent.Client.next.exe`.
 
-Copy `RelayAgent.Client.exe` to the target server. Start it normally to open the UI, enter:
+## Pair a Windows server
 
-- Relay URL, for example `http://ftd1994.mycloudnas.com:7230`
-- Agent ID, for example `VGSM-SERVER`
-- Agent token
+Use a Relay web server with pairing support and the v1.1.0 or later Windows client.
+Existing configured agents can keep their current credentials.
 
-Then click Save, Install Service, and Start.
+1. Copy `RelayAgent.Client.exe` to a permanent location on the target server.
+   Run it as administrator. In **Connection**, enter the trusted Relay base
+   URL, such as `https://relay.example.com`, and select **Get pairing code**.
+2. Keep the client open. In your signed-in Relay console, select
+   **Agents & servers → Pair agent** or **Projects → Link server → Pair agent**.
+   Enter the eight-character code within ten minutes. Anyone who pairs the
+   machine can run jobs under the service identity, so keep the code private.
+3. Verify the computer name. Choose a new server or a matching existing
+   record. Select **Approve & connect**. The client collects its credential
+   once, protects it using Windows DPAPI, and installs or starts the service.
+   A running service reads the new configuration on its next polling cycle.
+4. Wait for the first heartbeat. Select **Link to project** to set the
+   environment, or **Continue to project** if you started from a project.
+
+**Finish later** preserves the server. **Continue setup** checks for a heartbeat.
+If the code expired, get another one on Windows and pair the same record.
+For credential rotation, use **Manage connection → Replace credentials**.
+This cancels any pending setup. Previously working keys retire only after
+the replacement sends its first valid heartbeat.
+
+For older clients, select **Manual setup** under **Pair agent**. Relay shows
+the base URL, Agent ID and token once. Transfer them securely to the client's
+manual connection settings, save, install the service and start it.
+Downloaded connection details contain the secret in plain text.
 Use the Relay server base address without a trailing `/mcp` or `/api` path.
 The connection test checks the Agent's authenticated status without claiming a job.
 It reports whether the service has checked in, and identifies unexpected HTML,
@@ -82,7 +104,7 @@ administrator permission and is available after the service has been installed.
 The current client uses a left-navigation WPF operations workspace:
 
 - Overview: connection, service, database, and command-audit readiness.
-- Connection: encrypted Relay URL and Agent token configuration.
+- Connection: get a single-use pairing code, confirm the service heartbeat, or configure credentials manually.
 - Service Control: install, update, start, stop, restart, and uninstall.
 - Database Access: discover local SQL Server databases, test the service
   identity, and grant or revoke read, read/write, or DDL permissions.

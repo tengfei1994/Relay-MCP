@@ -27,6 +27,23 @@ export interface RelayJobLog {
 
 const BASE = "/api";
 
+export type AgentSetupState = "unpaired" | "approved" | "waiting" | "online" | "offline";
+export interface RelayServerSummary {
+  id: number;
+  userId: number;
+  name: string;
+  agentId?: string;
+  connectionMode: string;
+  setupState?: AgentSetupState;
+  setupRef?: string;
+  hasCredentials?: boolean;
+  pairingExpiresAt?: number;
+  machine?: string;
+  lastSeenAt?: string;
+}
+export type AgentTarget = { id: number; name: string; userId: number; agentId: string };
+type AgentSetupInput = { name?: string; serverId?: number; projectId?: number; replace: boolean };
+
 function getToken() {
   return localStorage.getItem("token");
 }
@@ -280,13 +297,21 @@ export const api = {
 
   // Servers
   listServers: () =>
-    request<{ servers: unknown[] }>("GET", "/servers"),
+    request<{ servers: RelayServerSummary[] }>("GET", "/servers"),
+  getServer: (id: number, signal?: AbortSignal) =>
+    request<{ server: RelayServerSummary }>("GET", "/servers/" + id, undefined, undefined, { signal }),
+  reviewAgent: (code: string) =>
+    request<{ machine: string; expiresAt: number }>("POST", "/agent-pairings/review", { code }),
+  approveAgent: (input: AgentSetupInput & { code: string; machine: string }) =>
+    request<{ server: AgentTarget; expiresAt: number; setupRef: string }>("POST", "/agent-pairings/approve", input),
+  setupManualAgent: (input: AgentSetupInput) =>
+    request<{ server: AgentTarget; token: string; setupRef: string }>("POST", "/agent-pairings/manual", input),
   addServer: (data: { name: string; host?: string; port?: number; sshUser?: string; os?: "linux" | "windows"; connectionMode?: "ssh" | "agent"; agentId?: string }) =>
     request<{ server: unknown; publicKey: string; instructions: string }>(
       "POST", "/servers", data
     ),
   updateServer: (id: number, data: { name?: string; host?: string; port?: number; sshUser?: string; os?: "linux" | "windows"; connectionMode?: "ssh" | "agent"; agentId?: string }) =>
-    request<{ server: unknown }>("PUT", `/servers/${id}`, data),
+    request<{ server: unknown; publicKey?: string }>("PUT", `/servers/${id}`, data),
   testServer: (id: number) =>
     request<{ ok: boolean; output?: string; error?: string }>(
       "POST", `/servers/${id}/test`

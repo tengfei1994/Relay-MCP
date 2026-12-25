@@ -138,9 +138,25 @@ export function runMigrations() {
       agent_id TEXT NOT NULL,
       server_id INTEGER REFERENCES servers(id) ON DELETE SET NULL,
       active INTEGER DEFAULT 1,
+      setup_pending INTEGER NOT NULL DEFAULT 0,
+      setup_ref TEXT,
       created_at TEXT DEFAULT (datetime('now')),
       last_used_at TEXT
     );
+
+    CREATE TABLE IF NOT EXISTS agent_pairings (
+      device_hash TEXT PRIMARY KEY NOT NULL,
+      code_hash TEXT UNIQUE NOT NULL,
+      machine TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      setup_ref TEXT,
+      approved_by INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      server_id INTEGER UNIQUE REFERENCES servers(id) ON DELETE CASCADE,
+      agent_id TEXT,
+      owner_id INTEGER REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_agent_pairings_expiry ON agent_pairings(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_agent_tokens_server ON agent_tokens(server_id);
 
     CREATE TABLE IF NOT EXISTS agent_states (
       user_id INTEGER NOT NULL,
@@ -178,6 +194,12 @@ export function runMigrations() {
   `);
 
   // Incremental migrations for existing databases
+  if (!sqlite.prepare("SELECT 1 FROM pragma_table_info('agent_tokens') WHERE name = 'setup_pending'").get()) {
+    sqlite.exec("ALTER TABLE agent_tokens ADD COLUMN setup_pending INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!sqlite.prepare("SELECT 1 FROM pragma_table_info('agent_tokens') WHERE name = 'setup_ref'").get()) {
+    sqlite.exec("ALTER TABLE agent_tokens ADD COLUMN setup_ref TEXT");
+  }
   try { sqlite.exec(`ALTER TABLE users ADD COLUMN is_admin INTEGER DEFAULT 0`); } catch {}
   try { sqlite.exec(`ALTER TABLE users ADD COLUMN knowledge_enabled INTEGER NOT NULL DEFAULT 1`); } catch {}
   // Existing accounts stay active; only subsequent self-registration is pending.

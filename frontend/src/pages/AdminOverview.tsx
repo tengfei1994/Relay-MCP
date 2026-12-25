@@ -64,7 +64,9 @@ export default function AdminOverview() {
       description="Instance management"
       actions={<>
         <Link className="ui-button ui-button-primary" to="/projects?create=1"><FolderPlus size={15} aria-hidden="true" />New project</Link>
-        <Link className="ui-button ui-button-ghost" to="/admin?view=tokens&create=1"><KeyRound size={15} aria-hidden="true" />Create token</Link>
+        {adminView !== "tokens" && (
+          <Link className="ui-button ui-button-ghost" to="/admin?view=tokens&create=1"><KeyRound size={15} aria-hidden="true" />Create MCP token</Link>
+        )}
         <Link className="ui-button ui-button-ghost" to="/workspace">Workspace <ArrowRight size={15} aria-hidden="true" /></Link>
       </>}
     />

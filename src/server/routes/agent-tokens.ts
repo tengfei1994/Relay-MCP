@@ -11,6 +11,26 @@ const CreateAgentTokenSchema = z.object({
   serverId: z.number().int(),
 });
 
+// Both the legacy endpoint and the pairing exchange issue the same scoped
+// credential. Only a setup credential rotates older keys on first heartbeat.
+export function issueAgentToken(
+  app: FastifyInstance, store: Pick<typeof db, "insert">,
+  server: { id: number; userId: number; agentId: string }, username: string,
+  actorId: number, name: string, setupRef?: string,
+) {
+  const tokenId = randomUUID();
+  const token = app.jwt.sign({
+    id: server.userId, username, isAdmin: false, tokenKind: "agent", tokenId, agentId: server.agentId,
+  });
+  const row = store.insert(agentTokens).values({
+    userId: server.userId, tokenId, name, agentId: server.agentId, serverId: server.id,
+    active: true, setupPending: !!setupRef, setupRef,
+  }).returning().get();
+  writeAudit({ event: "agent_token_created", userId: actorId, targetUserId: server.userId, tokenDbId: row.id, serverId: server.id });
+  const { tokenId: _tokenId, ...profile } = row;
+  return { token, profile };
+}
+
 export async function agentTokenRoutes(app: FastifyInstance) {
   app.get("/api/agent-tokens", { onRequest: [app.authenticate] }, async (req, reply) => {
     const rows = db
@@ -23,6 +43,7 @@ export async function agentTokenRoutes(app: FastifyInstance) {
         serverId: agentTokens.serverId,
         serverName: servers.name,
         active: agentTokens.active,
+        setupPending: agentTokens.setupPending,
         createdAt: agentTokens.createdAt,
         lastUsedAt: agentTokens.lastUsedAt,
       })
@@ -50,27 +71,9 @@ export async function agentTokenRoutes(app: FastifyInstance) {
     const owner = db.select({ username: users.username, status: users.accountStatus }).from(users).where(eq(users.id, server.userId)).get();
     if (!owner || owner.status !== "active") return reply.status(400).send({ error: "Server owner account is unavailable" });
 
-    const tokenId = randomUUID();
-    const row = db.insert(agentTokens).values({
-      userId: server.userId,
-      tokenId,
-      name: body.data.name,
-      agentId: server.agentId,
-      serverId: server.id,
-      active: true,
-    }).returning().get();
-
-    const token = app.jwt.sign({
-      id: server.userId,
-      username: owner.username,
-      isAdmin: false,
-      tokenKind: "agent",
-      tokenId,
-      agentId: server.agentId,
-    });
-    writeAudit({ event: "agent_token_created", userId: req.user.id, targetUserId: server.userId, tokenDbId: row.id, serverId: server.id });
-    const { tokenId: _tokenId, ...profile } = row;
-    return reply.status(201).send({ token, profile });
+    return reply.header("Cache-Control", "no-store").status(201).send(
+      issueAgentToken(app, db, { ...server, agentId: server.agentId }, owner.username, req.user.id, body.data.name),
+    );
   });
 
   app.delete("/api/agent-tokens/:id", { onRequest: [app.authenticate] }, async (req, reply) => {

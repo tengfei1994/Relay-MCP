@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Download, Pencil, Plus, Trash2 } from "lucide-react";
 import { api } from "../api/client";
+import { AgentSetupDialog } from "../components/AgentSetupDialog";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
 import { Badge, Button, ConfirmDialog, CopyButton, Dialog, EmptyState, Field, Input, PageHeader, Select, StatusPill, useToast } from "../components/ui";
 type TokenPermission = "read_only" | "read_write";
@@ -29,7 +30,7 @@ type ApiToken = {
   createdAt?: string;
   lastUsedAt?: string;
 };
-type AgentToken = { id: number; userId?: number; username?: string; name: string; agentId?: string; serverName?: string; active?: boolean; createdAt?: string; lastUsedAt?: string };
+type AgentToken = { id: number; setupPending?: boolean; userId?: number; username?: string; name: string; agentId?: string; serverName?: string; active?: boolean; createdAt?: string; lastUsedAt?: string };
 type TokenForm = {
   name: string;
   defaultProjectId: string;
@@ -69,6 +70,7 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
   const embedded = embeddedProp || (location.pathname === "/admin" && query.get("view") === "tokens");
   const agentOnly = embedded ? query.get("section") === "agents" : location.pathname === "/tokens/agents";
   const toast = useToast();
+  const [legacySetup, setLegacySetup] = useState(false);
   const [projectFilter, setProjectFilter] = useState("");
   const [serverFilter, setServerFilter] = useState("");
   const [tokens, setTokens] = useState<ApiToken[]>([]);
@@ -77,19 +79,13 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
   const [servers, setServers] = useState<Server[]>([]);
   const [showCreate, setShowCreate] = useState(false);
   const [editingTokenId, setEditingTokenId] = useState<number | null>(null);
-  const [showCreateAgent, setShowCreateAgent] = useState(false);
   const [createdToken, setCreatedToken] = useState("");
-  const [createdAgentToken, setCreatedAgentToken] = useState("");
   const [secretAcknowledged, setSecretAcknowledged] = useState(false);
   const tokenInitialRef = useRef<string>(JSON.stringify(emptyForm));
   const [error, setError] = useState("");
-  const [agentError, setAgentError] = useState("");
   const [loading, setLoading] = useState(true);
   const tokenSubmitLock = useRef(false);
-  const agentSubmitLock = useRef(false);
   const [saving, setSaving] = useState(false);
-  const [savingAgent, setSavingAgent] = useState(false);
-  const [agentForm, setAgentForm] = useState({ name: "", serverId: "" });
   const [form, setForm] = useState<TokenForm>(emptyForm);
   const [deleteTarget, setDeleteTarget] = useState<ApiToken | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<AgentToken | null>(null);
@@ -97,9 +93,6 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
   const editingOwner = tokens.find((token) => token.id === editingTokenId);
   const formProjects = editingOwner && !editingOwner.ownerIsAdmin ? projects.filter((project) => project.userId === editingOwner.userId) : projects;
   const formServers = editingOwner && !editingOwner.ownerIsAdmin ? servers.filter((server) => server.userId === editingOwner.userId) : servers;
-  const agentServers = servers.filter((server) => server.connectionMode === "agent" && server.agentId);
-  const chosenAgent = agentServers.find((server) => String(server.id) === agentForm.serverId);
-  const [createdAgentId, setCreatedAgentId] = useState("");
 
   const clientConfig = '[Environment]::SetEnvironmentVariable("RELAY_MCP_TOKEN", "' + createdToken + '", "User")';
 
@@ -119,13 +112,19 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
   useEffect(() => { void reload(); }, []);
   useEffect(() => {
     setCreatedToken("");
-    setCreatedAgentToken("");
   }, [location.pathname, location.search]);
 
+  const openMcpTokenForm = () => {
+    setEditingTokenId(null);
+    tokenInitialRef.current = JSON.stringify(emptyForm);
+    setForm(emptyForm);
+    setError("");
+    setShowCreate(true);
+  };
   useEffect(() => {
     const create = query.get("create");
-    if (create === "1" && !agentOnly) { tokenInitialRef.current = JSON.stringify(emptyForm); setForm(emptyForm); setShowCreate(true); }
-    if (create === "agent" && agentOnly) setShowCreateAgent(true);
+    if (create === "1" && !agentOnly) openMcpTokenForm();
+    if (create === "agent" && agentOnly) setLegacySetup(true);
   }, [agentOnly, location.search]);
 
   const toggleProject = (projectId: string) => setForm((current) => {
@@ -204,41 +203,17 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
       throw new Error(messageOf(reason));
     }
   };
-  const createAgentToken = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (agentSubmitLock.current || !agentForm.serverId) return;
-    agentSubmitLock.current = true;
-    setAgentError("");
-    setCreatedAgentToken("");
-    setSavingAgent(true);
-    try {
-      const result = await api.createAgentToken({ name: agentForm.name || "relay-agent", serverId: Number(agentForm.serverId) });
-      setCreatedAgentId(chosenAgent?.agentId ?? "");
-
-      setSecretAcknowledged(false);
-      setCreatedAgentToken(result.token);
-      setShowCreateAgent(false);
-      setAgentForm({ name: "", serverId: "" });
-      void reload();
-    } catch (reason: unknown) { setAgentError(messageOf(reason)); }
-    finally { agentSubmitLock.current = false; setSavingAgent(false); }
-  };
   const revokeAgent = async () => {
     if (!revokeTarget) return;
     try {
       await api.revokeAgentToken(revokeTarget.id);
       await load();
       setRevokeTarget(null);
-      toast.success("Relay Agent Token deleted.");
+      toast.success(revokeTarget.active ? "Agent credential revoked." : "Credential record removed.");
     } catch (reason: unknown) {
       throw new Error(messageOf(reason));
     }
   };
-  const copy = async (text: string) => {
-    try { await navigator.clipboard.writeText(text); toast.success("Token copied."); }
-    catch { toast.error("Could not copy the token. Select and copy it manually."); }
-  };
-
   const tokenDirty = showCreate && JSON.stringify(form) !== tokenInitialRef.current;
 
   const content = (
@@ -246,8 +221,10 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
       {!embedded && <PageHeader title="Tokens" description="Access tokens for MCP clients and Relay agents" />}
       <div className="tokens-toolbar">
         <nav className={`shell-page-tabs tokens-mobile-tabs${embedded ? " admin-token-tabs" : ""}`} aria-label="Token sections"><Link to={embedded ? "/admin?view=tokens" : "/tokens"} className={`shell-page-tab${!agentOnly ? " active" : ""}`} aria-current={!agentOnly ? "page" : undefined}>MCP Access Tokens</Link><Link to={embedded ? "/admin?view=tokens&section=agents" : "/tokens/agents"} className={`shell-page-tab${agentOnly ? " active" : ""}`} aria-current={agentOnly ? "page" : undefined}>Relay Agent Tokens</Link></nav>
-        {agentOnly ? <Button onClick={() => { setAgentError(""); setShowCreateAgent(true); }} variant="accent"><Plus size={15} /> New Relay Agent Token</Button> : <Button onClick={() => { setEditingTokenId(null); tokenInitialRef.current = JSON.stringify(emptyForm); setForm(emptyForm); setError(""); setShowCreate(true); }} variant="primary"><Plus size={15} /> New MCP Access Token</Button>}
+        {agentOnly ? <Link className="ui-button ui-button-ghost" to="/servers">Manage connections</Link> :
+          <Button variant="primary" onClick={openMcpTokenForm}><Plus size={15} aria-hidden="true" /> Create MCP token</Button>}
       </div>
+      {legacySetup && agentOnly && <AgentSetupDialog onClose={() => { setLegacySetup(false); void reload(); }} />}
 
       {loading && <p className="mb-5 text-sm text-muted" role="status">Loading connection tokens…</p>}
       {!loading && error && !showCreate && <div className="mb-5 rounded-[10px] border border-coral/40 bg-coral/10 px-4 py-3 text-sm text-coral" role="alert">{error} <Button variant="ghost" onClick={() => void reload()}>Try again</Button></div>}
@@ -257,7 +234,7 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
       )}
 
       {agentOnly && (
-      <section><div className="tokens-list-head"><strong>Relay Agent Tokens</strong><span>{agentTokens.length} results</span></div><div className="tokens-list divide-y divide-line">{agentTokens.map((token) => <div key={token.id} className="flex flex-wrap items-start justify-between gap-4 px-4 py-4 sm:px-5"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><p className="font-medium text-fg">{token.name}</p><StatusPill status={token.active ? "active" : "inactive"} /></div><p className="mt-1 text-[13px] text-muted">Owner: {token.username ?? "Unknown"}, agent: {token.agentId ?? "-"}, server: {token.serverName ?? "-"}</p><p className="mt-1 text-[12px] text-muted">Created: {token.createdAt ?? "-"}, last used: {token.lastUsedAt ?? "-"}</p></div><div className="tokens-row-actions"><Button onClick={() => setRevokeTarget(token)} variant="ghost" aria-label={`Delete ${token.name}`}><Trash2 size={15} /></Button></div></div>)}{agentTokens.length === 0 && <EmptyState title="No Relay Agent Tokens yet" description="Create one to authorize a Windows agent." />}</div></section>
+      <section><div className="tokens-list-head"><strong>Relay Agent Tokens</strong><span>{agentTokens.length} results</span></div><div className="tokens-list divide-y divide-line">{agentTokens.map((token) => <div key={token.id} className="flex flex-wrap items-start justify-between gap-4 px-4 py-4 sm:px-5"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><p className="font-medium text-fg">{token.name}</p><StatusPill status={!token.active ? "Revoked" : token.setupPending ? "Awaiting heartbeat" : "active"} /></div><p className="mt-1 text-[13px] text-muted">Owner: {token.username ?? "Unknown"}, agent: {token.agentId ?? "-"}, server: {token.serverName ?? "-"}</p><p className="mt-1 text-[12px] text-muted">Created: {token.createdAt ?? "-"}, last used: {token.lastUsedAt ?? "-"}</p></div><div className="tokens-row-actions"><Button onClick={() => setRevokeTarget(token)} variant="ghost" aria-label={`${token.active ? "Revoke" : "Remove"} ${token.name}`}>{token.active ? "Revoke" : "Remove"}</Button></div></div>)}{agentTokens.length === 0 && <EmptyState title="No Relay Agent Tokens yet" description="Pair a Windows agent in Agents & servers to issue a credential." />}</div></section>
       )}
       </>}
 
@@ -304,7 +281,6 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
           <div className="flex justify-end gap-2 sm:col-span-2"><Button type="button" variant="ghost" disabled={saving} onClick={closeTokenForm}>Cancel</Button><Button type="submit" variant="primary" loading={saving}>{editingTokenId ? "Save permissions" : "Generate token"}</Button></div>
         </form>
       </Dialog>
-      <Dialog open={showCreateAgent} busy={savingAgent} onClose={() => setShowCreateAgent(false)} title="Create Relay Agent Token" description="First add a server in Relay agent mode. It is a configuration record and does not need to be online yet."><form onSubmit={createAgentToken} className="space-y-4"><Field label="Name"><Input value={agentForm.name} onChange={(event) => setAgentForm((current) => ({ ...current, name: event.target.value }))} placeholder="Lab agent token" /></Field><Field label="Agent server" hint="The secret is shown once and is bound to this server's Agent ID."><Select required value={agentForm.serverId} onChange={(event) => setAgentForm((current) => ({ ...current, serverId: event.target.value }))}><option value="">Select an agent server</option>{agentServers.map((server) => <option key={server.id} value={server.id}>{server.name}, {server.agentId}</option>)}</Select></Field>{agentServers.length === 0 && <p className="text-sm text-muted">No Relay agent servers yet. <Link className="text-mint underline" to="/servers" onClick={() => setShowCreateAgent(false)}>Add a server</Link>, choose Relay agent, and enter an Agent ID before generating its token.</p>}{agentError && <p className="text-sm text-coral" role="alert">{agentError}</p>}<div className="flex justify-end gap-2"><Button type="button" variant="ghost" disabled={savingAgent} onClick={() => setShowCreateAgent(false)}>Cancel</Button><Button type="submit" variant="primary" loading={savingAgent} disabled={agentServers.length === 0}>Generate token</Button></div></form></Dialog>
       <Dialog dismissible={false} closeOnOverlay={false} open={Boolean(createdToken)} onClose={() => setCreatedToken("")} title="MCP Access Token created"
         description="Copy the secret now. The full token is shown only once."
         footer={<Button variant="primary" disabled={!secretAcknowledged} onClick={() => setCreatedToken("")}>Done</Button>}>
@@ -323,23 +299,11 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
           </details>
         </div>
       </Dialog>
-      <Dialog dismissible={false} closeOnOverlay={false} open={Boolean(createdAgentToken)} onClose={() => setCreatedAgentToken("")} title="Relay Agent Token created"
-        description="Copy the secret now and paste it into the Agent Client. The full token is shown only once."
-        footer={<Button variant="primary" disabled={!secretAcknowledged} onClick={() => setCreatedAgentToken("")}>Done</Button>}>
-        <div className="space-y-3">
-          <pre className="max-h-40 select-all overflow-auto rounded-field border border-line bg-[var(--bg-0)] p-3 font-mono text-sm">{createdAgentToken}</pre>
-          <div className="flex flex-wrap gap-2">
-            <CopyButton value={createdAgentToken} label="Copy token" onCopied={() => setSecretAcknowledged(true)} />
-            <Button onClick={() => downloadTokenConfig("relay-agent-connection.txt", "Relay URL: " + window.location.origin + "\nAgent ID: " + createdAgentId + "\nAgent Token: " + createdAgentToken + "\n")} variant="ghost"><Download size={14} /> Download connection details</Button>
-          </div>
-          <label className="flex items-center gap-2 text-sm text-fg">
-            <input type="checkbox" checked={secretAcknowledged} onChange={(event) => setSecretAcknowledged(event.target.checked)} />
-            I&apos;ve stored this token somewhere safe
-          </label>
-        </div>
-      </Dialog>
       <ConfirmDialog open={Boolean(deleteTarget)} onClose={() => setDeleteTarget(null)} title="Delete token" description={deleteTarget ? `Delete MCP Access Token "${deleteTarget.name}" permanently? Existing MCP clients using it will stop working.` : ""} confirmLabel="Delete token" tone="danger" onConfirm={deleteApiKey} />
-      <ConfirmDialog open={Boolean(revokeTarget)} onClose={() => setRevokeTarget(null)} title="Delete Relay Agent Token" description={revokeTarget ? `Delete Relay Agent Token "${revokeTarget.name}"? Subsequent agent requests using it will fail. An in-flight request may finish.` : ""} confirmLabel="Delete token" tone="danger" onConfirm={revokeAgent} />
+      <ConfirmDialog open={Boolean(revokeTarget)} onClose={() => setRevokeTarget(null)}
+        title={revokeTarget?.active ? "Revoke agent credential" : "Remove credential record"}
+        description={revokeTarget?.active ? "New requests using this credential will stop working. An in-flight request may finish." : "Remove this revoked credential from the list?"}
+        confirmLabel={revokeTarget?.active ? "Revoke" : "Remove"} tone="danger" onConfirm={revokeAgent} />
       </div>
   );
   return embedded ? content : <AppPageFrame variant="standard">{content}</AppPageFrame>;

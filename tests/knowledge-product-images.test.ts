@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { zipSync } from "fflate";
 import sharp from "sharp";
 import { KnowledgeStore } from "../src/knowledge/store.js";
+import { legacyHtmlBody, legacyHtmlFigures } from "../src/knowledge/product-image-html2.js";
 import { backfillProductImages, importKnowledgeProducts, importKnowledgeProductsAsync } from "../src/knowledge/knowledge-products.js";
 import { readPublicProduct, searchPublicProductChunks } from "../src/knowledge/product-search-v2.js";
 import { issueImageDownload, downloadProductImage, previewProductImages } from "../src/knowledge/product-image-delivery.js";
@@ -22,6 +23,67 @@ function fixture(t: TestContext) {
   const publish = (id: string) => store.db.prepare("INSERT INTO knowledge_product_classifications(document_id,classification,updated_at) VALUES(?,'product','now')").run(id);
   return { root, docs, store, publish };
 }
+
+test("PNG preserves bounded all-zero padding from legacy ZIPs and rejects other trailing data", async t => {
+  const { docs, store, publish } = fixture(t);
+  const raw = await picture(144).png().toBuffer();
+  const files = [1, 2, 3, 4, 10, 11].map(n => Buffer.alloc(n)).concat([Buffer.from([0,1]), Buffer.from("extra")]);
+  const source = files.map((tail,i) => {
+    writeFileSync(join(docs,i + ".png"),Buffer.concat([raw,tail]));
+    return "![" + i + "](" + i + ".png)";
+  });
+  writeFileSync(join(docs,"guide.md"),"# Guide\n\n" + source.join(" "));
+  const result = importKnowledgeProducts(store,{root:docs,sampleManagerVersion:"21.3"});
+  assert.deepEqual(result.images,{linked:5,skipped:3});
+  const documentId = result.documents[0];
+  publish(documentId);
+  const doc = await readPublicProduct(store,{documentId,imageMode:"refs"});
+  assert.deepEqual(doc.images?.map(i=>i.sha256),files.slice(0,5).map(tail=>hash(Buffer.concat([raw,tail]))));
+  assert.ok((await previewProductImages(store,doc)).every(b=>b?.type==="image"));
+});
+
+test("html-2 keeps the source order of a trailing gallery inside its original section", () => {
+  const html = '<h1>Menu</h1><p>Update location</p><img src="a.png"><img src="b.png"><img src="c.png">';
+  const body = legacyHtmlBody(html);
+  const images = legacyHtmlFigures(html, body);
+  assert.deepEqual(images.map(i => [i.src, i.section.path, i.start, i.end]), [
+    ["a.png","Menu",body.length - 3,body.length - 2],
+    ["b.png","Menu",body.length - 2,body.length - 1],
+    ["c.png","Menu",body.length - 1,body.length],
+  ]);
+});
+
+test("html-2 backfill verifies old source and text, anchors repeated steps, excludes logos and stays idempotent", async t => {
+  const { docs, store, publish } = fixture(t);
+  const html = '<h1>Manual</h1><img class="logoimage" src="brand.png"><h2>First</h2><p>Save &amp; close.</p>' +
+    '<a href="full.png" data-mc-popup-alt="Original screenshot"><img src="thumb.png"></a>' +
+    '<h2>Second</h2><p>Save &amp; close.</p><img src="other.png" alt="Other">';
+  const file = join(docs, "legacy.htm");
+  writeFileSync(file, html);
+  const id = importKnowledgeProducts(store, {root: docs, sampleManagerVersion:"21.3"}).documents[0];
+  publish(id);
+  const body = "# Manual\n\n## First\nSave & close.\n\n## Second\nSave & close.";
+  store.db.prepare("UPDATE knowledge_product_documents SET parser_version='html-2' WHERE id=?").run(id);
+  const set = store.db.prepare("UPDATE knowledge_documents SET body=? WHERE id=?");
+  set.run(body + " user edit", id);
+  for (const [name,width] of [["full",900],["thumb",140],["brand",120],["other",440]] as const)
+    writeFileSync(join(docs, name + ".png"), await picture(width).png().toBuffer());
+  const backfill = (apply = true) => backfillProductImages(store, {root: docs,version:"21.3",apply});
+  assert.equal((await backfill()).failed, 1);
+  set.run(body, id);
+  writeFileSync(file, html + " ");
+  assert.equal((await backfill()).unmatched, 1);
+  writeFileSync(file, html);
+  assert.equal((await backfill(false)).linked, 3);
+  assert.equal((await backfill()).linked, 3);
+  const result = await readPublicProduct(store, {documentId:id,imageMode:"refs"});
+  assert.equal(result.body, body);
+  assert.deepEqual(result.images?.map(i => [i.width,i.variant,i.sectionPath,i.caption]), [
+    [900,"linked","Manual / First","Original screenshot"],[140,"inline","Manual / First","Original screenshot"],
+    [440,"inline","Manual / Second","Other"]
+  ]);
+  assert.equal((await backfill()).existing, 1);
+});
 
 test("nested help archives retain separate high-resolution and inline references after cleanup, scoped to a section", async t => {
   const { root, store, publish } = fixture(t);

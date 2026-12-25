@@ -6,6 +6,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import type { Nodes } from "mdast";
 import { parseFragment, type DefaultTreeAdapterMap } from "parse5";
 import type { KnowledgeStore } from "./store.js";
+import { legacyHtmlFigures } from "./product-image-html2.js";
 
 export const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg"]);
 export const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
@@ -14,7 +15,7 @@ const MAX_DOCUMENT_IMAGE_BYTES = 64 * 1024 * 1024;
 const MAX_OCCURRENCES = 256;
 const digest = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
 
-interface Figure {
+export interface Figure {
   src: string;
   linked?: string;
   caption: string;
@@ -89,12 +90,19 @@ function inside(root: string, path: string): boolean {
 // A valid IHDR and IEND can surround a completely empty PNG. Walk the
 // chunk boundaries without inflating pixels in the synchronous importer.
 function hasPngImageData(bytes: Buffer): boolean {
+  let hasPixels = false;
   for (let offset = 8; offset + 12 <= bytes.length;) {
     const length = bytes.readUInt32BE(offset);
     if (offset + 12 + length > bytes.length) return false;
     const type = bytes.readUInt32BE(offset + 4);
-    if (type === 0x49444154 && length > 0) return true; // IDAT
-    if (type === 0x49454e44) return false; // IEND
+    if (type === 0x49444154 && length > 0) hasPixels = true; // IDAT
+    if (type === 0x49454e44) { // IEND
+      // The 21.1 and 21.3 help packages contain up to ten trailing NULs.
+      // Keep the original bytes for hashing. Reject any other trailing data.
+      const tail = bytes.subarray(offset + 12);
+      return hasPixels && length === 0 && bytes.readUInt32BE(offset + 8) === 0xae426082 &&
+        tail.length <= 10 && tail.every(byte => byte === 0);
+    }
     offset += 12 + length;
   }
   return false;
@@ -119,7 +127,7 @@ function readAsset(root: string, source: string, url: string, remaining: number)
   if (bytes.length !== info.size) return;
   const png = extname(name).toLowerCase() === ".png";
   if (png ? !bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) ||
-      !bytes.subarray(-12).equals(Buffer.from("0000000049454e44ae426082", "hex")) || !hasPngImageData(bytes)
+      !hasPngImageData(bytes)
     : bytes.readUInt16BE(0) !== 0xffd8 || bytes.readUInt16BE(bytes.length - 2) !== 0xffd9) return;
   const { width, height, type } = imageSize(bytes);
   if (type !== (png ? "png" : "jpg") || !width || !height ||
@@ -131,12 +139,13 @@ export interface ProductImageImportStats { linked: number; skipped: number; }
 
 export function refreshProductImages(store: KnowledgeStore, input: {
   documentId: string; root: string; file: string; body: string; sourceSha: string; backfill?: "dry-run" | "apply";
+  legacyHtml?: string;
   checkPlan?: (documentId: string, fingerprint: string) => void;
 }): ProductImageImportStats {
   const { documentId, root, file, body, sourceSha } = input;
   const previous = store.db.prepare("SELECT id,sha256 FROM knowledge_product_images WHERE document_id=?")
     .all(documentId) as { id: string; sha256: string }[];
-  const occurrences = figures(body);
+  const occurrences = input.backfill && input.legacyHtml !== undefined ? legacyHtmlFigures(input.legacyHtml, body) : figures(body);
   const stats = { linked: 0, skipped: Math.max(0, occurrences.length - MAX_OCCURRENCES) };
   if (!occurrences.length && !previous.length && !input.backfill) return stats;
   const bodySha = digest(body);

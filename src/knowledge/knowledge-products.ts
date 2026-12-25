@@ -10,6 +10,7 @@ import type { KnowledgeDocument } from "./domain.js";
 import { parseHelpHtml, parseToc, parsePdfBytes, type ParsedHelpHtml } from "./parsers.js";
 import { resolveChmExtractor, chmExtractionArguments } from "./chm-extractor.js";
 import { IMAGE_EXTENSIONS, MAX_IMAGE_BYTES, refreshProductImages, type ProductImageImportStats } from "./product-image-import.js";
+import { legacyHtmlBody } from "./product-image-html2.js";
 import { extractProductGraph, persistProductGraph } from "./product-graph.js";
 import { loadProductDocumentDomainObject, productDocumentEngineView, productDocumentPublicView } from "./product-document.js";
 
@@ -327,7 +328,8 @@ export async function importKnowledgeProductsAsync(store: KnowledgeStore, option
   });
 }
 
-type ImageBackfillOptions = { root: string; apply?: boolean } & (
+type ImageBackfillOptions = { root: string; apply?: boolean; progress?: (processed: number, total: number) => void;
+  onPageError?: (path: string, error: unknown) => void } & (
   { version: string } |
   { runId: string; checkPlan: (documentId: string, fingerprint: string) => void; progress: (processed: number, total: number) => void }
 );
@@ -338,38 +340,41 @@ export async function backfillProductImages(store: KnowledgeStore, options: Imag
     const summary = { applied: !!options.apply, matched: 0, unmatched: 0, existing: 0, linked: 0, skipped: 0, failed: 0 };
     // Nested extraction names contain a digest of the absolute path on the original host.
     const sourceKey = (path: string, sha: string) => sha + "|" + path.replaceAll("\\", "/").replace(/((?:\.zip|\.chm))\.expanded-[0-9a-f]{12}\//ig, "$1/");
-    const bySource = new Map<string, string | null>();
+    const bySource = new Map<string, { id: string; parser_version: string } | null>();
     const candidates = store.db.prepare(
-      "SELECT p.id,p.source_path,p.source_sha256 FROM knowledge_product_documents p JOIN knowledge_documents d ON d.id=p.id " +
+      "SELECT p.id,p.source_path,p.source_sha256,p.parser_version FROM knowledge_product_documents p JOIN knowledge_documents d ON d.id=p.id " +
       ("runId" in options ? "JOIN knowledge_product_document_items i ON i.document_id=p.id AND i.source_sha256=p.source_sha256 AND i.relative_path=p.source_path " : "") +
       "JOIN knowledge_product_classifications c ON c.document_id=d.id WHERE c.classification='product' AND d.kind='product_document' " +
       "AND d.lifecycle IN ('approved','verified') AND d.source_sha256=p.source_sha256 AND " +
       ("runId" in options ? "i.run_id=?" : "p.version=?")
-    ).all("runId" in options ? options.runId : options.version) as { id: string; source_path: string; source_sha256: string }[];
+    ).all("runId" in options ? options.runId : options.version) as { id: string; source_path: string; source_sha256: string; parser_version: string }[];
     for (const doc of candidates) {
       const key = sourceKey(doc.source_path, doc.source_sha256);
-      bySource.set(key, bySource.has(key) ? null : doc.id);
+      bySource.set(key, bySource.has(key) ? null : doc);
     }
     const exists = store.db.prepare("SELECT 1 FROM knowledge_product_images WHERE document_id=? LIMIT 1");
     const pages = inputFiles.filter(file => /\.(html?|md|markdown)$/i.test(file));
     for (const [index, file] of pages.entries()) {
-      if ("runId" in options && index % 50 === 0) options.progress(index, pages.length);
+      if (index % 50 === 0) options.progress?.(index, pages.length);
       try {
         const raw = readFileSync(file), sourceSha = sha256(raw);
-        const documentId = bySource.get(sourceKey(relative(root, file), sourceSha));
-        if (!documentId) { summary.unmatched++; continue; }
+        const matched = bySource.get(sourceKey(relative(root, file), sourceSha));
+        if (!matched) { summary.unmatched++; continue; }
+        const documentId = matched.id;
         const existing = exists.get(documentId);
         if (existing && !("runId" in options)) { summary.existing++; continue; }
-        const body = /\.html?$/i.test(file) ? parseHelpHtml(raw.toString("utf8")).text : raw.toString("utf8");
-        const images = refreshProductImages(store, { documentId, root: imageRoot(file, root, expanded), file, body, sourceSha,
+        const text = raw.toString("utf8"), html = /\.html?$/i.test(file);
+        const legacyHtml = html && matched.parser_version === "html-2" ? text : undefined;
+        const body = legacyHtml !== undefined ? legacyHtmlBody(legacyHtml) : html ? parseHelpHtml(text).text : text;
+        const images = refreshProductImages(store, { documentId, root: imageRoot(file, root, expanded), file, body, sourceSha, legacyHtml,
           backfill: options.apply ? "apply" : "dry-run", checkPlan: "runId" in options ? options.checkPlan : undefined });
         if (existing && !images.linked) summary.existing++;
         else summary.matched++;
         summary.linked += images.linked;
         summary.skipped += images.skipped;
-      } catch { summary.failed++; }
+      } catch (error) { summary.failed++; options.onPageError?.(relative(root, file), error); }
     }
-    if ("runId" in options) options.progress(pages.length, pages.length);
+    options.progress?.(pages.length, pages.length);
     return summary;
   });
 }

@@ -5,6 +5,7 @@ import type { KnowledgeStore } from "../../knowledge/store.js";
 import { CONFIRMED_MEMORY_TYPES } from "../../knowledge/confirmed-memory.js";
 import { getConfirmedMemory, getMemorySubmission, searchConfirmedMemories, submitMemory, type MemoryAccess } from "../../knowledge/memory-v2.js";
 import { readPublicProduct, searchPublicProductChunks } from "../../knowledge/product-search-v2.js";
+import { issueImageDownload, previewProductImages } from "../../knowledge/product-image-delivery.js";
 import { serializeKnowledgeResult } from "../knowledge-output.js";
 
 export interface KnowledgeToolsContext {
@@ -35,17 +36,47 @@ export function registerKnowledgeTools(context: McpServer | KnowledgeToolsContex
   const readOnly = { readOnlyHint:true, destructiveHint:false, idempotentHint:true, openWorldHint:false };
   const submission = { readOnlyHint:false, destructiveHint:false, idempotentHint:true, openWorldHint:false };
 
-  server.tool("knowledge_search", "Search authorized published Product and Solution source chunks, independent of Project access.", {
+  server.tool("knowledge_search", "Search authorized published Product and Solution source chunks, independent of Project access. Set imageMode=refs to discover up to three relevant images per chunk, then use knowledge_get with the same documentId and chunkId.", {
     query: z.string().trim().min(1).max(4000), productVersion: z.string().optional(), solution: z.string().optional(),
     module: z.string().optional(), language: z.string().optional(), limit: z.number().int().min(1).max(100).optional(),
+    imageMode: z.enum(["none", "refs"]).optional(),
   }, readOnly, async (input) => {
     assertProduct(); const found = await searchPublicProductChunks(requireStore(), input); assertProduct(); return result(found);
   });
 
-  server.tool("knowledge_get", "Read an authorized published Product document or one verified source chunk.", {
+  server.tool("knowledge_get", "Read an authorized published Product document or one verified source chunk. Optional imageMode: refs lists images, preview returns one or two MCP image blocks, download returns a five-minute original-file URL and X-Relay-Download-Token for one selected image. Keep tokens private and cite the source, never the download URL.", {
     documentId: z.string().min(1), chunkId: z.string().min(1).optional(),
+    imageMode: z.enum(["none", "refs", "preview", "download"]).optional(),
+    imageIds: z.array(z.string().regex(/^fig-[0-9a-f]{64}$/)).min(1).max(2).optional().describe("Choose one or two preview IDs, or exactly one ID for download."),
+    imageOffset: z.number().int().min(0).max(10000).optional().describe("Skip this many entries in refs mode (20 per page)."),
   }, readOnly, async (input) => {
-    assertProduct(); const document = await readPublicProduct(requireStore(), input); assertProduct(); return result(document);
+    assertProduct();
+    const store = requireStore();
+    const { imageMode = "none", imageIds, imageOffset, ...source } = input;
+    if (imageIds && (imageMode === "none" || imageMode === "refs" || new Set(imageIds).size !== imageIds.length))
+      throw new Error("Use distinct imageIds with preview or download");
+    if (imageMode === "download" && imageIds?.length !== 1) throw new Error("Choose exactly one imageId to download");
+    if (imageOffset !== undefined && imageMode !== "refs") throw new Error("imageOffset requires refs mode");
+    const document = await readPublicProduct(store, { ...source, imageMode: imageMode === "none" ? "none" : "refs", imageIds, imageOffset });
+    assertProduct();
+    if (imageMode === "download") return result({ ...document, download: issueImageDownload(store, user, document) });
+    if (imageMode !== "preview") return result(document);
+    const selected = (document.images ?? []).slice(0, 2);
+    const previews = await previewProductImages(store, { ...document, images: selected });
+    assertProduct();
+    const images = [], blocks = [], imageWarnings = [];
+    for (const [index, image] of selected.entries()) {
+      const block = previews[index];
+      if (!block) {
+        imageWarnings.push({ imageId: image.imageId, code: "preview_unavailable" });
+        continue;
+      }
+      blocks.push(block);
+      images.push({ ...image, contentIndex: blocks.length }); // content[0] holds the JSON document.
+    }
+    const remaining = 16 * 1024 * 1024 - Buffer.byteLength(JSON.stringify(blocks)) - 1024;
+    const text = serializeKnowledgeResult({ ...document, images, ...(imageWarnings.length ? { imageWarnings } : {}) }, remaining);
+    return { content: [{ type: "text" as const, text }, ...blocks] };
   });
 
   server.tool("memory_search", "Search human-confirmed Project or general Memory. General Memory requires Product Knowledge access.", {

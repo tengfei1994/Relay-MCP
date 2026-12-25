@@ -19,7 +19,7 @@ const btnDanger = "ui-button ui-button-danger ui-button-sm";
 type JsonRecord = {
   [key: string]: unknown;
   version: string; latencyMs: number; httpStatus: number;
-  id: string; projectId: string | number; environment: string; status: string; kind: "embedding" | "rerank" | "wiki_llm" | "candidate_llm" | string;
+  id: string; projectId: string | number; environment: string; status: string; kind: "embedding" | "rerank" | "wiki_llm" | "candidate_llm" | "vision_llm" | string;
   intent: { objective: string; risk: string; sampleManagerVersion: string; solution: string; module: string };
   updatedAt: string; createdAt: string; summary: string; event_id: string; event_type: string; created_at: string; intent_step: string;
   provider: string; modelId: string; baseUrl: string; embeddingProviderId: string; wikiProviderId: string; rerankProviderId: string;
@@ -184,7 +184,7 @@ function ProvidersPane({ isAdmin }: { isAdmin: boolean }) {
           </div>
           {isAdmin && <div className="mt-2 flex flex-wrap items-center gap-2">
             <button className={btnGhost} onClick={() => test(provider.id)}>Test</button>
-            <button className={btnGhost} onClick={() => { setEditing({ id: provider.id, kind: provider.kind as "embedding" | "rerank" | "wiki_llm" | "candidate_llm", provider: provider.provider, baseUrl: provider.baseUrl, modelId: "" }); setFormVersion((n) => n + 1); setProviderDialogOpen(true); }}>Edit configuration</button>
+            <button className={btnGhost} onClick={() => { setEditing({ id: provider.id, kind: provider.kind as "embedding" | "rerank" | "wiki_llm" | "candidate_llm" | "vision_llm", provider: provider.provider, baseUrl: provider.baseUrl, modelId: "" }); setFormVersion((n) => n + 1); setProviderDialogOpen(true); }}>Edit configuration</button>
             <button className={btnGhost} onClick={() => { setRotateId(provider.id); setRotateRef(""); setRotateError(""); }}><KeyRound size={12} /> Replace token</button>
             <button className={btnDanger} disabled={!provider.tokenConfigured || rotating} onClick={() => setConfirmAction({ id: provider.id, kind: "clear" })}>Clear token</button>
             <button className={btnDanger} disabled={provider.status === "disabled"} onClick={() => setConfirmAction({ id: provider.id, kind: "disable" })}>Disable</button>

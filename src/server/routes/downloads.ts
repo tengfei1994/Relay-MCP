@@ -1,11 +1,26 @@
 import type { FastifyInstance } from "fastify";
 import { createReadStream, statSync } from "fs";
 import { basename } from "path";
-import { authorizeTransfer } from "../transfer-auth.js";
+import { authorizeProductImageTransfer, authorizeTransfer } from "../transfer-auth.js";
+import { getKnowledgeStore } from "../knowledge-context.js";
+import { downloadProductImage } from "../../knowledge/product-image-delivery.js";
 import { authenticateDownloadSession } from "../../shared/download-store.js";
 import { resolveWorkspacePath } from "../../shared/workspace-path.js";
 
 export async function downloadRoutes(app: FastifyInstance) {
+  app.get<{ Params: { id: string } }>("/api/downloads/knowledge-images/:id", async (request, reply) => {
+    const token = request.headers["x-relay-download-token"];
+    reply.header("Cache-Control", "private, no-store").header("X-Content-Type-Options", "nosniff");
+    if (typeof token !== "string" || !token) return reply.status(401).send({ error: "Missing X-Relay-Download-Token header" });
+    try {
+      const file = await downloadProductImage(getKnowledgeStore(), request.params.id, token, authorizeProductImageTransfer);
+      return reply.header("Content-Type", file.mimeType).header("Content-Disposition", `attachment; filename="${file.fileName}"`)
+        .header("X-Relay-SHA256", file.sha256).header("X-Relay-Artifact-Bytes", String(file.bytes.length)).send(file.bytes);
+    } catch {
+      return reply.status(404).send({ error: "Product image download is unavailable" });
+    }
+  });
+
   app.get("/api/downloads/:id", async (req, reply) => {
     const tokenHeader = req.headers["x-relay-download-token"];
     const token = Array.isArray(tokenHeader) ? tokenHeader[0] : tokenHeader;

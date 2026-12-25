@@ -42,6 +42,9 @@ import { CONFIRMED_MEMORY_TYPES } from "../../knowledge/confirmed-memory.js";
 import { getConfirmedMemory, getMemorySubmission, legacyMemoryReviewQueue, listMemorySubmissions, reviewLegacyMemoryScope, reviewMemorySubmission, searchConfirmedMemories, submitMemory, type MemoryAccess } from "../../knowledge/memory-v2.js";
 import { listLegacyCandidatesForReview, reviewLegacyCandidate } from "../../knowledge/legacy-candidate-review.js";
 import { readPublicProduct, searchPublicProductChunks } from "../../knowledge/product-search-v2.js";
+import { previewProductImage } from "../../knowledge/product-image-delivery.js";
+import { describeProductImage } from "../../knowledge/product-image-vision.js";
+import { BackfillUnavailable, enqueueImageBackfill, latestImageBackfill } from "../../knowledge/product-image-backfill.js";
 import { publicSourceLocation } from "../../knowledge/source-display.js";
 import { enqueueCandidateInsight, getCandidateInsightJob } from "../../knowledge/candidate-worker.js";
 import { WikiService, WIKI_PAGE_STATUSES } from "../../knowledge/wiki.js";
@@ -280,10 +283,15 @@ async function canReadImportRun(reply:FastifyReply, store:ReturnType<typeof getK
   return (await visibleImportRuns(reply,store,userId,[row])).length > 0;
 }
 
-async function listVisibleImportRuns(reply:FastifyReply,store:ReturnType<typeof getKnowledgeStore>,userId:number,limit:number,offset:number) {
-  const rows=store.db.prepare("SELECT id,status,imported,skipped,failed,started_at,finished_at,source_commit,source_sha256,batch_metadata_json FROM knowledge_ingest_runs ORDER BY started_at DESC,id").all() as KnowledgeRow[];
+async function listVisibleImportRuns(reply:FastifyReply,store:ReturnType<typeof getKnowledgeStore>,userId:number,limit:number,offset:number,withImageActions = false) {
+  const rows=store.db.prepare("SELECT id,status,imported,skipped,failed,started_at,finished_at,source_commit,source_sha256,batch_metadata_json,source_root IS NOT NULL AS has_source FROM knowledge_ingest_runs ORDER BY started_at DESC,id").all() as KnowledgeRow[];
   const visible=await visibleImportRuns(reply,store,userId,rows);
-  return {runs:visible.slice(offset,offset+limit).map(({batch_metadata_json:_metadata,...row})=>row),page:{limit,offset,total:visible.length}};
+  const runs = visible.slice(offset,offset+limit).map(({batch_metadata_json,has_source,...row}) => {
+    if (!withImageActions) return row;
+    const kind = safeRows(() => JSON.parse(String(batch_metadata_json ?? "{}")).classification, "unknown");
+    return { ...row, canBackfillImages: !!has_source && (!kind || kind === "product") && ["succeeded", "partial"].includes(String(row.status)) };
+  });
+  return {runs,page:{limit,offset,total:visible.length}};
 }
 
 function scopedWorkSessions(store = getKnowledgeStore()): WorkSessionService {
@@ -1382,10 +1390,39 @@ export async function knowledgeRoutes(app: FastifyInstance) {
 
   app.get("/api/knowledge/product-documents/:id", { onRequest: [app.authenticate] }, async (request, reply) => {
     try {
-      const document=await readPublicProduct(getKnowledgeStore(),{documentId:String((request.params as {id:string}).id),chunkId:queryValue(request.query as Record<string,unknown>,"chunkId")});
+      const query = request.query as Record<string,unknown>;
+      const document=await readPublicProduct(getKnowledgeStore(),{documentId:String((request.params as {id:string}).id),chunkId:queryValue(query,"chunkId"),
+        imageMode: query.imageMode === "refs" ? "refs" : undefined, imageOffset: parseBoundedInt(query.imageOffset,0,0,10000) });
       if (!knowledgeUserEnabled(request.user.id)) return reply.status(403).send({ error: "Product Knowledge access denied" });
       return reply.send({document,sections:[]});
     }catch(error){return sendError(reply,error,error instanceof WeKnoraError?503:404);}
+  });
+
+  app.get("/api/knowledge/product-documents/:id/images/:imageId/preview", { onRequest: [app.authenticate] }, async (request, reply) => {
+    const { id, imageId } = request.params as { id: string; imageId: string };
+    const store = getKnowledgeStore();
+    try {
+      const doc = await readPublicProduct(store, { documentId: id, imageMode: "refs", imageIds: [imageId] });
+      const preview = await previewProductImage(store, doc);
+      if (!knowledgeUserEnabled(request.user.id)) return reply.status(403).send({ error: "Product Knowledge access denied" });
+      return reply.header("Cache-Control","private, no-store").type(preview.mimeType).send(Buffer.from(preview.data,"base64"));
+    } catch { return reply.status(404).send({ error: "Image preview unavailable" }); }
+  });
+
+  app.post("/api/knowledge/product-documents/:id/images/:imageId/describe", { onRequest: [app.authenticate] }, async (request, reply) => {
+    if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
+    const body = z.object({ providerId: z.string().trim().min(1).max(200) }).strict().safeParse(request.body);
+    if (!body.success) return reply.status(400).send({ error: "A vision provider is required" });
+    const { id, imageId } = request.params as { id: string; imageId: string };
+    const assertAdmin = () => {
+      const actor = db.select({ active: users.accountStatus, admin: users.isAdmin }).from(users).where(eq(users.id, request.user.id)).get();
+      if (actor?.active !== "active" || !actor.admin) throw new Error("Administrator access is required");
+    };
+    const store = getKnowledgeStore();
+    try {
+      return reply.header("Cache-Control","no-store").send(await describeProductImage(store, managedProviderRegistry(store),
+        { actorId: request.user.id, documentId: id, imageId, providerId: body.data.providerId, assertAdmin }));
+    } catch { return reply.status(409).send({ error: "Unable to describe this image. Check image access and the vision provider." }); }
   });
 
   app.post("/api/knowledge/product-documents/import", { onRequest: [app.authenticate] }, async (request, reply) => {
@@ -1405,7 +1442,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
 
   app.get("/api/knowledge/product-documents/imports", { onRequest: [app.authenticate] }, async (request, reply) => {
     const store = getKnowledgeStore(); const query = request.query as Record<string, unknown>; const limit = parseBoundedInt(query.limit, 100, 1, 500); const offset = parseBoundedInt(query.offset, 0, 0, 1_000_000);
-    return reply.send(await listVisibleImportRuns(reply,store,request.user.id,limit,offset));
+    return reply.send(await listVisibleImportRuns(reply,store,request.user.id,limit,offset,true));
   });
 
   app.get("/api/knowledge/product-documents/imports/:id", { onRequest: [app.authenticate] }, async (request, reply) => {
@@ -1426,6 +1463,33 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     if (sourceProjectId ? !canReadProject(request.user.id,String(sourceProjectId)) : !knowledgeUserEnabled(request.user.id)) return reply.status(404).send({error:"Ingest job not found"});
     const {payload_json:_payload,...safeRow}=row;
     return reply.send({ job: { ...safeRow, result: row.result_json ? safeRows(() => JSON.parse(String(row.result_json)), undefined) : undefined } });
+  });
+
+  app.route({
+    method: ["GET", "POST"], url: "/api/knowledge/product-documents/imports/:id/backfill-images",
+    onRequest: [app.authenticate],
+    async handler(request, reply) {
+      reply.header("Cache-Control", "no-store");
+      const actorId = request.user.id;
+      const actor = db.select({ active: users.accountStatus, admin: users.isAdmin }).from(users).where(eq(users.id, actorId)).get();
+      if (!request.user.isAdmin || !actor?.admin || actor.active !== "active") return reply.status(403).send({ error: "Administrator access is required" });
+      const { id } = request.params as { id: string };
+      const store = getKnowledgeStore();
+      if (!store.db.prepare("SELECT 1 FROM knowledge_ingest_runs WHERE id=?").get(id)) return reply.status(404).send({ error: "Import not found" });
+      if (request.method === "GET") return reply.send({ job: latestImageBackfill(store, id, actorId) });
+      const input = z.discriminatedUnion("action", [
+        z.object({ action: z.literal("scan") }).strict(),
+        z.object({ action: z.literal("apply"), scanId: z.string().uuid() }).strict(),
+      ]).safeParse(request.body);
+      if (!input.success) return reply.status(400).send({ error: "Choose scan or provide a completed scan ID to apply." });
+      try {
+        const job = replayOrRun(store, actorId, "product-documents:backfill-images", idempotencyKey(request),
+          () => enqueueImageBackfill(store, id, actorId, input.data), { id, ...input.data });
+        return reply.status(202).send({ job });
+      } catch (error) {
+        return reply.status(409).send({ error: error instanceof BackfillUnavailable ? error.message : "Unable to queue image backfill. Refresh and try again." });
+      }
+    },
   });
 
   app.post("/api/knowledge/product-documents/imports/:id/retry", { onRequest: [app.authenticate] }, async (request, reply) => {
@@ -1695,7 +1759,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
   app.post("/api/knowledge/providers/managed/:id/configure", { onRequest: [app.authenticate], bodyLimit: 16384 }, async (request, reply) => {
     if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
     const body = providerConnectionSchema.extend({
-      kind: z.enum(["embedding", "rerank", "wiki_llm", "candidate_llm"]),
+      kind: z.enum(["embedding", "rerank", "wiki_llm", "candidate_llm", "vision_llm"]),
       provider: z.string().trim().min(1).max(100), modelId: z.string().min(1).max(200),
     }).safeParse(request.body);
     const id = z.string().trim().min(1).max(200).safeParse((request.params as { id: string }).id);
@@ -1715,7 +1779,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
   app.get("/api/knowledge/providers/managed/reindex", { onRequest: [app.authenticate] }, async (_request, reply) => reply.send({ jobs: managedProviderRegistry().pendingReindex() }));
   app.put("/api/knowledge/providers/managed/:id", { onRequest: [app.authenticate] }, async (request, reply) => {
     if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
-    const body = z.object({ kind: z.enum(["embedding", "rerank", "wiki_llm", "candidate_llm"]), provider: z.string().min(1).max(100), baseUrl: z.string().url().optional(), modelId: z.string().min(1).max(200), dimensions: z.number().int().positive().optional(), batchSize: z.number().int().positive().optional(), timeoutMs: z.number().int().min(100).max(120000).optional(), concurrency: z.number().int().min(1).max(100).optional(), maxRetries: z.number().int().min(0).max(10).optional(), dataResidency: z.string().max(100).optional(), secretRef: z.string().max(500).optional(), quota: z.object({ maxCalls: z.number().int().min(1).max(1_000_000), windowMs: z.number().int().min(1_000).max(86_400_000) }).optional() }).safeParse(request.body ?? {});
+    const body = z.object({ kind: z.enum(["embedding", "rerank", "wiki_llm", "candidate_llm", "vision_llm"]), provider: z.string().min(1).max(100), baseUrl: z.string().url().optional(), modelId: z.string().min(1).max(200), dimensions: z.number().int().positive().optional(), batchSize: z.number().int().positive().optional(), timeoutMs: z.number().int().min(100).max(120000).optional(), concurrency: z.number().int().min(1).max(100).optional(), maxRetries: z.number().int().min(0).max(10).optional(), dataResidency: z.string().max(100).optional(), secretRef: z.string().max(500).optional(), quota: z.object({ maxCalls: z.number().int().min(1).max(1_000_000), windowMs: z.number().int().min(1_000).max(86_400_000) }).optional() }).safeParse(request.body ?? {});
     if (!body.success) return reply.status(400).send({ error: "Invalid provider configuration", details: body.error.issues });
     try { const provider = managedProviderRegistry().upsert({ ...body.data, id: String((request.params as { id: string }).id), actorId: request.user.id }); return reply.send({ provider }); } catch (error) { return sendError(reply, error, 400); }
   });
@@ -2240,7 +2304,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     app.post(`/api/knowledge/weknora/documents/:id/${action}`, { onRequest: [app.authenticate] }, async (request, reply) => { if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" }); const writer = { upsertDocument: async () => ({ externalDocumentId: "unused" }) }; const ingestor = new WeKnoraIngestor(getKnowledgeStore(), writer); try { const id = String((request.params as { id: string }).id); return reply.send({ document: action === "publish" ? ingestor.publish(id, request.user.id) : ingestor.deprecate(id, request.user.id) }); } catch (error) { return sendError(reply, error, 400); } });
   }
   app.post("/api/knowledge/search", { onRequest: [app.authenticate] }, async (request, reply) => {
-    const body = z.object({ query: z.string().min(1), productVersion: z.string().optional(), solution: z.string().optional(), module: z.string().optional(), language: z.string().optional(), limit: z.number().int().min(1).max(100).optional() }).strict().safeParse(request.body ?? {});
+    const body = z.object({ query: z.string().min(1), productVersion: z.string().optional(), solution: z.string().optional(), module: z.string().optional(), language: z.string().optional(), limit: z.number().int().min(1).max(100).optional(), imageMode: z.enum(["refs","none"]).optional() }).strict().safeParse(request.body ?? {});
     if (!body.success) return reply.status(400).send({ error: "Invalid Product Knowledge search" });
     try {
       const result = await searchPublicProductChunks(getKnowledgeStore(), body.data);

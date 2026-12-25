@@ -1,0 +1,235 @@
+import test, { type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { zipSync } from "fflate";
+import sharp from "sharp";
+import { KnowledgeStore } from "../src/knowledge/store.js";
+import { backfillProductImages, importKnowledgeProducts, importKnowledgeProductsAsync } from "../src/knowledge/knowledge-products.js";
+import { readPublicProduct, searchPublicProductChunks } from "../src/knowledge/product-search-v2.js";
+import { issueImageDownload, downloadProductImage, previewProductImages } from "../src/knowledge/product-image-delivery.js";
+
+const hash = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
+const picture = (width: number, height = 80) => sharp({ create: { width, height, channels: 3, background: "#296ba1" } });
+function fixture(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), "relay-figures-"));
+  const docs = join(root, "docs");
+  mkdirSync(docs);
+  const store = new KnowledgeStore({ dbPath: join(root, "knowledge.db") });
+  t.after(() => { store.close(); rmSync(root, { force: true, recursive: true }); });
+  const publish = (id: string) => store.db.prepare("INSERT INTO knowledge_product_classifications(document_id,classification,updated_at) VALUES(?,'product','now')").run(id);
+  return { root, docs, store, publish };
+}
+
+test("nested help archives retain separate high-resolution and inline references after cleanup, scoped to a section", async t => {
+  const { root, store, publish } = fixture(t);
+  const archive = join(root, "docs.zip");
+  const source = '<h1>Guide</h1><h2>Setup</h2><p>Calibrate settings.</p>' +
+    '<a href="../Images/Dialog (large).png"><img src="../Images/thumb.png" alt="Settings window"></a>' +
+    '<h2>Export</h2><p>Exportable records</p><table><tr><td rowspan="2"><img src="../Images/another.jpg" alt="Export menu"></td></tr></table>';
+  const full = await picture(1600, 900).png().toBuffer();
+  writeFileSync(archive, zipSync({ "manual.zip": zipSync({
+    "Help/demo.htm": Buffer.from(source), "Images/Dialog (large).png": full,
+    "Images/thumb.png": await picture(180).png().toBuffer(), "Images/another.jpg": await picture(220).jpeg().toBuffer(),
+  }) }));
+  const imported = await importKnowledgeProductsAsync(store, { root: archive, sampleManagerVersion: "21.3" });
+  assert.equal(imported.imported, 1, JSON.stringify(imported.errors));
+  assert.deepEqual(imported.images, { linked: 3, skipped: 0 });
+  assert.ok(!readdirSync(root).some(file => file.includes("expanded")));
+  const documentId = imported.documents[0];
+  await assert.rejects(readPublicProduct(store, { documentId, imageMode: "refs" }), /denied/);
+  publish(documentId);
+  const legacy = await readPublicProduct(store, { documentId });
+  assert.equal("images" in legacy, false);
+  const found = await searchPublicProductChunks(store, { query: "Calibrate", imageMode: "refs" });
+  const ref = found.references[0];
+  assert.deepEqual(ref.images?.map(i => [i.variant, i.width, i.sectionPath]), [["linked", 1600, "Guide / Setup"], ["inline", 180, "Guide / Setup"]]);
+  assert.equal(JSON.stringify(found).includes(full.toString("base64")), false);
+  const chunkId = String(ref.chunkId);
+  const imageIds = [ref.images![0].imageId];
+  const doc = await readPublicProduct(store, { documentId, chunkId, imageMode: "refs", imageIds });
+  assert.equal(doc.images![0].caption, "Settings window");
+  const preview = await previewProductImages(store, doc);
+  assert.ok(preview[0]);
+  const meta = await sharp(Buffer.from(preview[0].data, "base64")).metadata();
+  assert.deepEqual([meta.width, meta.height], [1280, 720]);
+  const exported = (await searchPublicProductChunks(store, { query: "Exportable", imageMode: "refs" })).references[0];
+  assert.equal(exported.images![0].mimeType, "image/jpeg");
+  await assert.rejects(readPublicProduct(store, { documentId, chunkId: String(exported.chunkId), imageMode: "refs", imageIds }), /not found/);
+  const download = issueImageDownload(store, { id: 7, tokenDbId: 4 }, doc);
+  const id = download.downloadUrl.split("/").at(-1)!;
+  const get = () => downloadProductImage(store, id, download.token, (actor, token) => assert.deepEqual([actor, token], [7,4]));
+  assert.deepEqual((await get()).bytes, full);
+  assert.equal(download.sha256, hash(full));
+  store.db.prepare("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id=?").run(documentId);
+  await assert.rejects(get(), /denied/);
+});
+
+test("re-import detects image-only edits without changing text chunks, and ignores unsafe, unreferenced and literal targets", async t => {
+  const { root, docs, store, publish } = fixture(t);
+  const input = { root: docs, sampleManagerVersion: "21.3" };
+  const image = await picture(156).png().toBuffer();
+  writeFileSync(join(root, "outside.png"), image);
+  writeFileSync(join(docs, "inside.png"), image);
+  writeFileSync(join(docs, "small.png"), await picture(14, 14).png().toBuffer());
+  writeFileSync(join(docs, "bad.png"), "a file that is not a valid png");
+  writeFileSync(join(docs, "empty.png"), Buffer.concat([image.subarray(0, 33), image.subarray(-12)]));
+  writeFileSync(join(docs, "demo.md"), [
+    "# First", "![outside](%2e%2e/outside.png)", "![net](https://example.org/inside.png)", "![icon](small.png)",
+    "![invalid](bad.png)", "![No pixels](empty.png)", "~~~markdown", "![literal](inside.png)", "~~~", "![First](inside.png)",
+    "## Second", "![Second][target]", "", "[target]: inside.png",
+  ].join("\n"));
+  const report = importKnowledgeProducts(store, input);
+  assert.deepEqual(report.images, { linked: 2, skipped: 5 });
+  const documentId = report.documents[0];
+  publish(documentId);
+  const read = () => readPublicProduct(store, { documentId, imageMode: "refs" });
+  const before = await read();
+  assert.deepEqual(before.images?.map(img => img.caption), ["First", "Second"]);
+  const count = () => store.db.prepare("SELECT count(*) AS n FROM knowledge_image_blobs").get();
+  assert.deepEqual(count(), { n: 1 });
+  const chunks = () => store.db.prepare("SELECT id,content_sha256 FROM knowledge_chunks ORDER BY id").all();
+  const original = chunks();
+  const old = before.images![0].imageId;
+  const transfer = issueImageDownload(store, { id: 1, tokenDbId: 1 }, { ...before, images: [before.images![0]] });
+  assert.equal(importKnowledgeProducts(store, input).unchanged, 1);
+  assert.equal((await read()).images![0].imageId, old);
+  writeFileSync(join(docs, "inside.png"), await picture(834).png().toBuffer());
+  assert.equal(importKnowledgeProducts(store, input).unchanged, 1);
+  assert.notEqual((await read()).images![0].imageId, old);
+  await assert.rejects(readPublicProduct(store, { documentId, imageMode: "refs", imageIds: [old] }), /not found/);
+  await assert.rejects(downloadProductImage(store, transfer.downloadUrl.split("/").at(-1)!, transfer.token, () => {}), /denied/);
+  assert.deepEqual(chunks(), original);
+  assert.deepEqual(count(), { n: 1 });
+});
+
+test("dry-run and idempotent backfill require matching version and original hashed page, and never reindex it", async t => {
+  const { docs, store, publish } = fixture(t);
+  const html = join(docs, "form.htm");
+  const body = "<h1>Form</h1><img src='form.png' alt='Sample login'>";
+  writeFileSync(html, body);
+  const doc = importKnowledgeProducts(store, { root: docs, sampleManagerVersion: "21.3", idempotencyKey: "old" }).documents[0];
+  publish(doc);
+  const state = () => store.db.prepare("SELECT id,content_sha256 FROM knowledge_chunks").all();
+  const previous = state();
+  writeFileSync(join(docs, "form.png"), await picture(600).png().toBuffer());
+  const options = { root: docs, version: "21.3" };
+  assert.equal((await backfillProductImages(store, { ...options, version: "21.1" })).matched, 0);
+  writeFileSync(html, body + "changed");
+  assert.equal((await backfillProductImages(store, options)).matched, 0);
+  writeFileSync(html, body);
+  assert.equal((await backfillProductImages(store, options)).linked, 1);
+  const refs = async () => (await readPublicProduct(store, { documentId: doc, imageMode: "refs" })).images;
+  assert.deepEqual(await refs(), []);
+  assert.equal((await backfillProductImages(store, { ...options, apply: true })).linked, 1);
+  assert.equal((await refs())!.length, 1);
+  assert.equal((await backfillProductImages(store, { ...options, apply: true })).existing, 1);
+  assert.deepEqual(state(), previous);
+});
+
+test("WeKnora requires a verified version, digest and unambiguous span even when two sections repeat a step", async t => {
+  const { docs, store, publish } = fixture(t);
+  const body = "# First 😀\nCalibrate\n![one](a.png)\n\n# Second\nCalibrate\n![two](a.png)";
+  writeFileSync(join(docs, "guide.md"), body);
+  writeFileSync(join(docs, "a.png"), await picture(500).png().toBuffer());
+  const id = importKnowledgeProducts(store, { root: docs, sampleManagerVersion: "21.3" }).documents[0];
+  publish(id);
+  store.db.prepare("INSERT INTO knowledge_integration_settings(key,value,updated_at) VALUES ('product_provider','weknora','now')").run();
+  store.db.prepare("INSERT INTO knowledge_weknora_documents(id,external_document_id,external_knowledge_base_id,external_chunk_ids_json,title,normalized_content_sha256,raw_sha256,parser_version,product_version,status,idempotency_key,created_at,updated_at,upstream_verified_at,upstream_parse_status) VALUES ('mapped','external','kb',?,'Guide',?,?,'html-3','21.3','published','test','now','now','now','completed')")
+    .run(JSON.stringify(["engine-chunk"]), hash(body), hash(body));
+  store.db.prepare("INSERT INTO knowledge_migrations(id,kind,status,idempotency_key,source_manifest_json,created_at,updated_at,published_at) VALUES ('test','product_knowledge','published','test','{}','now','now','now')").run();
+  store.db.prepare("INSERT INTO knowledge_migration_documents(migration_id,local_document_id,document_id,idempotency_key,status,created_at,updated_at) VALUES ('test',?,'mapped','test','published','now','now')").run(id);
+  let content = "Calibrate";
+  const start = [...body.slice(0, body.lastIndexOf(content))].length;
+  const locators: any[] = [];
+  const control = { knowledgeBaseId: "kb", client: {
+    search: async () => ({ references: [{ documentId: "external", chunkId: "engine-chunk" }] }),
+    getChunk: async () => ({ documentId: "external", chunkId: "engine-chunk", content, sourceLocators: locators, indexStatus: "ready" }),
+  }} as any;
+  const get = () => readPublicProduct(store, { documentId: id, chunkId: "engine-chunk", imageMode: "refs" }, control);
+  assert.deepEqual((await get()).images, []);
+  locators.push({ type: "text", start, end: start + content.length });
+  const found = await searchPublicProductChunks(store, { query: "Calibrate", imageMode: "refs" }, control);
+  assert.deepEqual(found.references[0].images?.map(i => i.caption), ["two"]);
+  assert.deepEqual((await get()).images, found.references[0].images);
+  content = "# Second";
+  assert.deepEqual((await get()).images, [], "a contradictory locator must not select even unique text");
+  locators.length = 0;
+  assert.deepEqual((await get()).images?.map(i => i.caption), ["two"]);
+  const getChunk = control.client.getChunk;
+  control.client.getChunk = async () => {
+    const chunk = await getChunk();
+    store.db.prepare("UPDATE knowledge_weknora_documents SET product_version='21.2' WHERE id='mapped'").run();
+    return chunk;
+  };
+  await assert.rejects(get(), /publication changed during read/);
+  store.db.prepare("UPDATE knowledge_weknora_documents SET product_version='21.3' WHERE id='mapped'").run();
+  await assert.rejects(searchPublicProductChunks(store, { query: "Second", imageMode: "refs" }, control), /publication changed during search/);
+  control.client.getChunk = getChunk;
+  assert.deepEqual((await get()).images, []);
+  store.db.prepare("UPDATE knowledge_weknora_documents SET product_version='21.3' WHERE id='mapped'").run();
+  store.db.prepare("UPDATE knowledge_weknora_documents SET raw_sha256='wrong' WHERE id='mapped'").run();
+  assert.deepEqual((await get()).images, []);
+});
+
+test("repeated occurrences are paged independently, search deduplicates within a chunk and IDs cannot cross versions", async t => {
+  const { docs, store, publish } = fixture(t);
+  const path = join(docs, "guide.md");
+  writeFileSync(path, "# Calibration\n" + Array.from({ length: 22 }, (_, n) => "![Panel " + n + "](panel.png)").join("\n") +
+    "\n# Unrelated\nOther content");
+  const ids: string[] = [];
+  for (const version of ["21.2","21.3"]) {
+    writeFileSync(join(docs, "panel.png"), await picture(version === "21.2" ? 200 : 500).png().toBuffer());
+    const id = importKnowledgeProducts(store, { root: docs, sampleManagerVersion: version }).documents[0];
+    publish(id); ids.push(id);
+  }
+  const input = { documentId: ids[1], imageMode: "refs" as const };
+  const page = await readPublicProduct(store, input);
+  assert.equal(page.imageCount, 22);
+  assert.equal(page.images?.length, 20);
+  const last = await readPublicProduct(store, { ...input, imageOffset: 20 });
+  assert.deepEqual(last.images?.map(item => item.caption), ["Panel 20", "Panel 21"]);
+  const ref = (await searchPublicProductChunks(store, { query: "Panel", productVersion: "21.3", imageMode: "refs" })).references[0];
+  assert.deepEqual(ref.images?.map(item => item.width), [500]);
+  assert.equal(ref.imageCount, 22);
+  await assert.rejects(readPublicProduct(store, { ...input, documentId: ids[0], imageIds: [ref.images![0].imageId] }), /not found/);
+  const empty = (await searchPublicProductChunks(store, { query: "Unrelated", productVersion: "21.3", imageMode: "refs" })).references[0];
+  assert.deepEqual(empty.images, []);
+});
+
+test("local offsets keep split Markdown images and nearby steps in their original section", async t => {
+  const { docs, store, publish } = fixture(t);
+  const first = "# 操作 😀\n执行".padEnd(1995, "字") + "![操作窗口](panel.png)";
+  const next = "\n继续提交\n![确认窗口](other.png)\n";
+  const body = first + next + "值".repeat(1400) + "\n![远处窗口](panel.png)\n# 另一小节\n无图";
+  writeFileSync(join(docs, "guide.md"), body);
+  writeFileSync(join(docs, "panel.png"), await picture(230).png().toBuffer());
+  writeFileSync(join(docs, "other.png"), await picture(240).png().toBuffer());
+  const documentId = importKnowledgeProducts(store, { root: docs, sampleManagerVersion: "21.3" }).documents[0];
+  publish(documentId);
+  const refs = async (ordinal: number) => {
+    const doc = await readPublicProduct(store, { documentId, chunkId: documentId + ":chunk:" + ordinal, imageMode: "refs" });
+    return doc.images!.map(i => [i.caption, i.relation]);
+  };
+  assert.deepEqual(await refs(0), [["操作窗口", "inline"], ["确认窗口", "nearby"]]);
+  assert.deepEqual(await refs(1), [["操作窗口", "inline"], ["确认窗口", "inline"], ["远处窗口", "inline"]]);
+  assert.deepEqual(await refs(2), []);
+});
+
+test("dry run preserves a pre-existing extraction directory and removes only new temporary folders", async t => {
+  const { root, store } = fixture(t);
+  const file = join(root, "source.zip");
+  writeFileSync(file, zipSync({ "manual.md": Buffer.from("instructions") }));
+  const collision = file + ".expanded-" + hash(file).slice(0, 12);
+  mkdirSync(collision);
+  const sentinel = join(collision, "manual.md");
+  writeFileSync(sentinel, "existing");
+  await assert.rejects(backfillProductImages(store, { root: file, version: "21.3" }), /EEXIST/);
+  assert.equal(readFileSync(sentinel, "utf8"), "existing");
+  const bad = join(root, "unsafe.zip");
+  writeFileSync(bad, zipSync({ "../outside.png": await picture(140).png().toBuffer() }));
+  await assert.rejects(backfillProductImages(store, { root: bad, version: "21.3" }), /escapes/);
+  assert.ok(!readdirSync(root).some(entry => entry.startsWith("unsafe.zip.expanded-") || entry === "outside.png"));
+});

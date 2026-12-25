@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, rmSync, openSync, closeSync, readSync, writeSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, rmSync, openSync, closeSync, readSync, writeSync, unlinkSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { extname, join, relative, resolve, sep } from "node:path";
 import { Unzip, UnzipInflate } from "fflate";
@@ -9,6 +9,7 @@ import type { KnowledgeStore } from "./store.js";
 import type { KnowledgeDocument } from "./domain.js";
 import { parseHelpHtml, parseToc, parsePdfBytes, type ParsedHelpHtml } from "./parsers.js";
 import { resolveChmExtractor, chmExtractionArguments } from "./chm-extractor.js";
+import { IMAGE_EXTENSIONS, MAX_IMAGE_BYTES, refreshProductImages, type ProductImageImportStats } from "./product-image-import.js";
 import { extractProductGraph, persistProductGraph } from "./product-graph.js";
 import { loadProductDocumentDomainObject, productDocumentEngineView, productDocumentPublicView } from "./product-document.js";
 
@@ -42,6 +43,7 @@ export interface ProductDocumentImportReport {
   deprecated: number;
   failed: number;
   parsing?: { pdfFiles: number; chmArchives: number; chmHtmlFiles: number; zipArchives: number };
+  images?: ProductImageImportStats;
   warnings: string[];
   errors: Array<{ path: string; error: string }>;
   documents: string[];
@@ -106,7 +108,8 @@ function files(root: string): string[] {
   if (statSync(root).isFile()) return [root];
   for (const entry of readdirSync(root)) {
     const path = join(root, entry);
-    const info = statSync(path);
+    const info = lstatSync(path);
+    if (info.isSymbolicLink()) continue;
     if (info.isDirectory()) result.push(...files(path));
     else if (SUPPORTED.has(extname(entry).toLowerCase()) || (extname(entry).toLowerCase() === ".js" && /(?:^|[\\/])(?:_toc|Data[\\/]Tocs)(?:[\\/]|$)/i.test(relative(root, path)))) result.push(path);
   }
@@ -184,12 +187,20 @@ function loadManifest(root: string, explicit?: string): { defaults: ManifestRule
   const documents = Array.isArray(parsed?.documents) ? parsed?.documents : [];
   return { defaults, rules: documents.filter((value): value is ManifestRule => Boolean(value && typeof value === "object")) };
 }
-function expandZip(path: string, budget = { bytes: 0, entries: 0 }): string {
+function extractionDirectory(path: string, expanded: string[]) {
+  // These names are part of existing document identities. Never adopt or
+  // clean up an extraction directory owned by a user or another import.
+  const output = `${path}.expanded-${sha256(path).slice(0, 12)}`;
+  mkdirSync(output);
+  expanded.push(output);
+  return output;
+}
+
+function expandZip(path: string, expanded: string[], budget: { bytes: number; entries: number }): string {
   // ZIP byte buffers live outside V8's heap. Release the previous archive's
   // buffers before opening the next one in a memory-limited worker.
   global.gc?.();
-  const output = `${path}.expanded-${sha256(path).slice(0, 12)}`;
-  mkdirSync(output, { recursive: true });
+  const output = extractionDirectory(path, expanded);
   const root = resolve(output);
   const handles = new Set<number>();
   const unzip = new Unzip((file) => {
@@ -197,10 +208,13 @@ function expandZip(path: string, budget = { bytes: 0, entries: 0 }): string {
     if (budget.entries > 150_000) throw new Error("ZIP exceeds entry limit");
     const entry = file.name.replaceAll("\\", "/");
     const target = resolve(output, entry);
-    if (entry.includes("\0") || /^[a-z]:/i.test(entry) || (target !== root && !target.startsWith(root + sep))) throw new Error(`ZIP entry escapes extraction root: ${entry}`);
+    if (entry === "./") return;
+    if (entry.includes("\0") || entry.includes(":") || entry.startsWith("/") || !target.startsWith(root + sep)) throw new Error(`ZIP entry escapes extraction root: ${entry}`);
     const entryExt = extname(entry).toLowerCase();
     const isToc = entryExt === ".js" && /(?:^|\/)(?:_toc|Data\/Tocs)(?:\/|$)/i.test(entry);
-    if (entry.endsWith("/") || (![...SUPPORTED, ".zip", ".yaml", ".yml"].includes(entryExt) && !isToc)) return;
+    const image = IMAGE_EXTENSIONS.has(entryExt);
+    if (entry.endsWith("/") || (!image && ![...SUPPORTED, ".zip", ".yaml", ".yml"].includes(entryExt) && !isToc)) return;
+    if (image && (file.originalSize ?? 0) > MAX_IMAGE_BYTES) return;
     if ((file.originalSize ?? 0) > 512 * 1024 ** 2) throw new Error("ZIP entry exceeds size limit");
     mkdirSync(join(target, ".."), { recursive: true });
     const fd = openSync(target, "w"); handles.add(fd);
@@ -209,9 +223,10 @@ function expandZip(path: string, budget = { bytes: 0, entries: 0 }): string {
       if (error) throw error;
       budget.bytes += data.length; written += data.length;
       if (budget.bytes > 2 * 1024 ** 3 || written > 512 * 1024 ** 2) throw new Error("ZIP exceeds extraction limits");
+      const tooLarge = image && written > MAX_IMAGE_BYTES;
       let offset = 0;
-      while (offset < data.length) offset += writeSync(fd, data, offset, data.length - offset);
-      if (final) { closeSync(fd); handles.delete(fd); }
+      while (!tooLarge && offset < data.length) offset += writeSync(fd, data, offset, data.length - offset);
+      if (final) { closeSync(fd); handles.delete(fd); if (tooLarge) unlinkSync(target); }
     };
     file.start();
   });
@@ -238,55 +253,138 @@ function expandNestedZips(root: string, expanded: string[], depth = 0, budget = 
     const path = join(root, entry.name);
     if (entry.isDirectory() && !entry.name.includes(".expanded-")) expandNestedZips(path, expanded, depth, budget);
     else if (entry.isFile() && extname(path).toLowerCase() === ".zip") {
-      const output = `${path}.expanded-${sha256(path).slice(0, 12)}`; expanded.push(output); expandZip(path, budget);
+      const output = expandZip(path, expanded, budget);
       expandNestedZips(output, expanded, depth + 1, budget);
     }
   }
 }
-function expandChm(path: string): string | undefined {
-  const output = `${path}.expanded-${sha256(path).slice(0, 12)}`; mkdirSync(output, { recursive: true });
+function expandChm(path: string, expanded: string[]): string | undefined {
+  const output = extractionDirectory(path, expanded);
   const extractor = resolveChmExtractor();
   const args = chmExtractionArguments(extractor, output, path);
   try { execFileSync(extractor, args, { timeout: 120_000, stdio: "ignore", windowsHide: true }); return files(output).some((file) => /\.html?$/i.test(file)) ? output : undefined; }
-  catch { rmSync(output, { recursive: true, force: true }); return undefined; }
+  catch { return undefined; }
 }
 
-interface PreparedProductSource { root: string; inputFiles: string[]; }
+interface PreparedProductSource { root: string; inputFiles: string[]; expanded: string[]; warnings: string[]; }
 
-/** Expand the actual archive entry point before PDF parsing, then reuse the same persisted source identities. */
-export async function importKnowledgeProductsAsync(store: KnowledgeStore, options: ProductDocumentImportOptions): Promise<ProductDocumentImportReport> {
-  let root = resolve(options.root);
+function imageRoot(file: string, root: string, expanded: string[]): string {
+  let boundary = root;
+  for (const item of expanded) {
+    if (item.length > boundary.length && file.startsWith(item + sep)) boundary = item;
+  }
+  return boundary;
+}
+
+function openProductSource(source: string, expanded: string[]) {
+  let root = resolve(source);
+  if (lstatSync(root).isSymbolicLink()) throw new Error("Product source must not be a symbolic link");
+  const budget = { bytes: 0, entries: 0 };
+  if (statSync(root).isFile() && extname(root).toLowerCase() === ".zip") root = expandZip(root, expanded, budget);
+  return { root, expanded, budget };
+}
+
+function prepareProductSource({ root, expanded, budget }: ReturnType<typeof openProductSource>, allowMissingChm = false) {
+  expandNestedZips(root, expanded, 0, budget);
+  const parsing = { pdfFiles: 0, chmArchives: 0, chmHtmlFiles: 0, zipArchives: expanded.length };
+  const inputFiles = files(root);
+  const warnings: string[] = [];
+  for (const path of inputFiles.filter(path => extname(path).toLowerCase() === ".chm")) {
+    const extracted = expandChm(path, expanded);
+    if (!extracted) {
+      if (!allowMissingChm) throw new Error("CHM extraction failed; configure RELAY_CHM_EXTRACTOR with 7zz or the native Windows help extractor");
+      warnings.push(`${path}: CHM extraction unavailable; metadata-only placeholder retained`);
+      continue;
+    }
+    const extractedFiles = files(extracted);
+    inputFiles.push(...extractedFiles);
+    parsing.chmArchives++;
+    parsing.chmHtmlFiles += extractedFiles.filter(file => /\.html?$/i.test(file)).length;
+  }
+  return { root, inputFiles, expanded, warnings, parsing };
+}
+
+async function withProductSource<T>(source: string, use: (input: ReturnType<typeof prepareProductSource>) => Promise<T>): Promise<T> {
   const expanded: string[] = [];
   try {
-    if (statSync(root).isFile() && extname(root).toLowerCase() === ".zip") {
-      const destination = `${root}.expanded-${sha256(root).slice(0, 12)}`;
-      expanded.push(destination); root = expandZip(root);
-    }
-    expandNestedZips(root, expanded);
-    const parsing = { pdfFiles: 0, chmArchives: 0, chmHtmlFiles: 0, zipArchives: expanded.length };
-    const inputFiles = files(root);
-    for (const path of inputFiles.filter(path => extname(path).toLowerCase() === ".chm")) {
-      const extracted = expandChm(path);
-      if (!extracted) throw new Error("CHM extraction failed; configure RELAY_CHM_EXTRACTOR with 7zz or the native Windows help extractor");
-      expanded.push(extracted); const extractedFiles = files(extracted); inputFiles.push(...extractedFiles);
-      parsing.chmArchives++; parsing.chmHtmlFiles += extractedFiles.filter(file => /\.html?$/i.test(file)).length;
-    }
-    const pdfText: Record<string, string> = {};
-    for (const path of inputFiles.filter(path => extname(path).toLowerCase() === ".pdf")) {
-      const text = await parsePdfBytes(readFileSync(path));
-      if (!text.trim()) throw new Error("PDF contains no extractable text; OCR is required before import");
-      pdfText[path] = text; parsing.pdfFiles++;
-    }
-    return { ...importKnowledgeProducts(store, { ...options, pdfText }, { root, inputFiles }), parsing };
+    return await use(prepareProductSource(openProductSource(source, expanded)));
   } finally {
     for (const path of expanded.reverse()) rmSync(path, { recursive: true, force: true });
   }
 }
 
-export function importKnowledgeProducts(store: KnowledgeStore, options: ProductDocumentImportOptions, prepared?: PreparedProductSource): ProductDocumentImportReport {
-  let root = prepared?.root ?? resolve(options.root);
-  let expanded: string | undefined;
-  if (!prepared && statSync(root).isFile() && extname(root).toLowerCase() === ".zip") { expanded = expandZip(root); root = expanded; }
+/** Expand the actual archive entry point before PDF parsing, then reuse the same persisted source identities. */
+export async function importKnowledgeProductsAsync(store: KnowledgeStore, options: ProductDocumentImportOptions): Promise<ProductDocumentImportReport> {
+  return withProductSource(options.root, async prepared => {
+    const pdfText: Record<string, string> = {};
+    const { inputFiles, parsing } = prepared;
+    for (const path of inputFiles.filter(path => extname(path).toLowerCase() === ".pdf")) {
+      const text = await parsePdfBytes(readFileSync(path));
+      if (!text.trim()) throw new Error("PDF contains no extractable text; OCR is required before import");
+      pdfText[path] = text; parsing.pdfFiles++;
+    }
+    return { ...importPreparedProducts(store, { ...options, pdfText }, prepared.root, () => prepared), parsing };
+  });
+}
+
+type ImageBackfillOptions = { root: string; apply?: boolean } & (
+  { version: string } |
+  { runId: string; checkPlan: (documentId: string, fingerprint: string) => void; progress: (processed: number, total: number) => void }
+);
+
+/** The CLI matches a version. The Web action can only touch members of one recorded batch. */
+export async function backfillProductImages(store: KnowledgeStore, options: ImageBackfillOptions) {
+  return withProductSource(options.root, async ({ root, inputFiles, expanded }) => {
+    const summary = { applied: !!options.apply, matched: 0, unmatched: 0, existing: 0, linked: 0, skipped: 0, failed: 0 };
+    // Nested extraction names contain a digest of the absolute path on the original host.
+    const sourceKey = (path: string, sha: string) => sha + "|" + path.replaceAll("\\", "/").replace(/((?:\.zip|\.chm))\.expanded-[0-9a-f]{12}\//ig, "$1/");
+    const bySource = new Map<string, string | null>();
+    const candidates = store.db.prepare(
+      "SELECT p.id,p.source_path,p.source_sha256 FROM knowledge_product_documents p JOIN knowledge_documents d ON d.id=p.id " +
+      ("runId" in options ? "JOIN knowledge_product_document_items i ON i.document_id=p.id AND i.source_sha256=p.source_sha256 AND i.relative_path=p.source_path " : "") +
+      "JOIN knowledge_product_classifications c ON c.document_id=d.id WHERE c.classification='product' AND d.kind='product_document' " +
+      "AND d.lifecycle IN ('approved','verified') AND d.source_sha256=p.source_sha256 AND " +
+      ("runId" in options ? "i.run_id=?" : "p.version=?")
+    ).all("runId" in options ? options.runId : options.version) as { id: string; source_path: string; source_sha256: string }[];
+    for (const doc of candidates) {
+      const key = sourceKey(doc.source_path, doc.source_sha256);
+      bySource.set(key, bySource.has(key) ? null : doc.id);
+    }
+    const exists = store.db.prepare("SELECT 1 FROM knowledge_product_images WHERE document_id=? LIMIT 1");
+    const pages = inputFiles.filter(file => /\.(html?|md|markdown)$/i.test(file));
+    for (const [index, file] of pages.entries()) {
+      if ("runId" in options && index % 50 === 0) options.progress(index, pages.length);
+      try {
+        const raw = readFileSync(file), sourceSha = sha256(raw);
+        const documentId = bySource.get(sourceKey(relative(root, file), sourceSha));
+        if (!documentId) { summary.unmatched++; continue; }
+        const existing = exists.get(documentId);
+        if (existing && !("runId" in options)) { summary.existing++; continue; }
+        const body = /\.html?$/i.test(file) ? parseHelpHtml(raw.toString("utf8")).text : raw.toString("utf8");
+        const images = refreshProductImages(store, { documentId, root: imageRoot(file, root, expanded), file, body, sourceSha,
+          backfill: options.apply ? "apply" : "dry-run", checkPlan: "runId" in options ? options.checkPlan : undefined });
+        if (existing && !images.linked) summary.existing++;
+        else summary.matched++;
+        summary.linked += images.linked;
+        summary.skipped += images.skipped;
+      } catch { summary.failed++; }
+    }
+    if ("runId" in options) options.progress(pages.length, pages.length);
+    return summary;
+  });
+}
+
+export function importKnowledgeProducts(store: KnowledgeStore, options: ProductDocumentImportOptions): ProductDocumentImportReport {
+  const expanded: string[] = [];
+  try {
+    const source = openProductSource(options.root, expanded);
+    return importPreparedProducts(store, options, source.root, () => prepareProductSource(source, true));
+  } finally {
+    for (const path of expanded.reverse()) rmSync(path, { recursive: true, force: true });
+  }
+}
+
+function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentImportOptions, root: string, prepare: () => PreparedProductSource): ProductDocumentImportReport {
   const loaded = loadManifest(root, options.manifestPath ? resolve(root, options.manifestPath) : undefined);
   const base = { ...loaded.defaults, ...options };
   if (!options.sampleManagerVersion) base.sampleManagerVersion = loaded.defaults.sampleManagerVersion ?? "";
@@ -301,12 +399,13 @@ export function importKnowledgeProducts(store: KnowledgeStore, options: ProductD
   if (hasIdempotencyColumn && hasColumn(store, "knowledge_ingest_runs", "batch_metadata_json") && hasColumn(store, "knowledge_ingest_runs", "source_root") && hasColumn(store, "knowledge_ingest_runs", "source_commit")) store.db.prepare("INSERT OR IGNORE INTO knowledge_ingest_runs(id,source_locator,status,started_at,operation_idempotency_key,batch_metadata_json,source_root,source_commit) VALUES (?,?,?,?,?,?,?,?)").run(runId, `product-docs:${options.root}`, "queued", now, options.idempotencyKey ?? null, batchMeta, options.root, options.sourceCommit ?? null);
   else store.db.prepare("INSERT OR IGNORE INTO knowledge_ingest_runs(id,source_locator,status,started_at) VALUES (?,?,?,?)").run(runId, `product-docs:${options.root}`, "queued", now);
   store.db.prepare("UPDATE knowledge_ingest_runs SET status=? WHERE id=?").run("running", runId); report.status = "running";
-  const sourceHashes: string[] = []; const expandedChm: string[] = []; let nestedZipPaths: string[] = [];
+  const sourceHashes: string[] = [];
   try {
     if (!base.sampleManagerVersion) throw new Error("sampleManagerVersion is required (or provide it in manifest.yaml)");
-    if (!prepared) expandNestedZips(root, nestedZipPaths);
+    // Synchronous imports record nested archive errors on the existing ingest run.
+    const { inputFiles, expanded: imageRoots, warnings } = prepare();
+    report.warnings.push(...warnings);
     global.gc?.();
-    const inputFiles = prepared?.inputFiles ?? files(root); for (const chm of (prepared ? [] : inputFiles).filter((path) => extname(path).toLowerCase() === ".chm")) { const expandedPath = expandChm(chm); if (expandedPath) { expandedChm.push(expandedPath); inputFiles.push(...files(expandedPath)); } else report.warnings.push(`${chm}: CHM extraction unavailable; metadata-only placeholder retained`); }
     store.db.exec("CREATE INDEX IF NOT EXISTS idx_knowledge_topics_lower_title ON knowledge_topics(lower(canonical_title))");
     let processed = 0;
     const progress = (currentFile?: string) => {
@@ -382,7 +481,10 @@ export function importKnowledgeProducts(store: KnowledgeStore, options: ProductD
             return;
           }
         }
-        report.unchanged++; report.documents.push(id); report.items.push({ path: relativePath, id, status: "unchanged" }); return;
+        report.unchanged++; report.documents.push(id); report.items.push({ path: relativePath, id, status: "unchanged" });
+        if (hasBatchTables) store.db.prepare("INSERT OR IGNORE INTO knowledge_product_document_items(id,run_id,relative_path,document_id,status,source_sha256,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)")
+          .run(`${runId}:${relativePath}`, runId, relativePath, id, "unchanged", sourceHash, now, now);
+        return;
       }
       const prior = (store.db.prepare("SELECT d.id,d.lifecycle FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id WHERE p.document_family_id=? AND p.version=? AND p.source_path=? AND d.id<>? ORDER BY d.updated_at DESC").all(familyId,version,relativePath,id) as Array<{id:string;lifecycle:string}>).find(row=>sameImportScope(store,row.id,options));
       const createdAt = now;
@@ -414,6 +516,16 @@ export function importKnowledgeProducts(store: KnowledgeStore, options: ProductD
       report.documents.push(id); report.items.push({ path: relativePath, id, status: prior?.id ? "updated" : "imported" });
       if (hasBatchTables) store.db.prepare("INSERT OR REPLACE INTO knowledge_product_document_items(id,run_id,relative_path,document_id,status,source_sha256,metadata_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)").run(`${runId}:${relativePath}`, runId, relativePath, id, prior?.id ? "updated" : "imported", sourceHash, JSON.stringify(metadata), now, now);
       })();
+      // Also run on unchanged documents. Sibling images can change independently
+      // of the HTML digest, including on a re-import of pre-image documents.
+      if (options.classification !== "project" && (htmlParsed || ext === ".md" || ext === ".markdown")) {
+        try {
+          const images = refreshProductImages(store, { documentId: id, root: imageRoot(path, root, imageRoots), file: path, body, sourceSha: sourceHash });
+          report.images ??= { linked: 0, skipped: 0 };
+          report.images.linked += images.linked;
+          report.images.skipped += images.skipped;
+        } catch { report.warnings.push(`Could not refresh product images for ${relativePath}`); }
+      }
       try { persistProductGraph(store, extractProductGraph(graphInput)); }
       catch (error) { report.warnings.push(`Product graph extraction skipped for ${relativePath}: ${error instanceof Error ? error.message : String(error)}`); }
       if (priorDocumentId) invalidateEngineProductMappings(store, [priorDocumentId], now);
@@ -426,7 +538,6 @@ export function importKnowledgeProducts(store: KnowledgeStore, options: ProductD
     const aggregateSourceHash = sourceHashes.length ? sha256(sourceHashes.sort().join("\n")) : null;
     if (hasColumn(store, "knowledge_ingest_runs", "source_sha256")) store.db.prepare("UPDATE knowledge_ingest_runs SET status=?,imported=?,skipped=?,failed=?,finished_at=?,error=?,source_sha256=COALESCE(?,source_sha256) WHERE id=?").run(report.status, report.imported + report.updated, report.unchanged, report.failed, new Date().toISOString(), report.errors.length ? JSON.stringify(report.errors) : report.warnings.length ? JSON.stringify(report.warnings) : null, aggregateSourceHash, runId);
     else store.db.prepare("UPDATE knowledge_ingest_runs SET status=?,imported=?,skipped=?,failed=?,finished_at=?,error=? WHERE id=?").run(report.status, report.imported + report.updated, report.unchanged, report.failed, new Date().toISOString(), report.errors.length ? JSON.stringify(report.errors) : report.warnings.length ? JSON.stringify(report.warnings) : null, runId);
-    if (expanded) rmSync(expanded, { recursive: true, force: true }); for (const path of expandedChm) rmSync(path, { recursive: true, force: true }); for (const path of nestedZipPaths) rmSync(path, { recursive: true, force: true });
   }
   return report;
 }

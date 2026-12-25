@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "generatedFrom": "McpServer tools/list",
   "sourceVersion": {
-    "gitCommit": "abe89874833b6f45d2f9159d3fdbec0d755feae5",
+    "gitCommit": "21c9156bba48e7ab90b793e7fe686a9e6c594326",
     "mcpSdkVersion": "1.32.2",
     "generationCommand": "npm run generate:mcp-baseline",
-    "generatedAt": "2026-11-04T10:49:26.577Z",
+    "generatedAt": "2026-12-25T05:11:17.498Z",
     "worktreeDirty": true
   },
   "tools": [
@@ -601,7 +601,7 @@
     },
     {
       "name": "knowledge_get",
-      "description": "Read an authorized published Product document or one verified source chunk.",
+      "description": "Read an authorized published Product document or one verified source chunk. Optional imageMode: refs lists images, preview returns one or two MCP image blocks, download returns a five-minute original-file URL and X-Relay-Download-Token for one selected image. Keep tokens private and cite the source, never the download URL.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -612,6 +612,31 @@
           "chunkId": {
             "type": "string",
             "minLength": 1
+          },
+          "imageMode": {
+            "type": "string",
+            "enum": [
+              "none",
+              "refs",
+              "preview",
+              "download"
+            ]
+          },
+          "imageIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^fig-[0-9a-f]{64}$"
+            },
+            "minItems": 1,
+            "maxItems": 2,
+            "description": "Choose one or two preview IDs, or exactly one ID for download."
+          },
+          "imageOffset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000,
+            "description": "Skip this many entries in refs mode (20 per page)."
           }
         },
         "required": [
@@ -632,7 +657,7 @@
     },
     {
       "name": "knowledge_search",
-      "description": "Search authorized published Product and Solution source chunks, independent of Project access.",
+      "description": "Search authorized published Product and Solution source chunks, independent of Project access. Set imageMode=refs to discover up to three relevant images per chunk, then use knowledge_get with the same documentId and chunkId.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -657,6 +682,13 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 100
+          },
+          "imageMode": {
+            "type": "string",
+            "enum": [
+              "none",
+              "refs"
+            ]
           }
         },
         "required": [

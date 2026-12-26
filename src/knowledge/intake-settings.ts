@@ -13,13 +13,15 @@ export interface BatchSelection {
 export const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 export function intakeBinding(store: KnowledgeStore, purpose: IntakePurpose) {
-  const row = store.db.prepare(`SELECT s.*,p.model_id,p.status,p.kind,p.last_test_at,p.last_error_code
+  const row = store.db.prepare(`SELECT s.*,p.model_id,p.status,p.kind,p.last_test_at,p.last_error_code,c.name AS connection_name
     FROM knowledge_intake_settings s LEFT JOIN knowledge_provider_configs p ON p.id=s.provider_id
+    LEFT JOIN knowledge_provider_connections c ON c.id=p.connection_id
     WHERE s.purpose=?`).get(purpose) as Record<string, unknown> | undefined;
   const providerId = row?.provider_id ? String(row.provider_id) : undefined;
   const ready = providerId ? row?.kind === purpose && row.status === "ready" && !!row.last_test_at && !row.last_error_code
     : purpose === "candidate_llm";
   return { purpose, providerId, modelId: row?.model_id ? String(row.model_id) : undefined, ready,
+    ...(row?.connection_name ? { connectionName: String(row.connection_name) } : {}),
     generation: String(row?.generation ?? "local"), enabledAt: row?.enabled_at ? String(row.enabled_at) : undefined,
     actorId: Number(row?.actor_id ?? 0) };
 }

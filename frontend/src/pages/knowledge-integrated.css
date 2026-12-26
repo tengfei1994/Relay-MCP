@@ -38,6 +38,35 @@
   box-shadow: none;
 }
 
+.knowledge-integrated-surface > .model-defaults:focus-within {
+  position: relative;
+  z-index: 2;
+}
+
+.model-assignments .ui-combobox-menu {
+  position: relative;
+  top: auto;
+  max-height: min(220px, 32vh);
+}
+
+:is(.model-assignments, .model-defaults) .ui-combobox .ui-control {
+  padding-right: 36px;
+  text-overflow: ellipsis;
+}
+
+:is(.model-assignments, .model-defaults) .ui-combobox:not(:focus-within)::after {
+  content: "";
+  position: absolute;
+  right: 16px;
+  bottom: 19px;
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid var(--ui-muted);
+  border-bottom: 1.5px solid var(--ui-muted);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
 @media (max-width: 700px) {
   .knowledge-integrated-surface > .glass,
   .knowledge-integrated-surface > .ui-glass {

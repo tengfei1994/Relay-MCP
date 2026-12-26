@@ -1,7 +1,45 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
-import { callOpenAiEmbedding, callOpenAiRerank, callOpenAiChat, listOpenAiModels, ManagedProviderError } from "../src/knowledge/provider-probe.js";
+import { callOpenAiEmbedding, callOpenAiRerank, callOpenAiChat, listOpenAiModels, ManagedProviderError, probeOpenAiVision } from "../src/knowledge/provider-probe.js";
+
+test("vision setup distinguishes truncated, empty, malformed and incorrect answers without exposing model output", async () => {
+  const token = "secret-vision-token";
+  const probe = (content: unknown, finish_reason: string) => probeOpenAiVision({
+    baseUrl: "https://gateway.test/v1", modelId: "gemini-3.6-flash", token,
+    fetchImpl: async () => Response.json({
+      choices: [{ message: { content, reasoning_content: "private-reasoning red" }, finish_reason }],
+    }, { headers: { "x-request-id": "gateway-vision-123" } }),
+  });
+  for (const [content, finish, reason] of [
+    ["", "length", "vision_probe_truncated"],
+    [null, "MAX_TOKENS", "vision_probe_truncated"],
+    ['{"color":"red"}', "length", "vision_probe_truncated"],
+    [null, "content_filter", "vision_probe_blocked"],
+    ["  ", "stop", "vision_probe_empty"],
+    [null, "stop", "vision_probe_empty"],
+    ["private-reply red", "stop", "vision_probe_format"],
+    ["red", "stop", "vision_probe_format"],
+    ['{"color":"unknown"}', "stop", "vision_probe_no_image"],
+    ['{"answer":"red"}', "stop", "vision_probe_format"],
+    ['{"color":"not red"}', "stop", "vision_probe_mismatch"],
+    ['{"color":"blue","note":"red"}', "stop", "vision_probe_mismatch"],
+    [JSON.stringify({color:token}), "private-finish", "vision_probe_mismatch"],
+  ] as const) {
+    await assert.rejects(probe(content, finish), (error: unknown) => {
+      assert.ok(error instanceof ManagedProviderError);
+      assert.equal(error.code, "invalid_response");
+      assert.equal(error.retryable, false);
+      assert.deepEqual(error.diagnostics, {
+        stage: "inference", method: "POST", endpoint: "/chat/completions", upstreamStatus: 200,
+        upstreamRequestId: "gateway-vision-123", responseFormat: "json", reason,
+      });
+      assert.doesNotMatch(error.message + JSON.stringify(error), /private-|secret-vision-token|data:image/);
+      return true;
+    });
+  }
+  assert.equal((await probe('{"color":" RED "}', "stop")).status, 200);
+});
 
 test("provider diagnostics preserve HTTP evidence while excluding upstream bodies and unsafe identifiers", async (t) => {
   const token = "fixture-private-provider-token";

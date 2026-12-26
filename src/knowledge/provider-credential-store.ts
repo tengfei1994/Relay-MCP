@@ -67,6 +67,8 @@ export class ProviderCredentialStore implements SecretResolver {
   }
 
   remove(ref: string | undefined): void {
-    if (ref?.startsWith("managed://")) this.store.db.prepare("DELETE FROM knowledge_provider_secrets WHERE ref=?").run(ref);
+    if (ref?.startsWith("managed://")) this.store.db.prepare(`DELETE FROM knowledge_provider_secrets WHERE ref=?
+      AND NOT EXISTS (SELECT 1 FROM knowledge_provider_connections WHERE secret_ref=?)
+      AND NOT EXISTS (SELECT 1 FROM knowledge_provider_configs WHERE secret_ref=?)`).run(ref, ref, ref);
   }
 }

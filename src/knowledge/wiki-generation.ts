@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { createManagedProviderRegistry } from "./provider-setup.js";
+import { readEngineControl } from "./engine-config.js";
 import type { ManagedProviderHandle } from "./provider-registry.js";
 import type { KnowledgeStore } from "./store.js";
 import { WikiService, type WikiCitation, type WikiGenerationInput, type WikiSectionKind } from "./wiki.js";
@@ -137,12 +138,31 @@ function sectionCandidates(parsed: Row): Array<Row & { fallbackKind?: WikiSectio
 export class WikiGenerationService {
   constructor(private readonly store: KnowledgeStore, private readonly clock: () => Date = () => new Date(), private readonly providerOverride?: ManagedProviderHandle) {}
 
-  private provider(): ManagedProviderHandle {
-    if (this.providerOverride) return this.providerOverride;
+  private provider() {
+    if (this.providerOverride) return { handle: this.providerOverride, assertAccess: undefined };
     const registry = createManagedProviderRegistry(this.store);
-    const configured = registry.list().find(row => row.kind === "wiki_llm" && row.status !== "disabled");
-    if (!configured) throw new Error("Wiki generation provider is not configured");
-    return registry.resolveCandidateProvider(configured.id);
+    const selection = () => {
+      const control = readEngineControl();
+      const bindings = control.bindings.filter(b => b.kind === "wiki_llm");
+      if (bindings.length > 1 || control.phase === "initializing" || control.phase === "failed")
+        throw new Error("Wiki model binding is not ready");
+      if (bindings.length === 1) return bindings[0];
+      // Preserve legacy single-model installations. A newly prepared model
+      // is not an assignment, and registry ordering is never a routing policy.
+      const candidates = registry.list().filter(row => row.kind === "wiki_llm" && row.status !== "disabled");
+      if (!candidates.length) throw new Error("Wiki generation provider is not configured");
+      if (candidates.length !== 1 || candidates[0].connectionId)
+        throw new Error("Choose a Wiki generation model in Model connections");
+      const p = candidates[0];
+      return { providerId: p.id, kind: p.kind, modelId: p.modelId, dimensions: p.dimensions, indexVersion: p.indexVersion };
+    };
+    const binding = selection();
+    return {
+      handle: registry.resolveCandidateProvider(binding.providerId, binding),
+      assertAccess: () => {
+        if (JSON.stringify(selection()) !== JSON.stringify(binding)) throw new Error("Wiki model binding changed during generation");
+      },
+    };
   }
 
   private markState(topicGroupId: string, projectId: string | undefined, environment: string | undefined, status: "queued" | "running" | "succeeded" | "failed", fingerprint?: string, error?: string, pageId?: string): void {
@@ -160,11 +180,11 @@ export class WikiGenerationService {
     const fingerprint = hash({ sources: sources.map(source => ({ id: source.id, version: source.version, sha256: source.sourceSha256, body: source.body, chunks: source.chunks.map(chunk => [chunk.id, chunk.content]) })), directoryPath: generationDirectoryPath });
     this.markState(input.topicGroupId, input.projectId, input.environment, "running", fingerprint);
     try {
-      const provider = this.provider();
+      const { handle: provider, assertAccess } = this.provider();
       const response = await provider.chat([
         { role: "system", content: "You are a factual documentation generator. Cite every section with exact source and chunk IDs." },
         { role: "user", content: promptFor(input.topicGroupId, sources) },
-      ], 12_000, { type: "json_object" });
+      ], 12_000, { type: "json_object" }, { assertAccess });
       const parsed = object(parseJson(response.text));
       const allowedDocuments = new Map(sources.map(source => [source.id, source]));
       const allowedChunks = new Map(sources.flatMap(source => source.chunks.map(chunk => [chunk.id, source] as const)));

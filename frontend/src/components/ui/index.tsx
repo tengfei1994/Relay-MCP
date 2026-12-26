@@ -282,7 +282,7 @@ export function Drawer({ open, onClose, title, description, children, footer, bu
   </div>;
 }
 
-export interface ComboboxOption { value: string; label: string; group?: string; }
+export interface ComboboxOption { value: string; label: string; group?: string; disabled?: boolean; }
 export function Combobox({ label, value, options, onChange, disabled = false }: {
   label: string; value: string; options: ComboboxOption[]; onChange: (value: string) => void; disabled?: boolean;
 }) {
@@ -291,9 +291,17 @@ export function Combobox({ label, value, options, onChange, disabled = false }: 
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
-  const matches = options.filter((option) => [option.group, option.label].join(" ").toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const search = query.trim().toLocaleLowerCase();
+  const matches = open && search ? options.filter((option) => [option.group, option.label].join(" ").toLocaleLowerCase().includes(search)) : options;
+  const [limit, setLimit] = useState(100);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const menu = menuRef.current;
+    if (open && menu && menu.getBoundingClientRect().bottom > window.innerHeight)
+      menu.scrollIntoView({ block: "nearest" });
+  }, [open]);
   const choose = (index: number) => {
-    if (!matches[index]) return;
+    if (!matches[index] || matches[index].disabled) return;
     onChange(matches[index].value);
     setOpen(false);
     setQuery("");
@@ -307,24 +315,30 @@ export function Combobox({ label, value, options, onChange, disabled = false }: 
     <input id={id} className="ui-control" role="combobox" aria-autocomplete="list" aria-controls={id + "-options"} aria-expanded={open}
       aria-activedescendant={open && matches[active] ? id + "-" + active : undefined}
       disabled={disabled} value={open ? query : selected} placeholder={selected || "Search options"}
-      onFocus={() => { setQuery(""); setOpen(true); }}
-      onClick={() => setOpen(true)}
-      onBlur={() => setOpen(false)}
-      onChange={(event) => { setOpen(true); setQuery(event.target.value); setActive(-1); }}
+      onFocus={() => { setQuery(""); setActive(-1); setLimit(100); setOpen(true); }}
+      onClick={() => { if (!open) { setQuery(""); setActive(-1); setOpen(true); } }}
+      onBlur={() => { setOpen(false); setQuery(""); setActive(-1); }}
+      onChange={(event) => { setOpen(true); setLimit(100); setQuery(event.target.value); setActive(-1); }}
       onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
         if (event.key === "Escape" && open) {
-          event.preventDefault(); event.stopPropagation(); setOpen(false); return;
+          event.preventDefault(); event.stopPropagation(); setOpen(false); setQuery(""); setActive(-1); return;
         }
         if (["ArrowDown", "ArrowUp"].includes(event.key)) {
           event.preventDefault(); setOpen(true);
-          setActive((previous) => event.key === "ArrowDown" ? Math.min(previous + 1, matches.length - 1) : previous < 0 ? matches.length - 1 : Math.max(0, previous - 1));
+          const step = event.key === "ArrowDown" ? 1 : -1;
+          let next = active < 0 && step < 0 ? matches.length - 1 : active + step;
+          while (matches[next]?.disabled) next += step;
+          if (matches[next]) { setActive(next); setLimit(n => Math.max(n, next + 1)); }
         } else if (event.key === "Enter" && open) {
           event.preventDefault(); choose(active === -1 ? 0 : active);
         }
       }} />
-    {open && <div className="ui-combobox-menu">
+    {open && <div ref={menuRef} className="ui-combobox-menu" onScroll={({currentTarget: menu}) => {
+      if (menu.scrollHeight - menu.scrollTop - menu.clientHeight < 80 && limit < matches.length) setLimit(limit + 100);
+    }}>
       <ul id={id + "-options"} role="listbox" aria-label={label}>
-        {matches.map((option, index) => <li key={option.value} id={id + "-" + index} role="option"
+        {matches.slice(0, limit).map((option, index) => <li key={option.value} id={id + "-" + index} role="option" aria-disabled={option.disabled}
           aria-selected={value === option.value} data-active={index === active}
           onPointerDown={(event) => event.preventDefault()} onClick={() => choose(index)}>
           {option.group && <small>{option.group}</small>}{option.label}

@@ -9,6 +9,12 @@ export const providerFailureReasons = {
   upstream_http_error: "Gateway reports an HTTP error from its upstream",
   invalid_request: "Gateway reports an invalid request",
   upstream_error: "Gateway reports an upstream error",
+  vision_probe_truncated: "The model reached its output limit before completing the image test",
+  vision_probe_blocked: "The provider filtered the synthetic test image or its answer",
+  vision_probe_empty: "The gateway returned no visible answer to the image test",
+  vision_probe_format: "The image test requires a JSON object with a color field. Check JSON support for this model",
+  vision_probe_no_image: "The model could not see the test image. Check that the gateway forwards inline image_url data",
+  vision_probe_mismatch: "The model reported the wrong color. Check that the gateway forwards image_url to a vision model",
 } as const;
 
 const codes = {

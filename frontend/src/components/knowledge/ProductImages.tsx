@@ -3,7 +3,8 @@ import { ChevronLeft, ChevronRight, Images } from "lucide-react";
 import { api } from "../../api/client";
 import { useAuth } from "../../App";
 import type { KnowledgeScope } from "../../knowledge/integrated-search";
-import { Button, Select } from "../ui";
+import { Button, Combobox } from "../ui";
+import { modelChoices, selectedModel, type RuntimeModel } from "../../knowledge/provider-models";
 
 export interface Figure {
   imageId: string;
@@ -23,7 +24,8 @@ export function ImagePreview({ id, image, admin, onDescribed }: {
   const { vision } = image;
   const [busy, setBusy] = useState(false);
   const [provider, setProvider] = useState("");
-  const [providers, setProviders] = useState<{ id: string; modelId: string }[]>([]);
+  const [providers, setProviders] = useState<RuntimeModel[]>([]);
+  const choices = modelChoices("vision_llm", providers, []);
   useEffect(() => {
     let active = true, objectUrl: string | undefined;
     void api.productImagePreview(id, image.imageId).then(blob => {
@@ -31,7 +33,7 @@ export function ImagePreview({ id, image, admin, onDescribed }: {
     }).catch(() => { if (active) setError("This preview is unavailable."); });
     if (admin) void api.knowledgeManagedProviders().then(({providers,visionProviderId}) => {
       if (active) setProvider(visionProviderId ?? "");
-      if (active) setProviders(providers.filter((item): item is {id: string; modelId: string} =>
+      if (active) setProviders(providers.filter((item): item is RuntimeModel =>
         !!item && typeof item === "object" && "kind" in item && item.kind === "vision_llm" &&
         "status" in item && item.status === "ready" && "id" in item && typeof item.id === "string" &&
         "modelId" in item && typeof item.modelId === "string"));
@@ -57,11 +59,13 @@ export function ImagePreview({ id, image, admin, onDescribed }: {
     {admin && providers.length > 0 && url && <div className="space-y-2 border-t border-line pt-3">
       <p className="text-xs text-muted">Only send this preview if the selected provider is approved to process its contents.</p>
       <div className="flex flex-wrap items-center gap-2">
-        <Select aria-label="Vision provider" value={provider} disabled={busy} onChange={event => setProvider(event.target.value)}>
-          <option value="">Choose a vision provider</option>
-          {providers.map(option => <option key={option.id} value={option.id}>{option.id} · {option.modelId}</option>)}
-        </Select>
-        <Button type="button" variant="ghost" disabled={!provider || busy} loading={busy} onClick={() => void describe()}>Send preview for description</Button>
+        <div className="min-w-0 flex-auto">
+          <Combobox label="Vision provider" value={selectedModel(choices, provider)} disabled={busy}
+            options={[{ value: "", label: "Choose a vision provider" }, ...choices]}
+            onChange={value => setProvider(choices.find(c => c.value === value)?.providerId ?? "")}/>
+        </div>
+        <Button type="button" variant="ghost" disabled={!choices.some(c => c.providerId === provider && !c.disabled) || busy}
+          loading={busy} onClick={() => void describe()}>Send preview for description</Button>
       </div>
     </div>}
     {error && <p role="alert" className="text-sm text-coral">{error}</p>}

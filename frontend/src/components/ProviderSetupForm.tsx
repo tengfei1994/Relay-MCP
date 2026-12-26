@@ -49,7 +49,7 @@ export function ProviderSetupForm({ open, initial, onSaved, onClose }: { open: b
     if (!models?.some((model) => model.id === form.modelId)) return;
     setBusy("saving"); setError(""); setNotice("");
     try {
-      const result = await api.knowledgeProviderConfigure(form.id.trim(), { kind: form.kind, provider: form.provider.trim(), baseUrl: form.baseUrl.trim(), modelId: form.modelId, token: form.token.trim() });
+      const result = await api.knowledgeProviderConfigure(form.id.trim(), { kind: form.kind, provider: form.provider.trim(), baseUrl: form.baseUrl.trim(), modelId: form.modelId, token: form.token.trim(), createOnly: !initial });
       initialSnapshotRef.current = JSON.stringify(empty);
       setForm(empty); setModels(null); setFilter(""); onSaved(isProviderRecord(result.provider) ? result.provider.dimensions : undefined);
     } catch (err) { setError(err instanceof Error ? err.message : "Unable to save provider"); }
@@ -87,7 +87,7 @@ export function ProviderSetupForm({ open, initial, onSaved, onClose }: { open: b
       {notice && <p role="status" className="text-sm text-fg">{notice}</p>}
       {models && models.length > 0 && <div className="space-y-3 border-t border-line pt-4">
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Purpose"><Select value={form.kind} onChange={(event) => updateKind(event.target.value)}><option value="embedding">Embedding</option><option value="rerank">Rerank</option><option value="wiki_llm">Wiki generation</option><option value="candidate_llm">Memory extraction</option><option value="vision_llm">Image descriptions (Vision)</option></Select></Field>
+          <Field label="Purpose"><Select disabled={!!initial} value={form.kind} onChange={(event) => updateKind(event.target.value)}><option value="embedding">Embedding</option><option value="rerank">Rerank</option><option value="wiki_llm">Wiki generation</option><option value="candidate_llm">Memory extraction</option><option value="vision_llm">Image descriptions (Vision)</option></Select></Field>
           <Field label="Search models"><Input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Filter by model name" /></Field>
         </div>
         <Field label="Model"><Select value={form.modelId} onChange={(event) => setForm({ ...form, modelId: event.target.value })}><option value="">Select a model</option>{shown.map((model) => <option key={model.id} value={model.id}>{model.id}</option>)}</Select></Field>

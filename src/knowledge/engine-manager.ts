@@ -58,12 +58,22 @@ export class KnowledgeEngineManager {
   private select(kind:ManagedProviderKind,id:string|undefined,optional=false):ProviderConfigMetadata|undefined{
     if(id){const c=this.registry.get(id);if(!c||c.kind!==kind||c.status==="disabled")throw new EngineError("invalid_"+kind+"_provider",400);return c;}
     const candidates=this.registry.list().filter(c=>c.kind===kind&&c.status!=="disabled");
+    // A successful catalog probe may precede another failed selection or an
+    // interrupted Apply. Startup must not bind that model implicitly.
+    if(candidates.some(c=>c.connectionId)){
+      if(optional)return undefined;
+      throw new EngineError("select_"+kind+"_provider",400);
+    }
     if(!candidates.length&&optional)return undefined;
     if(candidates.length!==1)throw new EngineError(candidates.length?"select_"+kind+"_provider":"configure_"+kind+"_provider",400);
     return candidates[0];
   }
   initialize(selection:Selection){
-    if(this.initializing)return this.initializing;
+    if(this.initializing){
+      if(selection.embeddingProviderId||selection.wikiProviderId||selection.rerankProviderId)
+        return Promise.reject(new EngineError("engine_initialization_locked",409));
+      return this.initializing;
+    }
     this.initializing=this.provision(selection).finally(()=>{this.initializing=undefined;});
     return this.initializing;
   }

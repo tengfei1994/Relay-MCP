@@ -52,7 +52,6 @@ export default function AdminOverview() {
   };
 
   useEffect(() => { if (showOverview) void load(); return () => requestRef.current?.abort(); }, [showOverview, user?.knowledgeEnabled]);
-  useEffect(() => { const previous = document.title; document.title = adminView === "users" ? "Relay MCP — User administration" : adminView === "tokens" ? "Relay MCP — Token management" : "Relay MCP — Administrator overview"; return () => { document.title = previous; }; }, [adminView]);
   const pendingAccounts = users.filter((item) => item.accountStatus === "pending").length;
   const activeAccounts = users.filter((item) => (item.accountStatus ?? "active") === "active").length;
   const knowledgeQueue = pendingCandidates + pendingSubmissions + pendingClassification;
@@ -79,7 +78,7 @@ export default function AdminOverview() {
     <section className="admin-status-strip" aria-label="System status">
       <div><span>System</span><strong className={runtimeState === "Healthy" ? "is-good" : health === "degraded" || health === "offline" ? "is-warn" : ""}>{runtimeState}</strong></div>
       <div><span>Users</span><strong>{loading ? "-" : users.length}</strong><small>{activeAccounts} active</small></div>
-      <div><span>Access requests</span><strong>{loading ? "-" : pendingAccounts}</strong><small>waiting</small></div>
+      <div><span>Access requests</span><strong>{loading ? "-" : pendingAccounts > 0 ? <Link className="text-mint hover:underline" aria-label={"Review " + pendingAccounts + " access requests"} to="/admin?view=users&section=requests">{pendingAccounts}</Link> : 0}</strong><small>waiting</small></div>
       <div><span>Knowledge review</span><strong>{reviewLoading ? "-" : knowledgeQueue}</strong><small>{providerCount === undefined ? "status unavailable" : providerCount + " providers"}</small></div>
     </section>
 

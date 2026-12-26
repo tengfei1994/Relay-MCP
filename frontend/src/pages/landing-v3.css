@@ -20,10 +20,16 @@
 .landing-flow{border:1px solid var(--line);border-radius:14px;background:var(--surface);box-shadow:var(--shadow);padding:24px;scroll-margin-top:20px;min-width:0}
 .landing-flow h2,.landing-setup h2{font-size:22px;font-weight:600;line-height:1.3}
 .landing-flow-buttons{position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:18px 0}
-.landing-flow-buttons::before{content:"";position:absolute;top:50%;inset-inline:10%;height:1px;background:rgb(var(--brand-cyan));pointer-events:none}
-.landing-flow-buttons button{isolation:isolate;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:62px;padding:5px 2px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface);color:rgb(var(--muted));font-size:13px;font-weight:500}
-.landing-flow-buttons button:hover{background:var(--hover)}
-.landing-flow-buttons button[aria-pressed=true]{color:rgb(var(--brand-blue-deep));background:#eaf1ff;border-color:#92b3fd}
+.landing-flow .relay-path{position:absolute;top:17px;left:12.5%;width:75%;height:12px;color:var(--line-strong);pointer-events:none}
+.relay-progress{color:rgb(var(--brand-blue));transition:stroke-dashoffset .22s var(--ease-out)}
+.landing-flow-buttons button{position:relative;display:flex;flex-direction:column;align-items:center;gap:8px;min-height:74px;color:rgb(var(--muted));font-size:14px;font-weight:500}
+.landing-flow-buttons button span{display:grid;place-items:center;width:46px;height:46px;border-radius:50%;background:var(--surface);border:1px solid var(--line-strong);transition:transform .18s var(--ease-out),background-color .18s var(--ease-out)}
+.landing-flow-buttons button:hover span{background:#eaf1ff}
+.landing-flow-buttons button[data-complete=true] span{color:rgb(var(--brand-blue-deep));border-color:#91b2ff;background:#eef4ff}
+.landing-flow-buttons button[aria-pressed=true]{color:rgb(var(--brand-blue-deep));font-weight:600}
+.landing-flow-buttons button[aria-pressed=true] span{background:rgb(var(--brand-blue));border-color:transparent;color:white;box-shadow:0 0 0 5px #e7efff;transform:scale(1.04)}
+.landing-flow-detail dd{animation:relay-reveal .18s var(--ease-out)}
+@keyframes relay-reveal{from{opacity:.4;transform:translateY(3px)}}
 .landing-flow-detail{display:grid;gap:1px;border:1px solid var(--line);border-radius:10px;background:var(--line);overflow:hidden}
 .landing-flow-detail div{display:grid;grid-template-columns:110px 1fr;gap:8px;background:var(--bg-0);padding:10px 12px}
 .landing-flow-detail dt{color:rgb(var(--muted));font-size:13px;font-weight:600}
@@ -55,6 +61,8 @@
   .landing-header .landing-action,.landing-signin{font-size:13px}
   .landing-header .landing-action{padding-inline:9px}
   .landing-flow{padding:15px}
+  .landing-flow-buttons{gap:0}
+  .landing-flow-buttons button{font-size:13px}
   .landing-flow-detail div{grid-template-columns:1fr;gap:1px}
   .landing-credential-row,.landing-setup{grid-template-columns:1fr}
 }

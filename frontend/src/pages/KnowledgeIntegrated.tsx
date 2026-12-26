@@ -992,7 +992,7 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
         {createError && <p role="alert" className="text-sm text-coral">{createError}</p>}
       </form>
     </Dialog>
-    <main className="wiki-reading-panel">
+    <section className="wiki-reading-panel" aria-label="Wiki article">
       {page ? <><button className={`${btnGhost} wiki-mobile-back`} onClick={closePage}>← Back to outline</button><WikiDetail page={page} scope={scope} isAdmin={isAdmin} onRefresh={async (updated) => { setPage(updated); await loadLevel(selectedTopic || "", false); }} /></> : selectedTopic ? <WikiTopicLanding path={selectedTopic} level={topicLevel} onOpenPage={openPage} onOpenTopic={openTopic} /> : <div className="wiki-reader-empty">
         <div className="wiki-reader-empty-inner">
           <div className="wiki-reader-empty-icon"><Network size={22} aria-hidden="true" /></div>
@@ -1001,7 +1001,7 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
           <p>Choose a topic from the documentation outline. Expand a branch to reveal related Wiki articles without loading the whole catalog.</p>
         </div>
       </div>}
-    </main>
+    </section>
   </div>;
 }
 function GatesPane() {

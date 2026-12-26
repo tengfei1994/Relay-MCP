@@ -20,3 +20,10 @@ export function publicSourceLocation(value: unknown): string | undefined {
   }
   return prefix+pathname+fragment;
 }
+
+/** Match the visible catalog columns, never a private directory or URL parameter. */
+export function matchesCatalogText(row: Record<string, unknown>, needle: string): boolean {
+  if (String(row.title ?? "").toLowerCase().includes(needle)) return true;
+  const source = publicSourceLocation(row.source_path) ?? publicSourceLocation(row.source_locator);
+  return source?.toLowerCase().includes(needle) ?? false;
+}

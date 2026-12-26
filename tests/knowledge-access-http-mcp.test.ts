@@ -70,6 +70,16 @@ test("web and MCP apply live user and token scope to product and project Memory"
     const reportFirst=await app.inject({url:"/api/knowledge/product-classifications/report?limit=1&offset=0",headers:adminHeaders});
     const reportSecond=await app.inject({url:"/api/knowledge/product-classifications/report?limit=1&offset=1",headers:adminHeaders});
     assert.deepEqual([reportFirst.json().documents[0],reportSecond.json().documents[0]],reportBefore.json().documents.slice(0,2));
+    const filtered=await app.inject({url:"/api/knowledge/product-documents?q=GUIDE&limit=1"});
+    assert.equal(filtered.json().page.total,1);
+    assert.deepEqual(filtered.json().documents.map((row:{id:string})=>row.id),[doc]);
+    const nextPage=await app.inject({url:"/api/knowledge/product-documents?q=guide.md&limit=1&offset=1"});
+    assert.equal(nextPage.json().page.total,1);
+    assert.deepEqual(nextPage.json().documents,[]);
+    for (const q of ["private", "calibration", "%25", "no-such-title"]) {
+      const empty=await app.inject({url:"/api/knowledge/product-documents?countOnly=true&q="+q});
+      assert.equal(empty.json().page.total,0,q);
+    }
     const catalogCount=await app.inject({url:"/api/knowledge/product-documents?limit=1&countOnly=true"});
     assert.equal(catalogCount.json().page.total,catalog.json().page.total);assert.deepEqual(catalogCount.json().documents,[]);
     assert.equal(reportBefore.body.includes('C:\\\\private'),false,"classification reports exclude internal storage paths");

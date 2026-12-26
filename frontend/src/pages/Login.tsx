@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useEffect, useState, type FormEvent } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../App";
 import { ArrowLeft, ArrowRight, BookOpen, FolderOpen, Layers, Loader2 } from "lucide-react";
 
@@ -7,16 +7,18 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Unable to sign in. Please try again.";
 }
 export default function LoginPage({ initialMode = "login" }: { initialMode?: "login" | "register" }) {
-  const [mode, setMode] = useState<"login" | "register">(initialMode);
+  const mode = initialMode;
+  const location = useLocation();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState(() => {
-    const expired = sessionStorage.getItem("relay-session-expired");
-    sessionStorage.removeItem("relay-session-expired");
-    return expired ? "Your session has ended. Please sign in again." : "";
-  });
+  const notice = location.state?.submitted
+    ? "Your request was submitted. An administrator must approve it before you can sign in."
+    : sessionStorage.getItem("relay-session-expired") ? "Your session has ended. Please sign in again." : "";
+  useEffect(() => {
+    setError(""); setPassword(""); setShowPassword(false);
+  }, [mode]);
   const [loading, setLoading] = useState(false);
   const { login, register } = useAuth();
   const navigate = useNavigate();
@@ -24,7 +26,6 @@ export default function LoginPage({ initialMode = "login" }: { initialMode?: "lo
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setError("");
-    setNotice("");
     setLoading(true);
     try {
       if (mode === "login") await login(username, password);
@@ -33,12 +34,11 @@ export default function LoginPage({ initialMode = "login" }: { initialMode?: "lo
         if (status === "pending") {
           setPassword("");
           setShowPassword(false);
-          setMode("login");
-          setNotice("Your request was submitted. An administrator must approve it before you can sign in.");
+          navigate("/login", { replace: true, state: { from: location.state?.from, submitted: true } });
           return;
         }
       }
-      navigate("/projects");
+      sessionStorage.removeItem("relay-session-expired");
     } catch (error: unknown) {
       setError(errorMessage(error));
     } finally {
@@ -64,7 +64,7 @@ export default function LoginPage({ initialMode = "login" }: { initialMode?: "lo
           {notice && <p role="status" className="rounded-field border border-mint/40 bg-mint/10 px-3 py-2 text-sm text-fg">{notice}</p>}
           <button type="submit" disabled={loading} className="auth-submit">{loading ? "Please wait…" : mode === "login" ? "Sign in" : "Submit request"}{loading ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <ArrowRight size={16} aria-hidden="true" />}</button>
         </form>
-        <p className="mt-5 text-center text-sm text-muted">{mode === "login" ? "No account?" : "Already have an account?"}{" "}<button type="button" onClick={() => { setError(""); setNotice(""); setShowPassword(false); setMode(mode === "login" ? "register" : "login"); }} className="text-mint hover:underline">{mode === "login" ? "Request access" : "Sign in"}</button></p>
+        <p className="mt-5 text-center text-sm text-muted">{mode === "login" ? "No account?" : "Already have an account?"}{" "}<Link to={mode === "login" ? "/apply" : "/login"} state={{ from: location.state?.from }} className="inline-flex min-h-10 items-center text-mint hover:underline">{mode === "login" ? "Request access" : "Sign in"}</Link></p>
       </section>
     </main>
   );

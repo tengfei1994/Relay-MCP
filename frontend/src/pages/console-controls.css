@@ -1,0 +1,29 @@
+.token-form{min-width:0;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
+.token-permissions legend{font-size:14px;font-weight:500;margin-bottom:8px}
+.token-permissions>div{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.token-permissions label{display:flex;gap:10px;padding:12px;border-radius:10px;border:1px solid var(--line-strong);cursor:pointer;align-items:baseline}
+.token-permissions label[data-checked=true]{border-color:rgb(var(--brand-blue));background:#f0f6ff}
+.token-permissions input,.token-form input[type=checkbox]{accent-color:rgb(var(--brand-blue));flex:none;min-height:16px;min-width:16px}
+.token-permissions small{display:block;color:rgb(var(--muted));font-size:13px;line-height:1.45}
+.token-form :is(input,select){scroll-margin-bottom:130px}
+.token-review{position:sticky;bottom:-26px;z-index:2;display:flex;align-items:center;flex-wrap:wrap;gap:12px;justify-content:space-between;background:var(--surface);box-shadow:0 -10px 18px rgb(20 35 59 / .05);padding:14px 26px;margin-inline:-26px;border-top:1px solid var(--line)}
+.token-live-scope{font-size:14px;min-width:0;flex:1 1 228px}
+.token-live-scope strong{display:block;font-weight:600;color:rgb(var(--brand-blue-deep))}
+.token-live-scope[data-warning=true] strong{color:rgb(var(--sun))}
+.token-live-scope span{font-size:13px;color:rgb(var(--muted))}
+@media(min-width:640px){.token-form{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:639px){
+  .token-permissions>div{grid-template-columns:minmax(0,1fr)}
+  .token-review{gap:8px}
+  .token-review>div:last-child{width:100%}
+}
+@media(max-height:560px){.token-review{position:static}}
+.job-timeline{display:grid;gap:8px;font-size:14px;font-variant-numeric:tabular-nums}
+.job-intervals{display:flex;gap:5px}
+.job-intervals button{position:relative;display:flex;justify-content:center;min-width:0;flex:1;padding:5px 1px;min-height:55px;border:1px solid var(--line);border-radius:6px;background:var(--bg-0);font-weight:500;font-size:13px;color:rgb(var(--muted))}
+.job-intervals button span{display:flex;gap:2px;align-items:center;height:18px}
+.job-intervals button i{position:absolute;inset:auto 10% 4px;border-radius:3px;background:currentColor;opacity:.72}
+.job-intervals button[data-tone=event]{background:#e2eeff;color:#1748a9;border-color:#c1d7f8}
+.job-intervals button[data-tone=error]{background:#ffeaed;color:#a51a30;border-color:#f6bfca}
+.job-intervals button:is(:hover,[aria-pressed=true]){outline:2px solid currentColor;outline-offset:1px}
+.job-timeline h3{font-weight:600}

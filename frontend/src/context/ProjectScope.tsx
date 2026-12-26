@@ -98,6 +98,13 @@ export function ProjectScopeProvider({ children }: { children: ReactNode }) {
       navigate("/projects?project=" + nextId);
       return;
     }
+    if (location.pathname === "/jobs") {
+      const query = new URLSearchParams(location.search);
+      if (query.has("job")) {
+        query.delete("job");
+        navigate({ pathname: location.pathname, search: query.toString() }, { replace: true });
+      }
+    }
     setProjectIdState(nextId);
     localStorage.setItem("knowledge.projectId", String(nextId));
   };
@@ -108,7 +115,7 @@ export function ProjectScopeProvider({ children }: { children: ReactNode }) {
   );
   const value = useMemo(
     () => ({ projects, projectId, selectedProject, setProjectId, loading, error, refresh }),
-    [projects, projectId, selectedProject, loading, error, refresh, location.pathname, navigate],
+    [projects, projectId, selectedProject, loading, error, refresh, location.pathname, location.search, navigate],
   );
 
   return <ProjectScopeContext.Provider value={value}>{children}</ProjectScopeContext.Provider>;

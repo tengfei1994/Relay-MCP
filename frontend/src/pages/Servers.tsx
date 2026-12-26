@@ -301,7 +301,7 @@ export default function ServersPage() {
     <AppPageFrame>
       <PageHeader
         title="Agents & servers"
-        description={!loadingServers && !listError ? (servers.length ? servers.length + " configured" : "No servers added yet.") : undefined}
+        description={!loadingServers && !listError ? (servers.length ? servers.length + " configured" : "Pair a Windows agent for outbound connections, or add an SSH server for direct access.") : undefined}
         actions={<>
           <Button variant="ghost" loading={loadingServers} onClick={() => { setLoadingServers(true); setServerAttempt((attempt) => attempt + 1); }}><RefreshCw size={15} aria-hidden="true" />Refresh</Button>
           <Button variant="ghost" onClick={() => { addInitialRef.current = JSON.stringify(emptyNewServer); setNewServer(emptyNewServer); setError(""); setShowAdd(true); }}>Add SSH server</Button>

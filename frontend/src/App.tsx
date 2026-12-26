@@ -14,6 +14,7 @@ import ActivityPage from "./pages/Activity";
 import WorkspaceOverview from "./pages/WorkspaceOverview";
 import AdminOverview from "./pages/AdminOverview";
 
+import { returnPath } from "./lib/consoleRoute";
 import { AppShell } from "./components/shell/AppShell";
 
 const KnowledgeProduct = lazy(() => import("./pages/KnowledgeProduct"));
@@ -41,17 +42,33 @@ export default function App() {
   const [user, setUser] = useState<{ id: number; username: string; isAdmin: boolean; knowledgeEnabled?: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const [verificationFailed, setVerificationFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
   useEffect(() => {
+    let active = true;
     const token = localStorage.getItem("token");
-    if (token) {
-      api.me()
-        .then((r) => setUser(r.user))
-        .catch(() => localStorage.removeItem("token"))
-        .finally(() => setLoading(false));
-    } else {
+    if (!token) {
       setLoading(false);
+      return;
     }
-  }, []);
+    api.me()
+      .then(({ user }) => {
+        if (active && token === localStorage.getItem("token")) setUser(user);
+      })
+      .catch(() => {
+        // The API client clears the session on 401 only.
+        if (active && localStorage.getItem("token")) setVerificationFailed(true);
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [attempt]);
+
+  useEffect(() => {
+    if (location.pathname === "/") document.title = "Relay MCP — Connect your agent. Keep the context.";
+    if (location.pathname === "/login" || location.pathname === "/apply")
+      document.title = (location.pathname === "/login" ? "Sign in" : "Request access") + " · Relay MCP";
+  }, [location.pathname]);
 
   useEffect(() => {
     const expireSession = () => setUser(null);
@@ -87,7 +104,22 @@ export default function App() {
     );
   }
 
-  const consoleHome = user?.isAdmin ? "/admin" : "/workspace";
+  if (verificationFailed) return (
+    <main className="flex min-h-screen flex-col items-center justify-center gap-4 p-6 text-center">
+      <h1 className="text-2xl font-semibold">We couldn’t verify your session</h1>
+      <p role="alert" className="text-muted">Check your connection and try again. Your session has not been cleared.</p>
+      <div className="flex gap-3">
+        <button className="ui-button ui-button-primary" onClick={() => {
+          setVerificationFailed(false); setLoading(true); setAttempt(n => n + 1);
+        }}>Try again</button>
+        <button className="ui-button ui-button-ghost" onClick={() => {
+          logout(); setVerificationFailed(false);
+        }}>Sign out</button>
+      </div>
+    </main>
+  );
+
+  const consoleHome = returnPath(location.state?.from, user?.isAdmin ? "/admin" : "/workspace");
 
   return (
     <AuthContext.Provider value={{ user, login, register, logout }}>
@@ -100,7 +132,7 @@ export default function App() {
         <Route path="/apply" element={user ? <Navigate to={consoleHome} replace /> : <LoginPage initialMode="register" />} />
         <Route
           path="/"
-          element={user ? <AppShell /> : <Navigate to="/login" replace />}
+          element={user ? <AppShell /> : <Navigate to="/login" replace state={{ from: location.pathname + location.search + location.hash }} />}
         >
           <Route path="workspace" element={<WorkspaceOverview />} />
           <Route path="activity" element={<ActivityPage />} />

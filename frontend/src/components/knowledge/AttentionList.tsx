@@ -18,7 +18,7 @@ export default function AttentionList({ reviewQueues, unlinkedEvidence, failedRu
   const items: AttentionItem[] = [
     ...reviewQueues.map((queue) => ({ ...queue, tone: "sun" as const })),
     { label: "Evidence not linked to any knowledge", to: "/knowledge/evidence", value: unlinkedEvidence, tone: "mint" },
-    { label: "Imports that failed", to: isAdmin ? "/knowledge/product-docs/imports" : "/knowledge/operations/ingest", value: failedRuns, tone: "coral" },
+    ...(isAdmin ? [{ label: "Imports that failed", to: "/knowledge/product-docs/imports", value: failedRuns, tone: "coral" as const }] : []),
   ];
   const hasAttention = items.some((item) => item.value !== 0);
 

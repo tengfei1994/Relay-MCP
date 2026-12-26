@@ -179,7 +179,7 @@ export function AgentSetupDialog({ serverId, project, onClose }: Props) {
           <CopyButton value={relayUrl} label="Copy URL" />
         </div>
         <Field label="Pairing code" required hint="Use the one-time code shown on the Windows agent. Valid for 10 minutes.">
-          <Input className="agent-code" required autoFocus placeholder="XXXX-XXXX" value={code} maxLength={9}
+          <Input className="agent-code" required data-initial-focus placeholder="XXXX-XXXX" value={code} maxLength={9}
             autoComplete="off" spellCheck={false} onChange={event => {
               const value = event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
               setCode(value.length > 4 ? value.slice(0, 4) + "-" + value.slice(4) : value);
@@ -197,7 +197,7 @@ export function AgentSetupDialog({ serverId, project, onClose }: Props) {
             {servers.map(item => <option key={item.id} value={item.id}>{item.name} · {item.agentId} ({stateLabels[item.setupState ?? "unpaired"]})</option>)}
           </Select></Field>}
         {!selected && <Field label="Server name" required hint="Relay assigns a unique Agent ID automatically.">
-          <Input autoFocus={!review} value={name} maxLength={100} required onChange={e => setName(e.target.value)} placeholder="Windows server name" />
+          <Input data-initial-focus={!review || undefined} value={name} maxLength={100} required onChange={e => setName(e.target.value)} placeholder="Windows server name" />
         </Field>}
         {selected && <div className="agent-setup-context">Agent ID · {selected.agentId}</div>}
         {needsConfirmation && <label className="agent-replace"><input type="checkbox" checked={replace} required onChange={e => setReplace(e.target.checked)} />

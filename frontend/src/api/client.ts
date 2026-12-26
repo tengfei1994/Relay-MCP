@@ -61,7 +61,8 @@ function getToken() {
   return localStorage.getItem("token");
 }
 
-function expireSession() {
+function expireSession(token: string) {
+  if (getToken() !== token) return;
   localStorage.removeItem("token");
   sessionStorage.setItem("relay-session-expired", "1");
   window.dispatchEvent(new Event("relay-session-expired"));
@@ -90,7 +91,7 @@ async function request<T>(
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
     if (res.status === 401 && token && !path.startsWith("/auth/login") && !path.startsWith("/auth/register")) {
-      expireSession();
+      expireSession(token);
     }
     throw new Error(err.error ?? "Request failed");
   }
@@ -102,7 +103,7 @@ async function requestBlob(path: string): Promise<Blob> {
   const res = await fetch(`${BASE}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : undefined });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
-    if (res.status === 401 && token) expireSession();
+    if (res.status === 401 && token) expireSession(token);
     throw new Error(err.error ?? "Request failed");
   }
   return res.blob();
@@ -221,7 +222,7 @@ export const api = {
   productDocumentRetry: (id: string, idempotencyKey?: string) => request<unknown>("POST", `/knowledge/product-documents/imports/${encodeURIComponent(id)}/retry`, {}, idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined),
   productDocumentVersions: (params: Record<string, string | number | undefined> = {}) => { const query = new URLSearchParams(); Object.entries(params).forEach(([key, value]) => { if (value !== undefined && value !== "") query.set(key, String(value)); }); return request<{ versions: unknown[]; page?: unknown }>("GET", `/knowledge/product-documents/versions?${query.toString()}`); },
   productDocumentDiffs: (left: string, right: string) => request<unknown>("GET", `/knowledge/product-documents/diffs?left=${encodeURIComponent(left)}&right=${encodeURIComponent(right)}`),
-  productDocumentSearch: (params: Record<string, string | number | boolean | undefined> = {}) => { const query = new URLSearchParams(); Object.entries(params).forEach(([key, value]) => { if (value !== undefined && value !== "") query.set(key, String(value)); }); return request<{ results: unknown[]; page?: unknown }>("GET", `/knowledge/product-documents/search?${query.toString()}`); },
+  productDocumentSearch: (params: Record<string, string | number | boolean | undefined> = {}, signal?: AbortSignal) => { const query = new URLSearchParams(); Object.entries(params).forEach(([key, value]) => { if (value !== undefined && value !== "") query.set(key, String(value)); }); return request<{ results: unknown[]; page?: unknown }>("GET", `/knowledge/product-documents/search?${query.toString()}`, undefined, undefined, { signal }); },
   productDocumentDiff: (id: string, against: string) => request<unknown>("GET", `/knowledge/product-docs/${encodeURIComponent(id)}/diff?against=${encodeURIComponent(against)}`),
   productDocumentDiffReview: (id: string, body: { against: string; status: "accepted" | "rejected" | "needs_review"; reason: string }, idempotencyKey?: string) => request<unknown>("POST", `/knowledge/product-docs/${encodeURIComponent(id)}/diff-review`, body, idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined),
   productTopics: (params: Record<string, string | number | undefined> = {}, options?: { signal?: AbortSignal }) => { const query = new URLSearchParams(); Object.entries(params).forEach(([key, value]) => { if (value !== undefined && value !== "") query.set(key, String(value)); }); return request<{ topics: unknown[]; page?: unknown }>("GET", `/knowledge/product-topics?${query.toString()}`, undefined, undefined, options); },

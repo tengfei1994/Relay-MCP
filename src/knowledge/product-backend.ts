@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { diffLines } from "diff";
+import { matchesCatalogText } from "./source-display.js";
 import type { KnowledgeStore } from "./store.js";
 import type { IntentEnvelope } from "./work-session.js";
 import { MigrationController } from "./migration-control.js";
@@ -334,7 +335,9 @@ export async function listEngineProductBackend(store: KnowledgeStore, input: Pro
   const status=text(input.status);
   if(status&&!['approved','published'].includes(status))return {documents:[],page:{limit,offset,total:0},provider:"weknora"};
   const control=await controlPlane(store,injected); assertScope(store,input);
-  const rows=publishedRows(store,input,control.knowledgeBaseId);
+  const needle = input.query?.trim().toLowerCase();
+  const published = publishedRows(store, input, control.knowledgeBaseId);
+  const rows = needle ? published.filter(row => matchesCatalogText(row, needle)) : published;
   return {documents:rows.slice(offset,offset+limit).map(row=>dto(store, row)),page:{limit,offset,total:rows.length},provider:"weknora"};
 }
 

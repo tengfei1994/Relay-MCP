@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Boxes, Check, Database, Pencil, RefreshCw, Server, Trash2, Wrench } from "lucide-react";
+import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { Button, ConfirmDialog, Dialog, Drawer, EmptyState, Field, Input, PageHeader, Select, Skeleton, StatusPill, Textarea, useToast } from "../components/ui";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
@@ -355,7 +356,7 @@ export default function InstancesPage() {
       <PageHeader
         title="Instances"
         description="LIMS instances with their paths, databases and services"
-        actions={<div className="flex flex-wrap items-end justify-end gap-3">
+        actions={servers.some(s => s.os === "windows") && <div className="flex flex-wrap items-end justify-start gap-3">
           <Field label="Windows server"><Select value={serverId} onChange={(event) => changeServer(event.target.value)} className="min-w-52"><option value="">Select a Windows server</option>{servers.filter((server) => server.os === "windows").map((server) => <option key={server.id} value={server.id}>{server.name}</option>)}</Select></Field>
           <Button variant="primary" disabled={!serverId} onClick={() => { setError(""); setScanOpen(true); }}><RefreshCw size={15} aria-hidden="true" /> Scan &amp; import</Button>
         </div>}
@@ -391,8 +392,8 @@ export default function InstancesPage() {
           {!loading && !listError && instances.length === 0 && (
             <EmptyState
               title="No instances configured"
-              description="Select a Windows server and scan for SampleManager instances."
-              action={serverId ? <Button variant="primary" onClick={() => { setError(""); setScanOpen(true); }}><RefreshCw size={15} aria-hidden="true" /> Scan &amp; import</Button> : undefined}
+              description={servers.some(s => s.os === "windows") ? "Select a Windows server and scan for SampleManager instances." : "Connect a Windows server before scanning for SampleManager instances."}
+              action={serverId ? <Button variant="primary" onClick={() => { setError(""); setScanOpen(true); }}><RefreshCw size={15} aria-hidden="true" /> Scan &amp; import</Button> : !servers.some(s => s.os === "windows") ? <Link className="ui-button ui-button-primary" to="/servers">Connect a server</Link> : undefined}
             />
           )}
         </div>

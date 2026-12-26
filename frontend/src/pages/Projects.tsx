@@ -4,6 +4,7 @@ import { Archive, ChevronRight, Eye, Ellipsis, File, FileImage, FileText, Folder
 import { api } from "../api/client";
 import { useProjectScope } from "../context/ProjectScope";
 import { Button, Combobox, ConfirmDialog, Dialog, Drawer, EmptyState, Field, Input, Select, useToast } from "../components/ui";
+import { CompactName } from "../components/shell/ProjectPicker";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
 import { AgentSetupDialog } from "../components/AgentSetupDialog";
 
@@ -232,7 +233,7 @@ function FileTreeRow({ file, path, projectId, actions, depth = 0 }: {
         aria-label={(isDirectory ? "Open folder " : "Preview ") + file.name} onClick={() => actions.open(file, path)}>
         {isDirectory ? <Folder size={14} className="shrink-0 text-mint" /> : <File size={14} className="shrink-0" />}
         <span className="min-w-0 flex-1">
-          <span className="block truncate" title={file.name}>{file.name}</span>
+          <CompactName name={file.name} tail={isDirectory ? 6 : 9} />
           <span className="block break-words text-xs text-muted">{file.target
             ? [file.target.server, file.target.instance ?? "No instance", file.target.environment, file.targetInherited ? "Inherited" : ""].filter(Boolean).join(" · ")
             : "No target assigned"}</span>
@@ -692,13 +693,23 @@ export default function ProjectsPage() {
       <div className="app-workspace-panel flex min-h-0 flex-1">
       <aside className="app-project-sidebar flex flex-col border-r border-line">
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
-          <h2 className="font-display text-sm font-medium text-fg">Your projects</h2>
+          <h1 className="font-display text-sm font-medium text-fg">Your projects</h1>
+          {selected && <details key={selected.id} className="project-actions"
+            onKeyDown={e => { if (e.key === "Escape") { e.currentTarget.open = false; e.currentTarget.querySelector("summary")?.focus(); } }}
+            onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}>
+            <summary aria-label="Project actions"><Ellipsis size={18} /></summary>
+            <div>
+              <strong>{selected.name}</strong>
+              <button type="button" onClick={e => { e.currentTarget.closest("details")?.removeAttribute("open"); openServerPanel(selected); }}>Manage servers</button>
+              <button type="button" className="text-coral" onClick={e => { e.currentTarget.closest("details")?.removeAttribute("open"); deleteProject(selected.id); }}>Delete project</button>
+            </div>
+          </details>}
           <button type="button" onClick={() => { setError(""); setShowCreate(true); }} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded text-muted transition-colors hover:text-mint" aria-label="Create project">
             <Plus size={16} />
           </button>
         </div>
 
-        <div className="flex-1 space-y-1 overflow-y-auto p-2">
+        <div className="project-list flex-1 space-y-1 overflow-y-auto p-2">
           {projects.map((p) => (
             <div
               key={p.id}
@@ -708,7 +719,7 @@ export default function ProjectsPage() {
             >
               <button type="button" onClick={() => openProject(p)} aria-current={selected?.id === p.id && !showServers ? "page" : undefined} className="flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded px-1 text-left">
                 <Folder size={14} className="shrink-0" />
-                <span className="truncate">{p.name}{projects.filter((other) => other.name === p.name).length > 1 ? ` · ${p.ownerUsername ?? `#${p.id}`}` : ""}</span>
+                <span className="project-list-name"><CompactName name={p.name} />{projects.filter((other) => other.name === p.name).length > 1 ? ` · ${p.ownerUsername ?? `#${p.id}`}` : ""}</span>
               </button>
               <div className="hidden items-center gap-1 group-hover:flex group-focus-within:flex max-sm:flex">
                 <button type="button" onClick={() => openServerPanel(p)} className="inline-flex min-h-9 min-w-9 items-center justify-center rounded text-muted hover:text-mint" title="Manage servers" aria-label={`Manage servers for ${p.name}`}>
@@ -789,25 +800,25 @@ export default function ProjectsPage() {
         ) : (
           /* File browser */
           <>
-            <div className="flex min-w-0 items-center gap-1 border-b border-line px-4 py-3 text-xs text-muted">
-              <nav aria-label="Workspace path" className="flex min-w-0 items-center gap-1 overflow-hidden">
+            <div className="project-file-header flex min-w-0 flex-wrap items-center gap-1 border-b border-line px-4 py-3 text-sm text-muted">
+              <nav aria-label="Workspace path" className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                 <button
                   type="button"
                   onClick={() => openProject(selected)}
                   title={selected.name}
-                  className={`max-w-48 shrink truncate rounded px-1 py-0.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sun ${currentPath ? "hover:text-fg" : "cursor-default text-fg"}`}
+                  className={`max-w-full min-w-0 rounded px-1 py-0.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sun ${currentPath ? "hover:text-fg" : "cursor-default text-fg"}`}
                   aria-current={currentPath ? undefined : "page"}
                 >
-                  {selected.name}
+                  <CompactName name={selected.name} />
                 </button>
                 {currentPath.split("/").filter(Boolean).map((part, i, arr) => (
-                  <span key={`${part}-${i}`} className="flex min-w-0 items-center gap-1">
+                  <span key={`${part}-${i}`} className="flex min-w-0 max-w-full items-center gap-1">
                     <ChevronRight size={11} />
                     {i === arr.length - 1 ? (
-                      <span className="max-w-64 truncate px-1 py-0.5 text-fg" title={part} aria-current="page">{part}</span>
+                      <span className="max-w-64 truncate px-1 py-0.5 text-fg" title={part} aria-current="page"><CompactName name={part} /></span>
                     ) : (
                       <button type="button" onClick={() => openBreadcrumb(arr, i)} title={arr.slice(0, i + 1).join("/")} className="max-w-64 truncate rounded px-1 py-0.5 hover:text-fg">
-                        {part}
+                        <CompactName name={part} />
                       </button>
                     )}
                   </span>
@@ -816,8 +827,8 @@ export default function ProjectsPage() {
               <Button type="button" variant="ghost" size="sm" onClick={() => openServerPanel(selected)} className="ml-auto">
                 <ServerIcon size={12} /> Servers
               </Button>
-              <span className="shrink-0 rounded border border-line px-2 py-1 text-[11px] text-muted" title="Total size of this project folder">
-                {projectSizeLoading ? "Calculating…" : `Project size · ${formatBytes(projectSize ?? 0)}`}
+              <span className="shrink-0 rounded border border-line px-2 py-1 text-xs text-muted" title="Total size of this project folder">
+                {projectSizeLoading ? "Calculating…" : <><span className="project-size-label">Project size · </span>{formatBytes(projectSize ?? 0)}</>}
               </span>
             </div>
 

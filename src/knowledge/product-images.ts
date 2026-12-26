@@ -37,6 +37,8 @@ export interface ImageSelection {
   imageIds?: string[];
   imageOffset?: number;
 }
+
+type SearchSelection = { limit: number; score?: (image: ProductImage) => number };
 interface ImageRow extends Omit<ProductImage, "relation"> {
   start: number; end: number; sectionStart: number; sectionEnd: number;
   analysis: string | null;
@@ -134,15 +136,20 @@ export function productImageLookup(store: KnowledgeStore) {
     }
     return ranked.sort((a, b) => a.distance - b.distance).map(item => item.image);
   }
-  return (source: Source, options: ImageSelection, searchLimit?: number) => {
+  return (source: Source, options: ImageSelection, search?: SearchSelection) => {
     const images = candidates(source);
-    if (searchLimit !== undefined) {
+    if (search) {
       const seen = new Set<string>(), selected: ProductImage[] = [];
-      for (const image of images) {
+      // Stable ties retain distance/source order. Reads and pagination always
+      // use the original order, including the caller's explicit image IDs.
+      const { score } = search;
+      const ordered = score ? images.map(image => ({ image, score: score(image) }))
+        .sort((a, b) => b.score - a.score).map(item => item.image) : images;
+      for (const image of ordered) {
         if (seen.has(image.sha256)) continue;
         seen.add(image.sha256);
         selected.push(image);
-        if (selected.length === searchLimit) break;
+        if (selected.length === search.limit) break;
       }
       return { images: selected, imageCount: images.length };
     }

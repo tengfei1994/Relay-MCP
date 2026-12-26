@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { zipSync } from "fflate";
 import sharp from "sharp";
 import { KnowledgeStore } from "../src/knowledge/store.js";
+import { legacyHtmlBody, legacyHtmlFigures } from "../src/knowledge/product-image-html2.js";
 import { backfillProductImages, importKnowledgeProducts, importKnowledgeProductsAsync } from "../src/knowledge/knowledge-products.js";
 import { readPublicProduct, searchPublicProductChunks } from "../src/knowledge/product-search-v2.js";
 import { issueImageDownload, downloadProductImage, previewProductImages } from "../src/knowledge/product-image-delivery.js";
@@ -22,6 +23,145 @@ function fixture(t: TestContext) {
   const publish = (id: string) => store.db.prepare("INSERT INTO knowledge_product_classifications(document_id,classification,updated_at) VALUES(?,'product','now')").run(id);
   return { root, docs, store, publish };
 }
+
+test("illustrated help survives crowded API and heading results without hijacking developer queries", async t => {
+  const { docs, store, publish } = fixture(t);
+  writeFileSync(join(docs, "dialog.png"), await picture(1024, 680).png().toBuffer());
+  // More than the maximum page of genuine but unhelpful, short API hits.
+  const sections = (heading: string) => Array.from({ length: 160 }, (_, i) => "## " + heading + " " + i).join("\n");
+  writeFileSync(join(docs, "api.md"), "# Vendor.Server.Workflow Namespace\n" + sections("Workflow Designer"));
+  writeFileSync(join(docs, "unrelated.md"), "# Report Designer\n![Report Designer](dialog.png)");
+  writeFileSync(join(docs, "guide.md"), "# Creating the Workflow\n" + sections("Details") +
+    "\n## Setup\nOpen the Workflow page and configure these steps. ![Workflow settings](dialog.png)");
+  const result = importKnowledgeProducts(store, { root: docs, sampleManagerVersion: "21.3" });
+  assert.equal(result.imported, 3);
+  result.documents.forEach(publish);
+  const input = { query: "Workflow Designer", productVersion: "21.3", imageMode: "refs" as const };
+  const top = (await searchPublicProductChunks(store, { ...input, limit: 1 })).references[0];
+  assert.equal(top.title, "Creating the Workflow");
+  assert.match(String(top.snippet), /configure these steps/);
+  assert.deepEqual(top.images?.map(image => [image.relation, image.width]), [["inline", 1024]]);
+  const page = (await searchPublicProductChunks(store, { ...input, limit: 100 })).references;
+  assert.equal(page.length, 100);
+  assert.deepEqual(page[0], top);
+  assert.equal(new Set(page.map(row => row.chunkId)).size, 100);
+  assert.ok(page.every((row, i) => !i || Number(row.score) >= Number(page[i - 1].score)));
+  for (const query of ["Vendor.Server.Workflow", "Workflow Namespace", "Report Designer"]) {
+    const found = await searchPublicProductChunks(store, { ...input, query, limit: 1 });
+    assert.equal(found.references[0]?.title, query === "Report Designer" ? query : "Vendor.Server.Workflow Namespace");
+  }
+  const plain = await searchPublicProductChunks(store, { query: input.query, limit: 1 });
+  assert.equal(plain.references[0].title, "Creating the Workflow");
+  assert.equal("images" in plain.references[0], false);
+});
+
+test("local image ranking respects publication, filters and current source validity in every candidate pool", async t => {
+  const { docs, store, publish } = fixture(t);
+  writeFileSync(join(docs, "dialog.png"), await picture(860, 600).png().toBuffer());
+  writeFileSync(join(docs, "guide.md"), "# Pump Setup\n## Steps\nPump setup guide. ![Pump](dialog.png)");
+  const options = { root: docs, module: "pump", solution: "lims", language: "en" };
+  const [id] = importKnowledgeProducts(store, { ...options, sampleManagerVersion: "21.3" }).documents;
+  const [other] = importKnowledgeProducts(store, { ...options, sampleManagerVersion: "21.1" }).documents;
+  publish(other);
+  const input = { query: "Pump Setup", imageMode: "refs" as const, productVersion: "21.3" };
+  const search = async (overrides = {}) => (await searchPublicProductChunks(store, { ...input, ...overrides })).references;
+  assert.deepEqual(await search(), []);
+  publish(id);
+  const [first] = await search({ module: "pump", solution: "lims", language: "en" });
+  assert.equal(first.documentId, id);
+  assert.equal(first.images?.length, 1);
+  for (const excluded of [{ module: "other" }, { solution: "other" }, { language: "other" }]) {
+    assert.deepEqual(await search(excluded), []);
+  }
+  store.db.prepare("UPDATE knowledge_product_images SET body_sha256='stale' WHERE document_id=?").run(id);
+  assert.ok((await search()).every(hit => hit.images?.length === 0));
+  store.db.prepare("UPDATE knowledge_product_chunk_fts SET body='Pump Setup stale' WHERE chunk_id=?").run(first.chunkId);
+  assert.ok((await search()).every(hit => hit.chunkId !== first.chunkId));
+  store.db.prepare("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id=?").run(id);
+  assert.deepEqual(await search(), []);
+});
+
+test("an exact title beats partial illustrated matches and search prefers screenshots without reordering reads", async t => {
+  const { docs, store, publish } = fixture(t);
+  for (const size of [96, 120, 140, 800, 700]) {
+    writeFileSync(join(docs, size + ".png"), await picture(size, size).png().toBuffer());
+  }
+  writeFileSync(join(docs, "title.md"), "# Spectrometer Setup\nFollow the instructions.");
+  writeFileSync(join(docs, "gallery.md"), "# Spectrometer\n" + [96, 120, 140, 800]
+    .map(size => "![Toolbar](" + size + ".png)").join(" ") + " ![Spectrometer](700.png)");
+  const result = importKnowledgeProducts(store, { root: docs, sampleManagerVersion: "21.3" });
+  result.documents.forEach(publish);
+  const { references } = await searchPublicProductChunks(store, { query: "Spectrometer Setup", imageMode: "refs" });
+  assert.equal(references[0].title, "Spectrometer Setup");
+  assert.deepEqual(references[0].images, []);
+  assert.equal(references[1].imageCount, 5);
+  assert.deepEqual(references[1].images?.map(image => image.width), [700, 800, 96]);
+  const doc = await readPublicProduct(store, { documentId: String(references[1].documentId), imageMode: "refs" });
+  assert.deepEqual(doc.images?.map(image => image.width), [96, 120, 140, 800, 700]);
+  const empty = await searchPublicProductChunks(store, { query: "... - /", imageMode: "refs" });
+  assert.deepEqual(empty.references, []);
+});
+
+test("PNG preserves bounded all-zero padding from legacy ZIPs and rejects other trailing data", async t => {
+  const { docs, store, publish } = fixture(t);
+  const raw = await picture(144).png().toBuffer();
+  const files = [1, 2, 3, 4, 10, 11].map(n => Buffer.alloc(n)).concat([Buffer.from([0,1]), Buffer.from("extra")]);
+  const source = files.map((tail,i) => {
+    writeFileSync(join(docs,i + ".png"),Buffer.concat([raw,tail]));
+    return "![" + i + "](" + i + ".png)";
+  });
+  writeFileSync(join(docs,"guide.md"),"# Guide\n\n" + source.join(" "));
+  const result = importKnowledgeProducts(store,{root:docs,sampleManagerVersion:"21.3"});
+  assert.deepEqual(result.images,{linked:5,skipped:3});
+  const documentId = result.documents[0];
+  publish(documentId);
+  const doc = await readPublicProduct(store,{documentId,imageMode:"refs"});
+  assert.deepEqual(doc.images?.map(i=>i.sha256),files.slice(0,5).map(tail=>hash(Buffer.concat([raw,tail]))));
+  assert.ok((await previewProductImages(store,doc)).every(b=>b?.type==="image"));
+});
+
+test("html-2 keeps the source order of a trailing gallery inside its original section", () => {
+  const html = '<h1>Menu</h1><p>Update location</p><img src="a.png"><img src="b.png"><img src="c.png">';
+  const body = legacyHtmlBody(html);
+  const images = legacyHtmlFigures(html, body);
+  assert.deepEqual(images.map(i => [i.src, i.section.path, i.start, i.end]), [
+    ["a.png","Menu",body.length - 3,body.length - 2],
+    ["b.png","Menu",body.length - 2,body.length - 1],
+    ["c.png","Menu",body.length - 1,body.length],
+  ]);
+});
+
+test("html-2 backfill verifies old source and text, anchors repeated steps, excludes logos and stays idempotent", async t => {
+  const { docs, store, publish } = fixture(t);
+  const html = '<h1>Manual</h1><img class="logoimage" src="brand.png"><h2>First</h2><p>Save &amp; close.</p>' +
+    '<a href="full.png" data-mc-popup-alt="Original screenshot"><img src="thumb.png"></a>' +
+    '<h2>Second</h2><p>Save &amp; close.</p><img src="other.png" alt="Other">';
+  const file = join(docs, "legacy.htm");
+  writeFileSync(file, html);
+  const id = importKnowledgeProducts(store, {root: docs, sampleManagerVersion:"21.3"}).documents[0];
+  publish(id);
+  const body = "# Manual\n\n## First\nSave & close.\n\n## Second\nSave & close.";
+  store.db.prepare("UPDATE knowledge_product_documents SET parser_version='html-2' WHERE id=?").run(id);
+  const set = store.db.prepare("UPDATE knowledge_documents SET body=? WHERE id=?");
+  set.run(body + " user edit", id);
+  for (const [name,width] of [["full",900],["thumb",140],["brand",120],["other",440]] as const)
+    writeFileSync(join(docs, name + ".png"), await picture(width).png().toBuffer());
+  const backfill = (apply = true) => backfillProductImages(store, {root: docs,version:"21.3",apply});
+  assert.equal((await backfill()).failed, 1);
+  set.run(body, id);
+  writeFileSync(file, html + " ");
+  assert.equal((await backfill()).unmatched, 1);
+  writeFileSync(file, html);
+  assert.equal((await backfill(false)).linked, 3);
+  assert.equal((await backfill()).linked, 3);
+  const result = await readPublicProduct(store, {documentId:id,imageMode:"refs"});
+  assert.equal(result.body, body);
+  assert.deepEqual(result.images?.map(i => [i.width,i.variant,i.sectionPath,i.caption]), [
+    [900,"linked","Manual / First","Original screenshot"],[140,"inline","Manual / First","Original screenshot"],
+    [440,"inline","Manual / Second","Other"]
+  ]);
+  assert.equal((await backfill()).existing, 1);
+});
 
 test("nested help archives retain separate high-resolution and inline references after cleanup, scoped to a section", async t => {
   const { root, store, publish } = fixture(t);

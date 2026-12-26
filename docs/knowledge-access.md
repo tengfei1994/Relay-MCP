@@ -25,7 +25,7 @@ Web 会话、MCP Access Token 与 Relay Agent Token 分别用于对应入口，�
 | `knowledge_get` | 用 `documentId` 读取文档，传 `chunkId` 可限定片段。用 `imageMode` 选择 `refs`、`preview` 或 `download`，配合 `imageIds` 获取选定的预览或原图。 |
 | `memory_search` | 搜索管理员确认的 Memory；`query` 可为空。`scope` 为 `project`、`general` 或 `both`，支持 `projectId`、`type`、`limit`、`offset`。有默认 Project 时默认搜索该项目和通用 Memory，否则默认通用。 |
 | `knowledge_confirmed_memory_get` | 按 `memoryId` 读取一条有权访问的已确认 Memory。 |
-| `memory_capture` | 用 `action: "submit"` 提交候选，或用 `action: "status"` 查询提交状态。该工具有写入操作，不能审核或发布。 |
+| `memory_capture` | 用 `submit` 提交候选、`status` 查状态、`reuse` 登记已实际采用的经验。该工具需要写权限，不能审核或发布。 |
 
 旧 Knowledge MCP 工具、`context_record_fact`、`context_search` 和 `knowledge://` Resource 均已移除，没有兼容模式。客户端应重新获取工具列表并迁移，不要继续调用旧名称。旧 Work Session、Candidate、Wiki、Evidence 和运维数据仍保留，相关操作使用网页或受控后台接口。
 
@@ -34,6 +34,21 @@ Web 会话、MCP Access Token 与 Relay Agent Token 分别用于对应入口，�
 省略 `imageMode` 或传 `none` 保持原有文本结果。配图跟随已发布产品文档的读取权限，支持没有 Project 范围的只读 MCP 令牌。接入时先查候选图，再用相同的文档和片段 ID 预览并下载。管理员可以单独启用识图说明。详见[产品知识配图与标书引用](knowledge-images.md)。
 
 ## 本地 Agent 提交候选
+
+投标和 URS 可使用 MCP 提示模板 `samplemanager-bid-urs`。客户端只支持工具时按[版本核对、截图和经验复用流程](samplemanager-bid-urs.md)操作。检索、提交和查看状态都不依赖记忆提炼模型。
+
+## 管理员配置与补录
+
+1. 在 **Knowledge → Control plane → Providers** 测试并保存用途为 **Memory extraction** 的连接，对应 `candidate_llm`。在 **Processing defaults** 选择已测试的模型。若选 **Local review drafts**，系统按规则整理证据摘要供审核，模型调用数为零。Wiki 和向量连接不会自动用于记忆提炼。
+2. **Automatically extract new work across projects** 默认关闭。开启后，仅处理启用时间之后的新记录。选择模型时应先确认允许将各项目摘要和经过过滤的证据节选发送给它。每分钟最多新增 5 个提炼任务。修改模型、地址、凭据或停用连接会撤销原绑定，已排队任务不会改投新连接。
+3. Relay 优先关联已完成且允许采集的工作会话。没有会话时，按操作者、项目、环境、版本和任务链关联故障与重试，为它们建会话。单次失败等待 15 分钟，留出重试时间。跳过例行成功、无有效证据、重复和无权访问的记录。输入先按上述范围隔离，同范围按规范化文字和三字符片段相似度去重。源记录保留。缺少操作者的历史资料只允许管理员手动处理。
+4. 在 **Memory → Workspace → Process a batch** 选择工作观察、历史草稿或产品截图。可以限定项目或产品版本。建议先用 1 条验证质量，再逐批增加到 25 条。预览只读，确认后进入后台队列。来源或绑定变化时必须重新预览。绑定模型后，服务端会发送摘要、项目标识、部分环境信息以及经过敏感信息过滤的文本证据节选。自动过滤不能保证消除客户隐私。模型返回无效时保留本地待审稿，任务执行失败时可勾选 **Retry failed only**，重新核对并确认。
+5. 在 **Memory → Submissions** 核对 Agent 提交、提炼候选和未处理的历史草稿。旧草稿提炼后只保留一个审核入口。提炼候选须先确认，再晋升为项目记忆。Case 要核对根因和验证事实。在项目记忆详情中用 **Propose a general lesson** 重写并脱敏，另行送审。原始项目记忆及证据不会复制到公开内容。
+6. **Processing activity** 显示采集量、任务状态、待审来源、已确认范围和 MCP 使用量。检索命中表示该页有结果，实际复用只统计 Agent 主动上报的 `{"action":"reuse","id":"<已确认记忆 ID>","idempotencyKey":"<本次使用的稳定标识>"}`。相同用户和标识重试只记一次。未上报的复用无法统计。
+
+批处理使用管理员接口 `/api/knowledge/operations/intake`。GET 返回统计和默认用途，PUT 保存确认后的用途设置。先向 `/preview` POST `{"selection":{"source":"observations","projectId":"1","limit":5}}`，再向 `/queue` POST 同一份 `selection`、预览返回的 `token` 和 `confirm: true`。可选来源为 `observations`、`legacy`、`images`。图片批次可指定 `version`，失败重试使用 `retryFailed: true`。
+
+## 提交示例
 
 Agent 应先完成必要的调查和调试、与用户沟通，并自行判断经验是否值得复用。只提交整理后的内容；不要提交隐藏推理、无关对话、凭据或每次工具调用的原始记录。
 

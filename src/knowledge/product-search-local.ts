@@ -1,7 +1,7 @@
 import type { KnowledgeStore } from "./store.js";
 import type { ProductSearchInput } from "./product-search-v2.js";
 import { tokenize } from "./providers.js";
-import type { ProductImage, productImageLookup } from "./product-images.js";
+import { IMAGE_DESCRIPTION_VERSION, type ProductImage, type productImageLookup } from "./product-images.js";
 
 type ImageLookup = ReturnType<typeof productImageLookup>;
 interface Hit {
@@ -29,14 +29,31 @@ function querySignals(tokens: string[]) {
     return keys.filter(term => found.has(term)).length / Math.max(1, keys.length);
   }
   function match(text: string) { return (" " + text + " ").includes(" " + phrase + " "); }
+  const visualTerms = keys.filter(key=>key.length>1).slice(0,8);
+  function visualScore(image: ProductImage) {
+    const vision = image.vision;
+    if (!vision || !visualTerms.length || api) return 0;
+    const labels = [...vision.keywords,...vision.controls].map(value=>words(value).join(" "));
+    const body = words([vision.summary,...labels].join(" ")).join(" ");
+    const found = visualTerms.filter(term => /\p{Script=Han}/u.test(term) ? body.includes(term) : (" "+body+" ").includes(" "+term+" "));
+    if (!found.length) return 0;
+    return 16*found.length/visualTerms.length + (labels.includes(phrase) ? 12 : body.includes(phrase) ? 5 : 0);
+  }
   function imageScore(image: ProductImage) {
     // Score only already verified figures. Prefer readable screenshots over
     // icons and use the source caption to choose between similar figures.
     const screenshot = image.width >= 400 && image.height >= 180;
     return (screenshot ? 10 : 1) + (image.relation === "inline" ? 3 : 0)
-      + 5 * coverage(words(image.caption).join(" "));
+      + 5 * coverage(words(image.caption).join(" ")) + visualScore(image);
   }
-  return { phrase, api, coverage, match, imageScore };
+  return { phrase, api, coverage, match, imageScore, visualScore, visualTerms };
+}
+
+/** Hosted retrieval keeps upstream chunk order and can rank only the figures
+ * already verified against the returned chunk. */
+export function visualImageScore(query: string) {
+  const tokens = tokenize(query).slice(0,32).filter(token=>words(token).length);
+  return tokens.length ? querySignals(tokens).visualScore : undefined;
 }
 
 /** Use a fixed pool so requesting one result gives the same winner as requesting 100.
@@ -99,6 +116,35 @@ export function localProductMatches(store: KnowledgeStore, input: ProductSearchI
       // illustrated step from the preferred edition before scoring.
       const version = versionPreference();
       if (crowded && version) collect(steps, filter + " AND d.samplemanager_version=?", [version]);
+    }
+  }
+
+  // A Chinese label can be absent from an English manual. The JSON match
+  // only proposes sources. Re-use the authorized lookup to validate schema,
+  // digest, current chunk range and proximity before admitting any hit.
+  if (images && !q.api && q.visualTerms.length) {
+    const terms = q.visualTerms.map(()=>"instr(lower(a.analysis_json),?)>0").join(" OR ");
+    const candidates = store.db.prepare(`WITH visual AS MATERIALIZED (
+        SELECT DISTINCT i.document_id FROM knowledge_image_descriptions a
+        JOIN knowledge_provider_configs v ON v.id=a.provider_id AND v.model_id=a.model_id AND v.status='ready' AND v.kind='vision_llm'
+        JOIN knowledge_product_images i ON i.sha256=a.sha256
+        WHERE a.input_version=? AND (${terms}))
+      SELECT d.id document_id,c.id chunk_id,c.content,c.ordinal,d.title,d.samplemanager_version,
+        d.solution,d.module,d.source_locator,d.source_sha256,p.language,p.source_path,1 has_images
+      FROM visual CROSS JOIN knowledge_documents d ON d.id=visual.document_id
+      CROSS JOIN knowledge_product_documents p ON p.id=d.id
+      CROSS JOIN knowledge_product_classifications classification ON classification.document_id=d.id
+      CROSS JOIN knowledge_chunks c ON c.document_id=d.id
+      WHERE ${where.slice(1).join(" AND ")} LIMIT ?`)
+      .all(IMAGE_DESCRIPTION_VERSION,...q.visualTerms,...params,poolSize*8) as Hit[];
+    let added=0;
+    for (const row of candidates) {
+      if (pool.has(row.chunk_id)) continue;
+      const figures = images({documentId:row.document_id,chunk:row.content,ordinal:row.ordinal},{},{limit:1,score:q.visualScore});
+      if (figures.images[0] && q.visualScore(figures.images[0])>0) {
+        pool.set(row.chunk_id,{row,position:poolSize});
+        if (++added>=poolSize) break;
+      }
     }
   }
 

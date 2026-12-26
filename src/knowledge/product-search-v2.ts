@@ -1,6 +1,6 @@
 import type { KnowledgeStore } from "./store.js";
 import { MigrationController } from "./migration-control.js";
-import { localProductMatches } from "./product-search-local.js";
+import { localProductMatches, visualImageScore } from "./product-search-local.js";
 import { managedControlPlane } from "./engine-service.js";
 import { WeKnoraError, type WeKnoraClient, type WeKnoraReferenceMetadata, type WeKnoraSourceLocator } from "./weknora.js";
 import { productImageLookup, type ImageSelection } from "./product-images.js";
@@ -85,6 +85,7 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
     })) };
   }
   const images = input.imageMode === "refs" ? productImageLookup(store) : undefined;
+  const figureRanking = {limit:12,score:images ? visualImageScore(query) : undefined};
   const control = await engine(async () => activeControl(store, injected)), rows = engineRows(store, control.knowledgeBaseId, input);
   if (!rows.length) {
     // An empty authorized catalogue must still distinguish an unreachable
@@ -106,13 +107,13 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
     references.push({ provider:"weknora" as const, documentId, externalDocumentId:ref.documentId, chunkId:ref.chunkId,
       ...sourceMetadata(row), snippet:chunk.content, sourceLocators:chunk.sourceLocators, score:ref.score, retrievalRunId:result.retrievalRunId,
       citation:{documentId,chunkId:ref.chunkId,sourceLocators:chunk.sourceLocators},
-      ...images?.({ documentId, chunk: chunk.content, engine: imageSource(row, chunk.sourceLocators) }, {}, { limit: 12 }) });
+      ...images?.({ documentId, chunk: chunk.content, engine: imageSource(row, chunk.sourceLocators) }, {}, figureRanking) });
   }
   if (images) {
     const signatures = await imageSignatures(store, references.flatMap(r => r.images ?? []));
     const lookup = productImageLookup(store);
     for (const ref of references) Object.assign(ref, lookup({ documentId: ref.documentId, chunk: ref.snippet,
-      engine: imageSource(byExternal.get(ref.externalDocumentId)!, ref.sourceLocators) }, {}, { limit: 12 }));
+      engine: imageSource(byExternal.get(ref.externalDocumentId)!, ref.sourceLocators) }, {}, figureRanking));
     uniqueSearchImages(references, signatures);
   }
   // Publication/classification may change while waiting for the engine.

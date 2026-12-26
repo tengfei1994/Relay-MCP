@@ -185,6 +185,11 @@ export function reviewMemorySubmission(store: KnowledgeStore, access: MemoryAcce
       const projectId = row.project_id ? String(row.project_id) : undefined;
       if (scope === "project" && !projectId) throw new Error("Project scope requires a source project");
       const type = String(row.memory_type) as ConfirmedMemoryType, title = input.title?.trim() || String(row.title), statement = input.statement?.trim() || String(row.statement);
+      const origin = store.db.prepare("SELECT source_id FROM knowledge_memory_generalizations WHERE submission_id=?").get(input.id) as {source_id:string} | undefined;
+      if (origin) {
+        if (scope !== "general" || input.details) throw new Error("Review a sanitized general statement only");
+        checkGeneralization(store,access,origin.source_id,title,statement);
+      }
       const context = parse<Record<string, unknown>>(row.context_json, {}), unknowns = Array.isArray(context.unknowns) ? context.unknowns.map(String) : [];
       const missing = "Not provided";
       const details = input.details ?? (scope === "general" && projectId ? safeGeneralDetails(type,title,statement) : type === "Fact" ? { subject: title, value: statement }
@@ -202,5 +207,48 @@ export function reviewMemorySubmission(store: KnowledgeStore, access: MemoryAcce
     store.db.prepare("UPDATE knowledge_memory_submissions SET status=?,reviewer_id=?,review_reason=?,reviewed_at=?,memory_id=?,updated_at=? WHERE id=?").run(status, access.actorId, input.reason, now, memoryId, now, input.id);
     store.audit({ actorId: access.actorId, projectId: row.project_id ? String(row.project_id) : undefined, action: `memory.submission.${status}`, entityType: "memory_submission", entityId: input.id, details: { scope, memoryId } });
     return submissionFromRow(store.db.prepare("SELECT * FROM knowledge_memory_submissions WHERE id=?").get(input.id) as Row);
+  }).immediate();
+}
+
+function checkGeneralization(store: KnowledgeStore, access: MemoryAccess, id: string, title: string, statement: string) {
+  if (!access.isAdmin) throw new Error("Administrator access is required");
+  const source = getConfirmedMemory(store, access, id);
+  if (source.memoryScope !== "project" || !("projectId" in source.scope) || !source.scope.projectId || !title.trim() || !statement.trim() ||
+      statement.trim() === source.statement.trim() || /https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]+|\b(?:\d{1,3}\.){3}\d{1,3}\b|[a-z]:[\\/]|\\\\/i.test(title+" "+statement))
+    throw new Error("Rewrite the project experience without identifying details before sharing");
+  return { ...source, scope: source.scope };
+}
+
+/** Create a separately reviewed, sanitized copy. The private original is immutable. */
+export function proposeGeneralization(store: KnowledgeStore, access: MemoryAccess, id: string, title: string, statement: string) {
+  return store.db.transaction(() => {
+    const source = checkGeneralization(store,access,id,title,statement);
+    const previous = store.db.prepare(`SELECT s.id,s.status FROM knowledge_memory_generalizations g
+      JOIN knowledge_memory_submissions s ON s.id=g.submission_id WHERE g.source_id=?`).get(id) as {id:string;status:string} | undefined;
+    if (previous && previous.status!=="rejected") {
+      const submission=getMemorySubmission(store,access,previous.id);
+      if (submission.title!==title || submission.statement!==statement) throw new Error("This project Memory already has a generalization submission");
+      return submission;
+    }
+    const submission = submitMemory(store,access,{ requestedScope:"general",projectId:source.scope.projectId,
+      idempotencyKey:"generalize:"+id+":"+(previous?.id ?? "first"),memoryType:source.type,title,statement });
+    store.db.prepare("INSERT OR REPLACE INTO knowledge_memory_generalizations(source_id,submission_id) VALUES(?,?)").run(id,submission.id);
+    store.audit({actorId:access.actorId,projectId:source.scope.projectId,action:"memory.generalization.proposed",
+      entityType:"confirmed_memory",entityId:id,details:{submissionId:submission.id}});
+    return submission;
+  }).immediate();
+}
+
+export function recordMemoryReuse(store: KnowledgeStore, access: MemoryAccess, memoryId: string, key: string) {
+  if (!key.trim()) throw new Error("A reuse idempotency key is required");
+  return store.db.transaction(() => {
+    const memory = getConfirmedMemory(store,access,memoryId);
+    const hash = createHash("sha256").update(key.trim()).digest("hex");
+    const write = store.db.prepare("INSERT OR IGNORE INTO knowledge_memory_reuse(actor_id,key_hash,memory_id) VALUES(?,?,?)")
+      .run(access.actorId,hash,memoryId);
+    if (write.changes) store.audit({actorId:access.actorId,projectId:"projectId" in memory.scope ? memory.scope.projectId : undefined,action:"memory.reused",entityType:"confirmed_memory",entityId:memoryId});
+    else if (!store.db.prepare("SELECT 1 FROM knowledge_memory_reuse WHERE actor_id=? AND key_hash=? AND memory_id=?").get(access.actorId,hash,memoryId))
+      throw new Error("Reuse key belongs to another memory");
+    return { recorded:true, memoryId };
   }).immediate();
 }

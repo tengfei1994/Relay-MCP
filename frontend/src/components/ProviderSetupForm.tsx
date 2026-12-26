@@ -87,12 +87,12 @@ export function ProviderSetupForm({ open, initial, onSaved, onClose }: { open: b
       {notice && <p role="status" className="text-sm text-fg">{notice}</p>}
       {models && models.length > 0 && <div className="space-y-3 border-t border-line pt-4">
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Purpose"><Select value={form.kind} onChange={(event) => updateKind(event.target.value)}><option value="embedding">Embedding</option><option value="rerank">Rerank</option><option value="wiki_llm">Wiki generation</option><option value="candidate_llm">Candidate generation</option><option value="vision_llm">Image descriptions (Vision)</option></Select></Field>
+          <Field label="Purpose"><Select value={form.kind} onChange={(event) => updateKind(event.target.value)}><option value="embedding">Embedding</option><option value="rerank">Rerank</option><option value="wiki_llm">Wiki generation</option><option value="candidate_llm">Memory extraction</option><option value="vision_llm">Image descriptions (Vision)</option></Select></Field>
           <Field label="Search models"><Input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Filter by model name" /></Field>
         </div>
         <Field label="Model"><Select value={form.modelId} onChange={(event) => setForm({ ...form, modelId: event.target.value })}><option value="">Select a model</option>{shown.map((model) => <option key={model.id} value={model.id}>{model.id}</option>)}</Select></Field>
         {!shown.length && <p className="text-sm text-muted">No models match this search.</p>}
-        <p className="text-xs text-muted">The selected purpose is verified with a small API request before saving.{form.kind === "embedding" ? " Embedding dimensions are detected automatically." : form.kind === "vision_llm" ? " The test uses a synthetic color swatch. Product images are only sent on an explicit analysis request." : ""}</p>
+        <p className="text-xs text-muted">The selected purpose is verified with a small API request before saving.{form.kind === "embedding" ? " Embedding dimensions are detected automatically." : form.kind === "candidate_llm" ? " The test checks a JSON fact against synthetic evidence. No project data is used." : form.kind === "vision_llm" ? " The test uses a synthetic color swatch. Product images are only sent on an explicit analysis request." : ""}</p>
       </div>}
     </fieldset>
     {error && <p role="alert" className="mt-3 rounded-field border border-coral/40 bg-coral/10 p-3 text-sm text-coral">{error}</p>}

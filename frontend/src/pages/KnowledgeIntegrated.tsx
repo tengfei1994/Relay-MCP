@@ -7,6 +7,7 @@ import { useAuth } from "../App";
 import { Badge, cardClass, formatDate, inputClass, StatePanel, StatusBadge } from "../components/KnowledgePrimitives";
 import { Button, ConfirmDialog, Dialog, Drawer, Field, Input, Select, Textarea, useToast } from "../components/ui";
 import { ProviderSetupForm, type ProviderSetupDefaults } from "../components/ProviderSetupForm";
+import { IntakeDefaults } from "../components/knowledge/Intake";
 import { StandardPage } from "../components/knowledge/KnowledgeFrame";
 import { knowledgeItemScope, legacyKnowledgeRedirect, withKnowledgeScope, type KnowledgeScope } from "../knowledge/integrated-search";
 import { type WikiDirectoryPage } from "../knowledge/wiki-directory";
@@ -163,6 +164,7 @@ function ProvidersPane({ isAdmin }: { isAdmin: boolean }) {
       {engine?.phase==="not_installed" && <p className="mt-3 text-sm text-sun">The Relay deployment has not installed the knowledge engine yet.</p>}
       {!engineDialogOpen && <Err message={engineError} />}
     </section>}
+    {isAdmin && <section className={cardClass}><IntakeDefaults providers={providers}/></section>}
     <section className={cardClass}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2"><ServerCog size={16} className="text-iris" /><h3 className="font-medium text-fg">Managed providers</h3></div>
@@ -175,7 +177,7 @@ function ProvidersPane({ isAdmin }: { isAdmin: boolean }) {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="text-sm text-fg">{provider.id} — {provider.provider} — {provider.modelId}</p>
-              <p className="text-xs text-muted">{provider.kind} — index v{provider.indexVersion} — {provider.tokenConfigured ? "token configured" : "no token configured"}{provider.dimensions ? ` — ${provider.dimensions}d` : ""}{provider.lastTestAt ? ` — tested ${formatDate(provider.lastTestAt)}` : ""}{provider.lastErrorCode ? ` — last error ${provider.lastErrorCode}` : ""}</p>
+              <p className="text-xs text-muted">{provider.kind === "candidate_llm" ? "Memory extraction" : provider.kind === "vision_llm" ? "Image descriptions (Vision)" : provider.kind} — index v{provider.indexVersion} — {provider.tokenConfigured ? "token configured" : "no token configured"}{provider.dimensions ? ` — ${provider.dimensions}d` : ""}{provider.lastTestAt ? ` — tested ${formatDate(provider.lastTestAt)}` : ""}{provider.lastErrorCode ? ` — last error ${provider.lastErrorCode}` : ""}</p>
             </div>
             <div className="flex items-center gap-2">
               {provider.reindexRequired && <Badge tone="amber">reindex pending</Badge>}

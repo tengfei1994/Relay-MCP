@@ -6,7 +6,7 @@ import { ProviderPolicy, ProviderBindingStaleError, ProviderCredentialsChangedEr
 import type { SecretResolver } from "./provider-secret.js";
 import {
   ManagedProviderError, providerErrorAuditDetails, callOpenAiChat, callOpenAiEmbedding, callOpenAiRerank,
-  callOpenAiVision, probeOpenAiVision, validateChatGenerationOptions, type ManagedChatGenerationOptions,
+  callOpenAiVision, probeOpenAiMemory, probeOpenAiVision, validateChatGenerationOptions, type ManagedChatGenerationOptions,
   type ManagedHttpOptions, type ManagedChatMessage, type ProviderTokenUsage, type VisionPreview,
 } from "./provider-probe.js";
 
@@ -95,7 +95,7 @@ function auditUsage(usage: ProviderTokenUsage | undefined): Record<string, numbe
 export interface ManagedEmbeddingResult { vectors: number[][]; tokenUsage?: ProviderTokenUsage; }
 export interface ManagedRerankResult { results: Array<{ id: string; score: number }>; tokenUsage?: ProviderTokenUsage; }
 export interface ManagedChatResult { text: string; finishReason?: string; tokenUsage?: ProviderTokenUsage; }
-export interface ManagedChatOptions extends ProviderCallOptions, ManagedChatGenerationOptions {}
+export interface ManagedChatOptions extends ProviderCallOptions, ManagedChatGenerationOptions { assertAccess?: () => void }
 
 /**
  * Live handle for one managed provider. Each call re-reads the config row and
@@ -324,7 +324,8 @@ export class ProviderRegistry {
           const result = await invoke("probe", (options) => callOpenAiRerank({ ...options, query: "relay", documents: [RERANK_PROBE_DOCUMENT] }));
           return { latencyMs: result.latencyMs, httpStatus: result.status, tokenUsage: result.tokenUsage };
         }
-        const result = await invoke("probe", (options) => kind === "vision_llm" ? probeOpenAiVision(options) : callOpenAiChat({ ...options, prompt: CHAT_PROBE_PROMPT, maxTokens: 8 }));
+        const result = await invoke("probe", (options) => kind === "vision_llm" ? probeOpenAiVision(options)
+          : kind === "candidate_llm" ? probeOpenAiMemory(options) : callOpenAiChat({ ...options, prompt: CHAT_PROBE_PROMPT, maxTokens: 8 }));
         return { latencyMs: result.latencyMs, httpStatus: result.status, tokenUsage: result.tokenUsage };
       },
       embed: async (texts: string[]) => {
@@ -348,7 +349,10 @@ export class ProviderRegistry {
       chat: async (messages, maxTokens, responseFormat, callOptions) => {
         if (kind !== "wiki_llm" && kind !== "candidate_llm") throw new ProviderUnavailableError("Provider is not a chat provider");
         const controls = validateChatGenerationOptions(callOptions ?? {});
-        const result = await invoke("chat", (options) => callOpenAiChat({ ...options, messages, maxTokens, responseFormat, ...controls }),callOptions);
+        const result = await invoke("chat", (options) => {
+          callOptions?.assertAccess?.();
+          return callOpenAiChat({ ...options, messages, maxTokens, responseFormat, ...controls });
+        },callOptions);
         return { text: result.text, finishReason: result.finishReason, tokenUsage: result.tokenUsage };
       },
       complete: async (prompt, maxTokens) => {

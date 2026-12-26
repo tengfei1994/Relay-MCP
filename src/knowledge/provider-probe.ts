@@ -245,6 +245,19 @@ export function callOpenAiVision(options: ManagedHttpOptions, image: VisionPrevi
     responseFormat: probe ? undefined : { type: "json_object" } });
 }
 
+export async function probeOpenAiMemory(options: ManagedHttpOptions) {
+  const {candidateInsightOutputSchema,scanCandidateContent} = await import("./candidate-insight.js");
+  const result = await callOpenAiChat({...options,responseFormat:{type:"json_object"},maxTokens:256,
+    prompt:'Return one bare JSON object for synthetic evidence probe-1 (a test passed). Include only "kind":"fact", "statement" and "whyProposed" as short strings, and "evidenceRefs":["probe-1"].'});
+  let output: unknown;
+  try { output=JSON.parse(result.text); } catch { /* report only the error class */ }
+  const parsed=candidateInsightOutputSchema.safeParse(output);
+  if (!parsed.success || scanCandidateContent(output) || parsed.data.kind!=="fact" ||
+      parsed.data.evidenceRefs.length!==1 || parsed.data.evidenceRefs[0]!=="probe-1")
+    throw new ManagedProviderError("invalid_response","Memory probe did not produce a valid JSON fact with the supplied evidence",result.status);
+  return result;
+}
+
 export async function probeOpenAiVision(options: ManagedHttpOptions) {
   const { default: sharp } = await import("sharp");
   const bytes = await sharp({ create: { width: 128, height: 128, channels: 3, background: "#ff0000" } }).png().toBuffer();

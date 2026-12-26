@@ -109,7 +109,34 @@ async function requestBlob(path: string): Promise<Blob> {
   return res.blob();
 }
 
+export interface IntakeBinding {
+  purpose: "candidate_llm" | "vision_llm"; providerId?: string; modelId?: string;
+  generation: string; enabledAt?: string; ready: boolean;
+}
+export interface IntakeStats {
+  memory: IntakeBinding; vision: IntakeBinding; sessions: number; evidence: number; observations: number;
+  processed: number; legacy: number; fallback: number; described: number;
+  submissions: Record<string,number>; jobs: Record<string,number>; insights: Record<string,number>;
+  usage: Record<string,number>; confirmed: Record<string,number>; images: Record<string,number>;
+}
+export interface IntakeSelection {
+  source:"legacy"|"observations"|"images"; projectId?:string; version?:string; limit:number; retryFailed?:boolean;
+}
+export interface IntakePreview {
+  token:string; count:number; scanned:number; cached?:number; duplicate:number; noEvidence?:number; ineligible?:number;
+  waiting:number; failed?:number; providerId?:string; modelId?:string;
+  preview:Array<{projectId?:string;statement?:string;environment?:string;version?:string;title?:string;caption?:string;
+    evidence?:number;sources?:number;width?:number;height?:number;documentId?:string;imageId?:string}>;
+}
+
 export const api = {
+  intakeStats: () => request<IntakeStats>("GET","/knowledge/operations/intake"),
+  intakeConfigure: (purpose:IntakeBinding["purpose"],providerId:string|null,automatic:boolean) =>
+    request<IntakeBinding>("PUT","/knowledge/operations/intake",{purpose,providerId,automatic,confirm:true}),
+  intakePreview: (selection:IntakeSelection) => request<IntakePreview>("POST","/knowledge/operations/intake/preview",{selection}),
+  intakeQueue: (selection:IntakeSelection,token:string) => request<{queued:number}>("POST","/knowledge/operations/intake/queue",{selection,token,confirm:true}),
+  generalizeMemory: (id:string,title:string,statement:string) => request<{submission:{status:string}}>("POST",
+    `/knowledge/confirmed-memories/${encodeURIComponent(id)}/generalize`,{title,statement,redacted:true}),
   health: (signal?: AbortSignal) => request<{ ok: boolean; version: string; commit: string; buildTime: string; process: string; ts: string }>("GET", "/health", undefined, undefined, { signal }),
   listJobs: (limit = 100, project?: string) => request<{ jobs: RelayJob[] }>("GET", "/jobs?limit=" + limit + (project ? "&project=" + encodeURIComponent(project) : "")),
   job: (id: string) => request<{ job: RelayJob & { logs: RelayJobLog[]; target?: { server: string; instance?: string | null } } }>("GET", "/jobs/" + encodeURIComponent(id)),
@@ -262,7 +289,7 @@ export const api = {
   knowledgeSessionEvents: (id: string) => request<{ events: unknown[] }>("GET", `/knowledge/sessions/${encodeURIComponent(id)}/events`),
   knowledgeEngine: () => request<unknown>("GET", "/knowledge/engine"),
   knowledgeEngineInitialize: (body: Record<string, string> = {}) => request<unknown>("POST", "/knowledge/engine/initialize", body),
-  knowledgeManagedProviders: () => request<{ providers: unknown[] }>("GET", "/knowledge/providers/managed"),
+  knowledgeManagedProviders: () => request<{ providers: unknown[]; visionProviderId?: string }>("GET", "/knowledge/providers/managed"),
   knowledgeProviderModels: (body: { baseUrl: string; token: string }) => request<{ models: Array<{ id: string }>; baseUrl: string }>("POST", "/knowledge/providers/managed/models", body),
   knowledgeProviderConfigure: (id: string, body: Record<string, unknown>) => request<{ provider: unknown; report: unknown }>("POST", `/knowledge/providers/managed/${encodeURIComponent(id)}/configure`, body),
   knowledgeProviderToken: (id: string, token: string | null) => request<{ provider: unknown }>("POST", `/knowledge/providers/managed/${encodeURIComponent(id)}/token`, { token }),

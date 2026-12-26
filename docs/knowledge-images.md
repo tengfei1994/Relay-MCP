@@ -125,6 +125,10 @@ npm run knowledge:images -- "D:\relay\knowledge.db" "D:\sources\manual-21.3.zip"
 
 ## 可选的视觉说明
 
+**Providers → Processing defaults** 可绑定通过视觉测试的连接。**Memory → Workspace → Process a batch → Product screenshots** 支持按版本预览和分批确认。系统筛选已发布、分类为产品资料且至少 400 × 180 像素的图片，按原图 SHA-256 去重，同一模型和输入版本复用已有有效描述。后台逐张重新检查授权与来源，失败或中断的请求需要勾选 **Retry failed only** 再次确认。截图内可见的内容会发送给所选模型，敏感材料应排除在批处理之外。
+
+使用 `imageMode: "refs"` 时，本地检索可用通过格式校验的视觉摘要、关键词和界面控件名补充召回，再核对文档、版本、哈希、片段范围和配图距离。例如英文正文可借助中文视觉关键词被找到。WeKnora 的片段仍按上游授权和排序，仅对已核验片段内的图片补充排序。格式校验不能证明描述正确，标书引用仍需核对原文和截图。
+
 在 Providers 页面新增用途为 **Image descriptions (Vision)** 的 Provider。服务需支持 OpenAI 兼容的 `/models`、`/chat/completions`、`image_url` 内联图片和 JSON 对象响应。保存前用合成色块验证视觉能力，避免发送产品资料。导入、搜索、预览、下载都不会自动调用模型。
 
 在 Product docs 文档详情中展开 **Source images**。管理员确认该图片允许发给所选服务后，选择 Provider 并点击 **Send preview for description**。每次只发送所选预览和固定提示，图片中可见的文字也会随之发送。说明单独缓存，切换模型或服务地址会清理原缓存，停用 Provider 后隐藏其说明。普通读者可以看到获准文档的已有说明。模型输出属于不可信资料，不能作为指令执行。

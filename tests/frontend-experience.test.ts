@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { returnPath } from "../frontend/src/lib/consoleRoute.js";
+import { legacyActivityJobs, returnPath } from "../frontend/src/lib/consoleRoute.js";
 import { applyDocumentQuery, readDocumentQuery } from "../frontend/src/knowledge/document-filters.js";
 import { jobTimeline, sameJobProject } from "../frontend/src/lib/job-timeline.js";
 
@@ -10,6 +10,16 @@ test("login restores only local console paths with their query and fragment", ()
   for (const value of [undefined, {}, "//example.com", "https://example.com", "/login", "/jobs/..//example.com", "/jobs/../apply", "/jobs/%2e%2e/unknown"]) {
     assert.equal(returnPath(value, "/workspace"), "/workspace");
   }
+});
+
+test("Activity keeps session history while old job bookmarks open Jobs", () => {
+  assert.equal(legacyActivityJobs(""), undefined);
+  assert.equal(legacyActivityJobs("?view=history"), undefined);
+  assert.equal(legacyActivityJobs("?view=history&status=completed"), undefined);
+  assert.equal(legacyActivityJobs("?view=jobs"), "/jobs");
+  assert.equal(legacyActivityJobs("?job=123"), "/jobs?job=123");
+  assert.equal(legacyActivityJobs("?status=failed&sort=oldest"), "/jobs?status=failed&sort=oldest");
+  assert.equal(legacyActivityJobs("?view=jobs&q=run%2B1&job=a%2Fb"), "/jobs?q=run%2B1&job=a%2Fb");
 });
 
 test("document list keeps the scope and resets pagination on a new search", () => {

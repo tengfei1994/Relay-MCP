@@ -114,7 +114,6 @@ export function routeLabel(path: string, search: string) {
     if (query.get("view") === "tokens") return section === "agents" ? "Agent tokens" : "Token management";
     return "Admin";
   }
-  if (path === "/activity" && (query.get("view") === "jobs" || query.has("job"))) return "Jobs · Activity";
   if (path === "/tokens/agents") return "Agent tokens";
   const section = knowledgeNavigation.find(item => item.matches(path));
   const label = otherPages[path] ?? Object.values(pageTabNavigation).flat().find(item => item.path === path)?.label;

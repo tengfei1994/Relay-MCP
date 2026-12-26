@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Activity as ActivityIcon, CheckCircle2, CircleDot, Clock3, File, RotateCw } from "lucide-react";
-import { Link, useSearchParams } from "react-router-dom";
-import JobsPage from "./Jobs";
+import { Activity as ActivityIcon, CheckCircle2, CircleDot, File, RotateCw } from "lucide-react";
+import { Navigate, useLocation } from "react-router-dom";
+import { legacyActivityJobs } from "../lib/consoleRoute";
 import { api } from "../api/client";
 import { useProjectScope } from "../context/ProjectScope";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
@@ -128,16 +128,13 @@ function RecentFileActivity({ project }: { project?: { id: number; name: string 
 }
 
 export default function ActivityPage() {
-  const [query] = useSearchParams();
-  const history = query.get("view") !== "jobs" && !query.has("job");
+  const { search, hash } = useLocation();
+  const jobs = legacyActivityJobs(search);
+  if (jobs) return <Navigate to={jobs + hash} replace />;
   return (
     <AppPageFrame variant="standard">
-      {history && <PageHeader title="Activity" description="Work sessions and recent file changes" />}
-      <nav className="shell-page-tabs mb-4" aria-label="Activity view">
-        <Link to="/activity?view=jobs" className={`shell-page-tab${history ? "" : " active"}`} aria-current={!history ? "page" : undefined}>Jobs</Link>
-        <Link to="/activity?view=history" className={`shell-page-tab${history ? " active" : ""}`} aria-current={history ? "page" : undefined}>Sessions &amp; files</Link>
-      </nav>
-      {history ? <ActivityHistory /> : <JobsPage embedded />}
+      <PageHeader title="Activity" description="Work sessions and recent file changes" />
+      <ActivityHistory />
     </AppPageFrame>
   );
 }
@@ -176,29 +173,26 @@ function ActivityHistory() {
   return (
       <div className="activity-page">
         <div className="activity-toolbar">
-          <div className="activity-toolbar-copy">
-            <span className="activity-kicker">Workspace activity</span>
-            <p className="runtime-page-summary">{visibleSessions.length} work sessions · {projectLabel}</p>
-          </div>
+          <p className="runtime-page-summary">{projectLabel}</p>
           <div className="activity-filters" role="group" aria-label="Activity filter">
-            {["all", "active", "completed"].map((value) => <button key={value} type="button" onClick={() => setFilter(value as typeof filter)} className={filter === value ? "active" : ""}>{value === "all" ? "All sessions" : value === "active" ? "Active" : "Completed"}</button>)}
+            {["all", "active", "completed"].map((value) => <button key={value} type="button" onClick={() => setFilter(value as typeof filter)} aria-pressed={filter === value} className={filter === value ? "active" : ""}>{value === "all" ? "All sessions" : value === "active" ? "Active" : "Completed"}</button>)}
           </div>
         </div>
 
         {error && <ErrorState className="mb-4" message={error} />}
         <div className="activity-layout">
           <section className="activity-panel" aria-label="Work session history">
-            <div className="activity-panel-head"><div><h2>Work sessions</h2></div><span className="activity-count">{scopedSessions.length.toString().padStart(2, "0")} total</span></div>
-            {loading ? <div className="activity-skeleton"><Skeleton className="h-14 w-full" /><Skeleton className="h-14 w-full" /><Skeleton className="h-14 w-full" /></div> : !visibleSessions.length ? <EmptyState title="No activity yet" description="Work Sessions for this project will appear here when a run is opened." /> : <div className="activity-list">{visibleSessions.map((session) => {
+            <div className="activity-panel-head"><div><h2>Work sessions</h2></div><span className="activity-count">{visibleSessions.length} of {scopedSessions.length}</span></div>
+            {loading ? <div className="activity-skeleton"><Skeleton className="h-14 w-full" /><Skeleton className="h-14 w-full" /><Skeleton className="h-14 w-full" /></div> : !visibleSessions.length ? <EmptyState title={scopedSessions.length ? "No matching sessions" : "No sessions yet"} description={scopedSessions.length ? "Choose another filter to see more sessions." : "Work sessions will appear here when a run is opened."} /> : <div className="activity-list">{visibleSessions.map((session) => {
               const intent = record(session.intent);
               const objective = text(intent.objective, "Untitled work session");
               return <button key={session.id} type="button" className={`activity-row${selected?.id === session.id ? " selected" : ""}`} onClick={() => setSelectedId(session.id)}><span className={`activity-row-mark ${statusTone(session.status)}`} aria-hidden="true">{session.status === "completed" ? <CheckCircle2 size={14} /> : session.status === "abandoned" ? <CircleDot size={14} /> : <ActivityIcon size={14} />}</span><span className="activity-row-copy"><strong>{objective}</strong><span>{[text(intent.phase, "phase unknown"), session.environment, session.status].filter(Boolean).join(" · ")}</span></span><time>{formatDate(session.updatedAt)}</time></button>;
             })}</div>}
           </section>
 
-          <aside className="activity-panel activity-detail" aria-label="Selected activity">
-            {selected ? <><div className="activity-panel-head"><div><span className="activity-panel-kicker">Selected session</span><h2>{text(record(selected.intent).objective, "Untitled work session")}</h2></div><StatusPill status={selected.status} /></div><p className="activity-detail-summary">{selected.summary ?? text(record(selected.intent).desiredOutcome, "No summary recorded.")}</p><dl className="activity-detail-grid"><div><dt>Project</dt><dd>{projectLabel}</dd></div><div><dt>Environment</dt><dd>{selected.environment ?? "Default"}</dd></div><div><dt>Phase</dt><dd>{text(record(selected.intent).phase)}</dd></div><div><dt>Risk</dt><dd>{text(record(selected.intent).risk)}</dd></div><div><dt>Opened</dt><dd>{formatDate(selected.createdAt)}</dd></div><div><dt>Updated</dt><dd>{formatDate(selected.updatedAt)}</dd></div></dl><div className="activity-detail-section"><span className="activity-panel-kicker">Actions</span><p>{Array.isArray(record(selected.intent).actions) ? (record(selected.intent).actions as unknown[]).map(String).join(" → ") : "—"}</p></div><div className="activity-detail-section"><span className="activity-panel-kicker">Acceptance</span>{Object.keys(selected.acceptanceResults).length ? <ul>{Object.entries(selected.acceptanceResults).map(([key, value]) => <li key={key}><span>{key}</span><strong>{String(value)}</strong></li>)}</ul> : <p>No acceptance results recorded.</p>}</div></> : <div className="activity-detail-empty"><Clock3 size={18} /><p>Select a session to inspect its scope and result.</p></div>}
-          </aside>
+          {selected && <aside className="activity-panel activity-detail" aria-label="Selected activity">
+            <div className="activity-panel-head"><div><span className="activity-panel-kicker">Selected session</span><h2>{text(record(selected.intent).objective, "Untitled work session")}</h2></div><StatusPill status={selected.status} /></div><p className="activity-detail-summary">{selected.summary ?? text(record(selected.intent).desiredOutcome, "No summary recorded.")}</p><dl className="activity-detail-grid"><div><dt>Project</dt><dd>{projectLabel}</dd></div><div><dt>Environment</dt><dd>{selected.environment ?? "Default"}</dd></div><div><dt>Phase</dt><dd>{text(record(selected.intent).phase)}</dd></div><div><dt>Risk</dt><dd>{text(record(selected.intent).risk)}</dd></div><div><dt>Opened</dt><dd>{formatDate(selected.createdAt)}</dd></div><div><dt>Updated</dt><dd>{formatDate(selected.updatedAt)}</dd></div></dl><div className="activity-detail-section"><span className="activity-panel-kicker">Actions</span><p>{Array.isArray(record(selected.intent).actions) ? (record(selected.intent).actions as unknown[]).map(String).join(" → ") : "—"}</p></div><div className="activity-detail-section"><span className="activity-panel-kicker">Acceptance</span>{Object.keys(selected.acceptanceResults).length ? <ul>{Object.entries(selected.acceptanceResults).map(([key, value]) => <li key={key}><span>{key}</span><strong>{String(value)}</strong></li>)}</ul> : <p>No acceptance results recorded.</p>}</div>
+          </aside>}
         </div>
         <RecentFileActivity key={selectedProject?.id} project={selectedProject} />
       </div>

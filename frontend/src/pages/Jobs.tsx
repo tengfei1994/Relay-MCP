@@ -127,12 +127,12 @@ function JobDetail({ jobId, onClose }: { jobId: string; onClose: () => void }) {
   );
 }
 
-export default function JobsPage({ embedded = false }: { embedded?: boolean }) {
+export default function JobsPage() {
   const { projectId } = useProjectScope();
-  return <ScopedJobs key={projectId ?? "account"} embedded={embedded} />;
+  return <ScopedJobs key={projectId ?? "account"} />;
 }
 
-function ScopedJobs({ embedded }: { embedded: boolean }) {
+function ScopedJobs() {
   const { selectedProject, loading: projectLoading } = useProjectScope();
   const [jobs, setJobs] = useState<RelayJob[]>();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -207,8 +207,8 @@ function ScopedJobs({ embedded }: { embedded: boolean }) {
     (job.id + " " + job.kind).toLowerCase().includes(query.trim().toLowerCase()) &&
     sameJobProject(job, selectedProject),
   ).sort((a, b) => (sort === "oldest" ? 1 : -1) * a.startedAt.localeCompare(b.startedAt));
-  const content = (
-    <>
+  return (
+    <AppPageFrame>
       <PageHeader
         title="Jobs"
         description={selectedProject?.name ?? "All projects"}
@@ -247,7 +247,6 @@ function ScopedJobs({ embedded }: { embedded: boolean }) {
       </div>
       {selectedId && <JobDetail key={selectedId} jobId={selectedId} onClose={() => showJob()} />}
       </div>
-    </>
+    </AppPageFrame>
   );
-  return embedded ? content : <AppPageFrame>{content}</AppPageFrame>;
 }

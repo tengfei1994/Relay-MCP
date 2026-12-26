@@ -98,11 +98,10 @@ export function ProjectScopeProvider({ children }: { children: ReactNode }) {
       navigate("/projects?project=" + nextId);
       return;
     }
-    if (location.pathname === "/jobs" || location.pathname === "/activity") {
+    if (location.pathname === "/jobs") {
       const query = new URLSearchParams(location.search);
       if (query.has("job")) {
         query.delete("job");
-        if (location.pathname === "/activity") query.set("view", "jobs");
         navigate({ pathname: location.pathname, search: query.toString() }, { replace: true });
       }
     }

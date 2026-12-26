@@ -1,0 +1,80 @@
+@import "@fontsource/ibm-plex-sans/latin-600.css";
+
+.directory-surface, .app-workspace-panel.directory-surface {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: 0 2px 4px rgb(var(--fg) / .025), 0 8px 30px rgb(var(--fg) / .025);
+}
+
+.directory-search {
+  display: flex;
+  min-width: 0;
+  height: 40px;
+  gap: 9px;
+  align-items: center;
+  padding: 0 4px 0 12px;
+  color: rgb(var(--muted));
+  border: 1px solid var(--line-strong);
+  background: var(--field);
+  border-radius: 10px;
+}
+.directory-search:focus-within {
+  border-color: rgb(var(--brand-blue));
+  box-shadow: 0 0 0 3px rgb(var(--brand-blue) / .13);
+}
+.directory-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: rgb(var(--fg));
+  font: 400 14px var(--font-sans);
+  outline: none;
+}
+.directory-search input::placeholder { color: rgb(var(--muted)); opacity: .9; }
+.directory-search button, .directory-action {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 8px;
+  color: rgb(var(--muted));
+}
+.directory-search button:hover, .directory-action:is(:hover,[aria-expanded="true"]) {
+  background: var(--surface-raised);
+  color: rgb(var(--brand-blue-deep));
+}
+
+.directory-choice {
+  display: inline-flex;
+  align-items: stretch;
+  padding: 4px;
+  gap: 3px;
+  border-radius: 10px;
+  background: var(--surface-raised);
+}
+.directory-choice button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 7px;
+  min-width: 34px;
+  min-height: 32px;
+  color: rgb(var(--muted));
+  font: 500 13px var(--font-sans);
+}
+.directory-choice button:hover { color: rgb(var(--fg)); }
+.directory-choice [aria-pressed="true"] {
+  color: rgb(var(--brand-blue-deep));
+  background: var(--surface);
+  box-shadow: 0 1px 3px rgb(var(--fg) / .15), 0 0 0 1px rgb(var(--fg) / .035);
+}
+@media (pointer: coarse) {
+  .directory-choice button, .directory-action { min-height: 38px; min-width: 38px; }
+  .directory-search { height: 46px; }
+}

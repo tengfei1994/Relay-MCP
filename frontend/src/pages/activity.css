@@ -16,7 +16,7 @@
 .activity-row{display:grid;width:100%;grid-template-columns:24px minmax(0,1fr) auto;align-items:start;gap:12px;padding:16px 20px;border:0;border-bottom:1px solid var(--line);background:transparent;color:inherit;text-align:left;cursor:pointer}
 .activity-row:last-child{border-bottom:0}
 .activity-row:hover{background:var(--hover)}
-.activity-row.selected{background:#eaf2ff;box-shadow:inset 2px 0 0 rgb(var(--mint))}
+.activity-row.selected{background:var(--selected-row);font-weight:500}
 .activity-row-mark{display:grid;place-items:center;width:22px;height:22px;border:1px solid var(--line-strong);border-radius:50%;color:rgb(var(--muted))}
 .activity-row-mark.active{color:rgb(var(--mint));border-color:rgb(var(--mint) / .6)}
 .activity-row-mark.completed{color:rgb(var(--positive));border-color:rgb(var(--positive) / .55)}

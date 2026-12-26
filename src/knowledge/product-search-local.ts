@@ -15,6 +15,7 @@ const fts = (s: string) => '"' + s.replaceAll('"', '""') + '"';
 const stopWord = /^(?:a|an|and|for|in|of|on|the|to|with)$/;
 const qualifier = /^(?:designer|editor|page|screen|dialog|window|screenshot|settings)$/;
 const poolSize = 128;
+const versionOrder = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 
 function querySignals(tokens: string[]) {
   const phrase = words(tokens.join(" ")).join(" ");
@@ -62,8 +63,8 @@ export function localProductMatches(store: KnowledgeStore, input: ProductSearchI
     CROSS JOIN knowledge_chunks c ON c.id=f.chunk_id AND c.document_id=d.id AND c.content=f.body
     WHERE ${where.join(" AND ")}`;
   const pool = new Map<string, { row: Hit; position: number }>();
-  function collect(match: string, extra = "") {
-    const hits = store.db.prepare(sql + extra + " ORDER BY f.rank LIMIT ?").all(match, ...params, poolSize) as Hit[];
+  function collect(match: string, extra = "", bindings: string[] = []) {
+    const hits = store.db.prepare(sql + extra + " ORDER BY f.rank LIMIT ?").all(match, ...params, ...bindings, poolSize) as Hit[];
     hits.forEach((row, position) => {
       const previous = pool.get(row.chunk_id);
       if (!previous || position < previous.position) pool.set(row.chunk_id, { row, position });
@@ -72,6 +73,15 @@ export function localProductMatches(store: KnowledgeStore, input: ProductSearchI
   }
   const any = [...new Set(tokens)].map(fts).join(" OR ");
   const full = collect(any);
+  const preferred = !input.productVersion && process.env.RELAY_KNOWLEDGE_PREFERRED_VERSION?.trim();
+  if (full && preferred) collect(any, " AND d.samplemanager_version=?", [preferred]);
+  function versionPreference() {
+    if (input.productVersion) return;
+    const versions = [...new Set([...pool.values()].map(({ row }) => row.samplemanager_version))];
+    if (versions.length < 2) return;
+    if (preferred && versions.includes(preferred)) return preferred;
+    return versions.filter((v): v is string => !!v && /^v?\d+(?:\.\d+)*$/i.test(v)).sort(versionOrder.compare).at(-1);
+  }
   // All supplemental pools are subsets of the first query. Only widen the
   // search if BM25 may have truncated a useful match.
   if (full) collect("title : " + fts(tokens.join(" ")));
@@ -82,9 +92,19 @@ export function localProductMatches(store: KnowledgeStore, input: ProductSearchI
     // symbols can otherwise fill it before any illustrated step is examined.
     const steps = "title : (" + match + ") AND body : (" + any + ") NOT title : (namespace OR class OR interface)";
     const manual = " AND trim(c.content,'# ')<>trim(d.title) AND p.source_path NOT LIKE '%Developer Documentation%'";
-    if (collect(steps, manual) && images) collect(steps, manual + " AND " + hasImages);
+    if (collect(steps, manual)) {
+      const filter = images ? manual + " AND " + hasImages : manual;
+      const crowded = !images || collect(steps, filter);
+      // Multiple editions of the same short header can crowd out every
+      // illustrated step from the preferred edition before scoring.
+      const version = versionPreference();
+      if (crowded && version) collect(steps, filter + " AND d.samplemanager_version=?", [version]);
+    }
   }
 
+  // A preference is a small relevance boost, never an authorization filter.
+  // Compare version components numerically (21.10 follows 21.9).
+  const target = versionPreference();
   const ranked = [...pool.values()].map(({ row, position }) => {
     const title = words(row.title).join(" "), text = words(row.content).join(" ");
     const developer = /developer documentation/i.test(row.source_path)
@@ -97,9 +117,10 @@ export function localProductMatches(store: KnowledgeStore, input: ProductSearchI
     if (q.match(text)) relevance += 10;
     if (text === title) relevance -= 16;
     if (developer) relevance += q.api ? 12 : -24;
+    if (target && row.samplemanager_version === target) relevance += 7;
 
     const figures = images && (row.has_images
-      ? images({ documentId: row.document_id, chunk: row.content, ordinal: row.ordinal }, {}, { limit: 3, score: q.imageScore })
+      ? images({ documentId: row.document_id, chunk: row.content, ordinal: row.ordinal }, {}, { limit: 12, score: q.imageScore })
       : { images: [], imageCount: 0 });
     if (figures?.images.length && !q.api) relevance += q.imageScore(figures.images[0]);
     // Preserve the local convention that a smaller score is a better match.

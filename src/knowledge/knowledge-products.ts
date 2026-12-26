@@ -11,6 +11,7 @@ import { parseHelpHtml, parseToc, parsePdfBytes, type ParsedHelpHtml } from "./p
 import { resolveChmExtractor, chmExtractionArguments } from "./chm-extractor.js";
 import { IMAGE_EXTENSIONS, MAX_IMAGE_BYTES, refreshProductImages, type ProductImageImportStats } from "./product-image-import.js";
 import { legacyHtmlBody } from "./product-image-html2.js";
+import { imageUsageTracker, type ImageUsage } from "./product-image-maintenance.js";
 import { extractProductGraph, persistProductGraph } from "./product-graph.js";
 import { loadProductDocumentDomainObject, productDocumentEngineView, productDocumentPublicView } from "./product-document.js";
 
@@ -45,6 +46,7 @@ export interface ProductDocumentImportReport {
   failed: number;
   parsing?: { pdfFiles: number; chmArchives: number; chmHtmlFiles: number; zipArchives: number };
   images?: ProductImageImportStats;
+  imageUsage?: ImageUsage;
   warnings: string[];
   errors: Array<{ path: string; error: string }>;
   documents: string[];
@@ -398,7 +400,8 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
   const report: ProductDocumentImportReport = { runId, status: "queued", imported: 0, updated: 0, unchanged: 0, deprecated: 0, failed: 0, warnings: [], errors: [], documents: [], items: [] };
   const hasBatchTables = Boolean(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_product_document_items'").get());
   const hasIdempotencyColumn = hasColumn(store, "knowledge_ingest_runs", "operation_idempotency_key");
-  const existingRun = options.idempotencyKey && hasIdempotencyColumn ? store.db.prepare("SELECT id,status,imported,skipped,failed,error FROM knowledge_ingest_runs WHERE operation_idempotency_key = ?").get(options.idempotencyKey) as Record<string, unknown> | undefined : undefined;
+  const existingRun = options.idempotencyKey && hasIdempotencyColumn ? store.db.prepare("SELECT id,status,imported,skipped,failed,error,batch_metadata_json FROM knowledge_ingest_runs WHERE operation_idempotency_key = ?").get(options.idempotencyKey) as Record<string, unknown> | undefined : undefined;
+  if (existingRun) report.imageUsage = (safeJson(existingRun.batch_metadata_json, {}) as {imageUsage?: ImageUsage}).imageUsage;
   if (existingRun) return { ...report, runId: String(existingRun.id), status: String(existingRun.status) as ProductDocumentImportReport["status"], imported: Number(existingRun.imported ?? 0), unchanged: Number(existingRun.skipped ?? 0), failed: Number(existingRun.failed ?? 0), errors: safeJson(existingRun.error, []) as ProductDocumentImportReport["errors"] };
   const batchMeta = JSON.stringify({ product: base.product, sampleManagerVersion: base.sampleManagerVersion, solution: base.solution, module: base.module, language: base.language, authority: base.authority, documentFamilyId: base.documentFamilyId, manifestPath: options.manifestPath, classification:options.classification, sourceProjectId:options.sourceProjectId });
   if (hasIdempotencyColumn && hasColumn(store, "knowledge_ingest_runs", "batch_metadata_json") && hasColumn(store, "knowledge_ingest_runs", "source_root") && hasColumn(store, "knowledge_ingest_runs", "source_commit")) store.db.prepare("INSERT OR IGNORE INTO knowledge_ingest_runs(id,source_locator,status,started_at,operation_idempotency_key,batch_metadata_json,source_root,source_commit) VALUES (?,?,?,?,?,?,?,?)").run(runId, `product-docs:${options.root}`, "queued", now, options.idempotencyKey ?? null, batchMeta, options.root, options.sourceCommit ?? null);
@@ -406,6 +409,8 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
   store.db.prepare("UPDATE knowledge_ingest_runs SET status=? WHERE id=?").run("running", runId); report.status = "running";
   const sourceHashes: string[] = [];
   try {
+    const usage = options.classification === "project" ? undefined : imageUsageTracker(store);
+    if (usage) report.imageUsage = usage.result;
     if (!base.sampleManagerVersion) throw new Error("sampleManagerVersion is required (or provide it in manifest.yaml)");
     // Synchronous imports record nested archive errors on the existing ingest run.
     const { inputFiles, expanded: imageRoots, warnings } = prepare();
@@ -525,7 +530,8 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       // of the HTML digest, including on a re-import of pre-image documents.
       if (options.classification !== "project" && (htmlParsed || ext === ".md" || ext === ".markdown")) {
         try {
-          const images = refreshProductImages(store, { documentId: id, root: imageRoot(path, root, imageRoots), file: path, body, sourceSha: sourceHash });
+          const images = refreshProductImages(store, { documentId: id, root: imageRoot(path, root, imageRoots), file: path, body, sourceSha: sourceHash,
+            onStored: figures => usage?.record(familyId, relativePath, local.language ?? "en", version, figures) });
           report.images ??= { linked: 0, skipped: 0 };
           report.images.linked += images.linked;
           report.images.skipped += images.skipped;
@@ -541,6 +547,10 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
     report.failed++; report.status = "failed"; const message = error instanceof Error ? error.message : String(error); report.errors.push({ path: options.root, error: message }); report.warnings.push(message);
   } finally {
     const aggregateSourceHash = sourceHashes.length ? sha256(sourceHashes.sort().join("\n")) : null;
+    if (report.imageUsage && hasColumn(store, "knowledge_ingest_runs", "batch_metadata_json")) {
+      store.db.prepare("UPDATE knowledge_ingest_runs SET batch_metadata_json=json_set(COALESCE(batch_metadata_json,'{}'),'$.imageUsage',json(?)) WHERE id=?")
+        .run(JSON.stringify(report.imageUsage), runId);
+    }
     if (hasColumn(store, "knowledge_ingest_runs", "source_sha256")) store.db.prepare("UPDATE knowledge_ingest_runs SET status=?,imported=?,skipped=?,failed=?,finished_at=?,error=?,source_sha256=COALESCE(?,source_sha256) WHERE id=?").run(report.status, report.imported + report.updated, report.unchanged, report.failed, new Date().toISOString(), report.errors.length ? JSON.stringify(report.errors) : report.warnings.length ? JSON.stringify(report.warnings) : null, aggregateSourceHash, runId);
     else store.db.prepare("UPDATE knowledge_ingest_runs SET status=?,imported=?,skipped=?,failed=?,finished_at=?,error=? WHERE id=?").run(report.status, report.imported + report.updated, report.unchanged, report.failed, new Date().toISOString(), report.errors.length ? JSON.stringify(report.errors) : report.warnings.length ? JSON.stringify(report.warnings) : null, runId);
   }

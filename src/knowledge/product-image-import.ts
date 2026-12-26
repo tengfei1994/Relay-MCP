@@ -7,6 +7,7 @@ import type { Nodes } from "mdast";
 import { parseFragment, type DefaultTreeAdapterMap } from "parse5";
 import type { KnowledgeStore } from "./store.js";
 import { legacyHtmlFigures } from "./product-image-html2.js";
+import type { StoredFigure } from "./product-image-maintenance.js";
 
 export const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg"]);
 export const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
@@ -140,6 +141,7 @@ export interface ProductImageImportStats { linked: number; skipped: number; }
 export function refreshProductImages(store: KnowledgeStore, input: {
   documentId: string; root: string; file: string; body: string; sourceSha: string; backfill?: "dry-run" | "apply";
   legacyHtml?: string;
+  onStored?: (figures: StoredFigure[]) => void;
   checkPlan?: (documentId: string, fingerprint: string) => void;
 }): ProductImageImportStats {
   const { documentId, root, file, body, sourceSha } = input;
@@ -172,7 +174,15 @@ export function refreshProductImages(store: KnowledgeStore, input: {
     }
   }
   stats.linked = rows.size;
-  if (!input.backfill && previous.length === rows.size && previous.every(row => rows.has(row.id))) return stats;
+  const inserted = new Set<string>();
+  const record = () => input.onStored?.([...rows].map(([id, { asset, figure, variant }]) => ({
+    sha256: asset.sha, bytes: asset.bytes.length, inserted: inserted.has(id), variant,
+    section: figure.section.path, caption: figure.caption.trim().slice(0, 500),
+  })));
+  if (!input.backfill && previous.length === rows.size && previous.every(row => rows.has(row.id))) {
+    record();
+    return stats;
+  }
   const update = store.db.transaction(() => {
     const current = store.db.prepare("SELECT body,source_sha256 FROM knowledge_documents WHERE id=?").get(documentId) as
       { body: string; source_sha256: string } | undefined;
@@ -199,7 +209,7 @@ export function refreshProductImages(store: KnowledgeStore, input: {
     const link = store.db.prepare(
       "INSERT INTO knowledge_product_images(id,document_id,body_sha256,source_sha256,sha256,start_offset,end_offset,section_start,section_end,section_path,caption,variant) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING");
     for (const [id, { asset, figure, variant }] of rows) {
-      blob.run(asset.sha, asset.mime, asset.width, asset.height, asset.bytes.length, asset.bytes);
+      if (blob.run(asset.sha, asset.mime, asset.width, asset.height, asset.bytes.length, asset.bytes).changes) inserted.add(id);
       link.run(id, documentId, bodySha, sourceSha, asset.sha, figure.start, figure.end,
         figure.section.start, figure.section.end, figure.section.path, figure.caption.trim().slice(0, 500), variant);
     }
@@ -208,5 +218,6 @@ export function refreshProductImages(store: KnowledgeStore, input: {
   });
   if (input.backfill === "dry-run") update.deferred();
   else update.immediate();
+  if (!input.backfill) record();
   return stats;
 }

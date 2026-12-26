@@ -76,6 +76,29 @@ test("import history backfills only the selected product batch through the durab
       return status();
     };
     const scan = { action: "scan" };
+    await t.test("import summaries and two-step cleanup remain admin only and reject stale scans", async () => {
+      const endpoint = imports + "/image-cleanup";
+      assert.equal((await send(scan, 2, endpoint)).statusCode, 403);
+      assert.equal((await send({action:"apply"}, 1, endpoint)).statusCode, 400);
+      const detail = await app.inject({url: imports + "/" + batch.runId});
+      assert.deepEqual(detail.json().run.imageUsage, batch.imageUsage);
+      const list = await app.inject({url: imports});
+      assert.equal(list.json().runs.find((r:any) => r.id === batch.runId).imageUsage.newFiles, 1);
+      const initial = (await send(scan, 1, endpoint)).json();
+      assert.equal(initial.files, 0);
+      store.db.prepare("INSERT INTO knowledge_image_blobs SELECT 'unused', mime_type,width,height,bytes,content FROM knowledge_image_blobs LIMIT 1").run();
+      assert.equal((await send({ action: "apply", scan: initial.scan }, 1, endpoint)).statusCode, 409);
+      const current = (await send(scan, 1, endpoint)).json();
+      assert.equal(current.files, 1);
+      const apply = { action: "apply", scan: current.scan };
+      assert.equal((await send(apply, 2, endpoint)).statusCode, 403);
+      const completed = await send(apply, 1, endpoint, "cleanup-1");
+      assert.equal(completed.statusCode, 200, completed.body);
+      assert.deepEqual(completed.json(), current);
+      assert.deepEqual((await send(apply, 1, endpoint, "cleanup-1")).json(), current);
+      assert.equal((await send(scan, 1, endpoint)).json().files, 0);
+      assert.deepEqual(docs(), original);
+    });
     await t.test("administrator only, no client-supplied path, version or unsigned writes", async () => {
       const list = await app.inject({ url: imports });
       assert.equal(list.statusCode, 200);

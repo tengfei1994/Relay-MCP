@@ -5,6 +5,7 @@ import { managedControlPlane } from "./engine-service.js";
 import { WeKnoraError, type WeKnoraClient, type WeKnoraReferenceMetadata, type WeKnoraSourceLocator } from "./weknora.js";
 import { productImageLookup, type ImageSelection } from "./product-images.js";
 import { publicSourceLocation } from "./source-display.js";
+import { imageSignatures, uniqueSearchImages } from "./product-image-similarity.js";
 
 type Row = Record<string, unknown>;
 type Control = { knowledgeBaseId: string; client: Pick<WeKnoraClient, "search" | "getChunk" | "readDocument" | "requestJson"> };
@@ -59,11 +60,23 @@ function unchanged(original: Row, current: Row | undefined): boolean {
 export async function searchPublicProductChunks(store: KnowledgeStore, input: ProductSearchInput, injected?: Control) {
   const query = input.query.trim(); if (!query) throw new Error("query is required");
   const limit = Math.max(1, Math.min(100, Math.trunc(input.limit ?? 10)));
-  const images = input.imageMode === "refs" ? productImageLookup(store) : undefined;
   if (new MigrationController(store).activeProductProvider() === "relay_local") {
-    // Read all candidate lists and their verified figures from one snapshot.
-    const rows = store.db.transaction(() => localProductMatches(store, input, images))();
-    return { provider: "relay_local", references: rows.slice(0, limit).map(({ row, score, figures }) => ({
+    const load = store.db.transaction(() => localProductMatches(store, input,
+      input.imageMode === "refs" ? productImageLookup(store) : undefined).slice(0, limit));
+    // Decode outside SQLite transactions. A write from this connection or
+    // another process during decoding requires a fresh authorized snapshot.
+    const revision = () => store.db.prepare("SELECT total_changes() || '-' || data_version AS rev FROM pragma_data_version").pluck().get();
+    const before = input.imageMode === "refs" ? revision() : undefined;
+    let rows = load();
+    if (input.imageMode === "refs") {
+      const signatures = rows.length > 1 ? await imageSignatures(store, rows.flatMap(r => r.figures?.images ?? [])) : new Map();
+      if (revision() !== before) {
+        if (new MigrationController(store).activeProductProvider() !== "relay_local") throw new Error("Product provider changed during search");
+        rows = load();
+      }
+      uniqueSearchImages(rows.map(r => r.figures!), signatures);
+    }
+    return { provider: "relay_local", references: rows.map(({ row, score, figures }) => ({
       documentId: row.document_id, chunkId: row.chunk_id, title: row.title, snippet: row.content, version: row.samplemanager_version,
       solution: row.solution, module: row.module, language: row.language, sourceLocator: publicSourceLocation(row.source_locator),
       sourcePath: publicSourceLocation(row.source_path), sourceSha256: row.source_sha256, ordinal:row.ordinal,
@@ -71,6 +84,7 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
       ...figures,
     })) };
   }
+  const images = input.imageMode === "refs" ? productImageLookup(store) : undefined;
   const control = await engine(async () => activeControl(store, injected)), rows = engineRows(store, control.knowledgeBaseId, input);
   if (!rows.length) {
     // An empty authorized catalogue must still distinguish an unreachable
@@ -92,7 +106,14 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
     references.push({ provider:"weknora" as const, documentId, externalDocumentId:ref.documentId, chunkId:ref.chunkId,
       ...sourceMetadata(row), snippet:chunk.content, sourceLocators:chunk.sourceLocators, score:ref.score, retrievalRunId:result.retrievalRunId,
       citation:{documentId,chunkId:ref.chunkId,sourceLocators:chunk.sourceLocators},
-      ...images?.({ documentId, chunk: chunk.content, engine: imageSource(row, chunk.sourceLocators) }, {}, { limit: 3 }) });
+      ...images?.({ documentId, chunk: chunk.content, engine: imageSource(row, chunk.sourceLocators) }, {}, { limit: 12 }) });
+  }
+  if (images) {
+    const signatures = await imageSignatures(store, references.flatMap(r => r.images ?? []));
+    const lookup = productImageLookup(store);
+    for (const ref of references) Object.assign(ref, lookup({ documentId: ref.documentId, chunk: ref.snippet,
+      engine: imageSource(byExternal.get(ref.externalDocumentId)!, ref.sourceLocators) }, {}, { limit: 12 }));
+    uniqueSearchImages(references, signatures);
   }
   // Publication/classification may change while waiting for the engine.
   const current = new Map(engineRows(store, control.knowledgeBaseId, input).map(row => [String(row.external_document_id), row]));

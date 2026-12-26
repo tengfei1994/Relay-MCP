@@ -8,6 +8,7 @@ import { WeKnoraError, type WeKnoraClient, type WeKnoraReferenceMetadata, type K
 import { loadProductDocumentDomainObject, productDocumentEngineView, productDocumentPublicView, type ProductDocumentEngineState } from "./product-document.js";
 
 import { routeProductSearchIntent } from "./search-intent.js";
+import { compareDocumentImages, type ImageChange } from "./product-image-diff.js";
 import { queryAndAugmentProductCandidates, type ProductGraphCandidate } from "./product-graph-augment.js";
 export interface ProductBackendControlPlane {
   knowledgeBaseId: string;
@@ -337,12 +338,15 @@ export async function listEngineProductBackend(store: KnowledgeStore, input: Pro
   return {documents:rows.slice(offset,offset+limit).map(row=>dto(store, row)),page:{limit,offset,total:rows.length},provider:"weknora"};
 }
 
-export async function diffProductBackend(store:KnowledgeStore,input:ProductBackendScope & {leftId:string;rightId:string},injected?:ProductBackendControlPlane):Promise<ProductDocumentDiff> {
+export async function diffProductBackend(store:KnowledgeStore,input:ProductBackendScope & {leftId:string;rightId:string},injected?:ProductBackendControlPlane):Promise<ProductDocumentDiff & {imageChanges?: ImageChange[]}> {
   const left=await getProductBackend(store,{...input,documentId:input.leftId},injected);
   const right=await getProductBackend(store,{...input,documentId:input.rightId},injected);
   if(left.provider!==right.provider)throw new Error("Product provider changed during diff; retry the request");
   if(!left.documentFamilyId||left.documentFamilyId!==right.documentFamilyId)throw new Error("Product document diff requires the same document family");
-  if(left.provider==="relay_local")return diffKnowledgeProducts(store,input.leftId,input.rightId);
+  if (left.provider === "relay_local") {
+    const imageChanges = input.projectId ? undefined : await compareDocumentImages(store, input.leftId, input.rightId);
+    return { ...diffKnowledgeProducts(store,input.leftId,input.rightId), ...(imageChanges && { imageChanges }) };
+  }
   const a=String(left.body??""),b=String(right.body??"");
   return {leftId:input.leftId,rightId:input.rightId,leftVersion:text(left.version),rightVersion:text(right.version),leftSourceSha256:text(left.sourceSha256),rightSourceSha256:text(right.sourceSha256),reviewStatus:String(right.diffReviewStatus??"not_reviewed"),
     changes:[{key:"body",path:text(right.sourcePath),status:a===b?"unchanged":"modified",left:{text:a,citations:left.citations},right:{text:b,citations:right.citations},textDiff:diffLines(a,b).map(part=>({value:part.value,...(part.added?{added:true}:{}),...(part.removed?{removed:true}:{})}))}]};

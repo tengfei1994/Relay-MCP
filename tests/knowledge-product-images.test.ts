@@ -24,6 +24,129 @@ function fixture(t: TestContext) {
   return { root, docs, store, publish };
 }
 
+test("new editions share files, record import costs and prefer the requested or latest numeric version", async t => {
+  const { docs, store, publish } = fixture(t);
+  const original = process.env.RELAY_KNOWLEDGE_PREFERRED_VERSION;
+  delete process.env.RELAY_KNOWLEDGE_PREFERRED_VERSION;
+  t.after(() => {
+    if (original === undefined) delete process.env.RELAY_KNOWLEDGE_PREFERRED_VERSION;
+    else process.env.RELAY_KNOWLEDGE_PREFERRED_VERSION = original;
+  });
+  const png = await picture(700, 400).png().toBuffer();
+  writeFileSync(join(docs, "shared.png"), png);
+  writeFileSync(join(docs, "guide.md"), "# Login control\nLogin settings ![Panel](shared.png) ![Repeated](shared.png)");
+  const ingest = (version: string, key?: string) => importKnowledgeProducts(store, { root: docs, sampleManagerVersion: version, idempotencyKey: key });
+  const a = ingest("21.9"); publish(a.documents[0]);
+  const b = ingest("21.10", "new-edition"); publish(b.documents[0]);
+  assert.deepEqual(a.imageUsage, { newFiles: 1, storedBytes: png.length, reusedFiles: 0, reusedReferences: 1, savedBytes: png.length, changedReferences: 0 });
+  assert.deepEqual(b.imageUsage, { newFiles: 0, storedBytes: 0, reusedFiles: 1, reusedReferences: 2, savedBytes: 2 * png.length, changedReferences: 0 });
+  assert.deepEqual(ingest("21.10", "new-edition").imageUsage, b.imageUsage);
+  const search = async (productVersion?: string) => (await searchPublicProductChunks(store, { query: "Login control", imageMode: "refs", productVersion })).references;
+  const rows = await search();
+  assert.deepEqual(rows.map(r => [r.version, r.imageCount, r.images?.length]), [["21.10", 2, 1],["21.9", 2, 0]]);
+  const old = await readPublicProduct(store, { documentId: a.documents[0], imageMode: "refs" });
+  assert.equal(old.images?.length, 2);
+  assert.notEqual(old.images?.[0].imageId, rows[0].images?.[0].imageId);
+  process.env.RELAY_KNOWLEDGE_PREFERRED_VERSION = "21.9";
+  assert.equal((await search())[0].version, "21.9");
+  assert.equal((await search("21.10"))[0].version, "21.10");
+  assert.deepEqual(await search("21.6"), []);
+  writeFileSync(join(docs, "shared.png"), await picture(800, 400).png().toBuffer());
+  const update = ingest("21.10");
+  assert.equal(update.imageUsage?.changedReferences, 2);
+  assert.equal(update.imageUsage?.newFiles, 1);
+  assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_image_blobs").pluck().get(), 2);
+});
+
+test("perceptual search groups re-encoded screenshots, preserves visual changes and compares the original versions", async t => {
+  const { docs, store, publish } = fixture(t);
+  const { diffProductBackend } = await import("../src/knowledge/product-backend.js");
+  const dialog = (button: boolean, size = 640) => sharp(Buffer.from(
+    '<svg width="640" height="360" xmlns="http://www.w3.org/2000/svg"><rect width="640" height="360" fill="white"/>' +
+    Array.from({length: 9}, (_, i) => '<rect x="40" y="' + (26+i*34) + '" width="' + (100+i*22) + '" height="13" fill="#133773"/>').join("") +
+    (button ? '<rect x="462" y="265" width="135" height="60" fill="#123466"/>' : '') + '</svg>'
+  )).resize(size).png().toBuffer();
+  writeFileSync(join(docs, "guide.md"), "# Calibration\n## Setup\nCalibration panel ![Window](screen.png)");
+  const ingest = async (version: string, bytes: Buffer) => {
+    writeFileSync(join(docs, "screen.png"), bytes);
+    const result = importKnowledgeProducts(store, { root:docs, sampleManagerVersion:version });
+    publish(result.documents[0]);
+    return result;
+  };
+  const a = await ingest("21.1", await dialog(false));
+  const b = await ingest("21.2", await dialog(false, 1280));
+  const c = await ingest("21.3", await dialog(true));
+  assert.equal(c.imageUsage?.changedReferences, 1);
+  const diff = async (leftId: string, rightId: string) => (await diffProductBackend(store,{userId:1,leftId,rightId})).imageChanges!;
+  const reencoded = await diff(a.documents[0],b.documents[0]);
+  assert.equal(reencoded[0].status, "similar");
+  const changed = await diff(b.documents[0],c.documents[0]);
+  assert.equal(changed[0].status, "modified");
+  assert.ok(changed[0].changedRegions?.includes(8));
+  const searched = await searchPublicProductChunks(store, {query:"Calibration",imageMode:"refs"});
+  assert.equal(searched.references.flatMap(r=>r.images ?? []).length, 2);
+  assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_image_blobs").pluck().get(), 3);
+  const pending = searchPublicProductChunks(store, {query:"Calibration",imageMode:"refs"});
+  store.db.prepare("UPDATE knowledge_product_classifications SET classification='project' WHERE document_id=?").run(b.documents[0]);
+  assert.ok(!(await pending).references.some(row => row.documentId === b.documents[0]));
+  await assert.rejects(diff(a.documents[0],b.documents[0]), /denied|not found/i);
+});
+
+test("crowded multi-version searches recover illustrated steps from the target edition", async t => {
+  const { docs, store, publish } = fixture(t);
+  const original = process.env.RELAY_KNOWLEDGE_PREFERRED_VERSION;
+  process.env.RELAY_KNOWLEDGE_PREFERRED_VERSION = "22.1";
+  t.after(() => {
+    if (original === undefined) delete process.env.RELAY_KNOWLEDGE_PREFERRED_VERSION;
+    else process.env.RELAY_KNOWLEDGE_PREFERRED_VERSION = original;
+  });
+  writeFileSync(join(docs,"form.png"),await picture(850,500).png().toBuffer());
+  const file = join(docs,"guide.md");
+  writeFileSync(file,"# Automation\n" + Array.from({length:160},(_,i)=>"## Automation " + i).join("\n") + "\n![Icon](form.png)");
+  publish(importKnowledgeProducts(store,{root:docs,sampleManagerVersion:"21.3"}).documents[0]);
+  writeFileSync(file,"# Automation\n## Edit\nUse the Automation panel. " + "Step ".repeat(150) + "![Automation](form.png)");
+  const id=importKnowledgeProducts(store,{root:docs,sampleManagerVersion:"22.1"}).documents[0];
+  publish(id);
+  const found=await searchPublicProductChunks(store,{query:"Automation",imageMode:"refs",limit:1});
+  assert.equal(found.references[0].documentId,id);
+  assert.equal(found.references[0].images?.length,1);
+});
+
+test("version comparison retains exact matches across insertions and moved figures", async t => {
+  const { docs, store, publish } = fixture(t);
+  const { compareDocumentImages } = await import("../src/knowledge/product-image-diff.js");
+  for (const n of [1,2,3,4]) writeFileSync(join(docs,n+".png"), await picture(n*100).png().toBuffer());
+  const ingest = (version:string, body:string) => {
+    writeFileSync(join(docs,"guide.md"),"# Setup\n"+body);
+    const id=importKnowledgeProducts(store,{root:docs,sampleManagerVersion:version}).documents[0];
+    publish(id); return id;
+  };
+  const a = ingest("21.1","![First](1.png) ![Second](2.png) ![Old](3.png)");
+  const b = ingest("21.2","![New](4.png) ![First](1.png)\n## Moved\n![Second](2.png)");
+  const diff = await compareDocumentImages(store,a,b);
+  assert.deepEqual(diff.map(r=>r.status), ["unchanged","moved","removed","added"]);
+});
+
+test("orphan cleanup rechecks its scan, preserves all referenced images and never commits a dry run", async t => {
+  const { docs, store, publish } = fixture(t);
+  const { orphanImages, StaleImageScan } = await import("../src/knowledge/product-image-maintenance.js");
+  const png = await picture(800,400).png().toBuffer();
+  writeFileSync(join(docs,"guide.md"),"# Panel\n![Step](panel.png)");
+  writeFileSync(join(docs,"panel.png"), png);
+  const id = importKnowledgeProducts(store,{root:docs,sampleManagerVersion:"21.3"}).documents[0]; publish(id);
+  store.db.prepare("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id=?").run(id);
+  assert.equal(orphanImages(store).files, 0);
+  store.db.exec("CREATE TEMP TABLE saved AS SELECT * FROM knowledge_product_images; DELETE FROM knowledge_product_images");
+  const scan = orphanImages(store);
+  assert.equal(scan.bytes, png.length); assert.equal(scan.files, 1);
+  store.db.exec("INSERT INTO knowledge_product_images SELECT * FROM saved");
+  assert.throws(()=>orphanImages(store,scan.scan),StaleImageScan);
+  assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_image_blobs").pluck().get(),1);
+  store.db.exec("DELETE FROM knowledge_product_images");
+  assert.equal(orphanImages(store,orphanImages(store).scan).files,1);
+  assert.equal(orphanImages(store).files,0);
+});
+
 test("illustrated help survives crowded API and heading results without hijacking developer queries", async t => {
   const { docs, store, publish } = fixture(t);
   writeFileSync(join(docs, "dialog.png"), await picture(1024, 680).png().toBuffer());

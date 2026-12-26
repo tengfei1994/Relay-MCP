@@ -21,7 +21,9 @@ export function normalizeProviderEndpoint(value: string): string {
   return url.toString().replace(/\/+$/, "");
 }
 
-export type ProviderSetupInput = Pick<ProviderConfigInput, "id" | "kind" | "provider" | "modelId" | "actorId"> & { baseUrl: string; token: string };
+export type ProviderSetupInput = Pick<ProviderConfigInput, "id" | "kind" | "provider" | "modelId" | "actorId"> & { baseUrl: string; token: string; createOnly?: boolean };
+
+export class ProviderIdConflict extends Error {}
 
 /** Only fixed connectivity probe content is sent before configuration is committed. */
 export class ProviderSetupService {
@@ -38,7 +40,7 @@ export class ProviderSetupService {
     return { baseUrl, models };
   }
 
-  private async probe(input: Pick<ProviderSetupInput, "kind" | "modelId" | "token" | "baseUrl">, dimensions?: number, providerId?: string): Promise<ProviderProbeReport> {
+  async probe(input: Pick<ProviderSetupInput, "kind" | "modelId" | "token" | "baseUrl">, dimensions?: number, providerId?: string): Promise<ProviderProbeReport> {
     // Configuration and token validation use candidate credentials, so they
     // cannot resolve the existing handle. They still consume its durable
     // allowance before transport, including failures and disabled-provider validation. An initial, unsaved
@@ -73,6 +75,9 @@ export class ProviderSetupService {
 
   async configure(input: ProviderSetupInput) {
     const snapshot = this.snapshot(input.id);
+    const current = this.registry.get(input.id);
+    if (current && (input.createOnly || current.connectionId || current.kind !== input.kind))
+      throw new ProviderIdConflict("Provider ID already in use. Choose a different ID or edit the existing model.");
     const { baseUrl, models } = await this.models(input);
     if (!models.some((model) => model.id === input.modelId)) throw new Error("Select a model returned by this provider");
     const report = await this.probe({ ...input, baseUrl }, undefined, input.id);
@@ -96,6 +101,7 @@ export class ProviderSetupService {
     const snapshot = this.snapshot(id);
     const provider = this.registry.get(id);
     if (!provider) throw new Error("Provider not found");
+    if (provider.connectionId) throw new Error("Replace the token on the provider connection");
     // Validate a replacement before changing anything; never send an old token to a new endpoint.
     if (token !== null) {
       if (!provider.baseUrl) throw new Error("Provider has no Base URL");
@@ -123,10 +129,12 @@ export class ProviderSetupService {
     const activeReindex = this.store.db.prepare("SELECT 1 FROM knowledge_provider_reindex_jobs WHERE provider_id=? AND status IN ('pending','running') LIMIT 1").get(id);
     if (activeReindex) throw new Error("Provider has an active reindex job; complete or stop it first");
     return this.store.db.transaction(() => {
+      if (this.store.db.prepare("SELECT 1 FROM knowledge_intake_settings WHERE provider_id=?").get(id))
+        throw new Error("Provider is bound to a processing default; switch the default first");
       const oldRef = this.reference(id);
+      this.store.db.prepare("DELETE FROM knowledge_provider_reindex_jobs WHERE provider_id=? AND status NOT IN ('pending','running')").run(id);
       const deleted = this.store.db.prepare("DELETE FROM knowledge_provider_configs WHERE id=?").run(id);
       if (!deleted.changes) throw new Error("Provider not found");
-      this.store.db.prepare("DELETE FROM knowledge_provider_reindex_jobs WHERE provider_id=?").run(id);
       this.credentials.remove(oldRef);
       this.store.audit({ actorId, action: "knowledge.provider.delete", entityType: "provider", entityId: id });
       return { id, deleted: true };

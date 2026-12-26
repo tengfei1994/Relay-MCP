@@ -109,6 +109,10 @@ async function requestBlob(path: string): Promise<Blob> {
   return res.blob();
 }
 
+export interface ProviderConnection {
+  id: string; name: string; baseUrl: string; models: string[]; updatedAt: string;
+}
+
 export interface IntakeBinding {
   purpose: "candidate_llm" | "vision_llm"; providerId?: string; modelId?: string;
   generation: string; enabledAt?: string; ready: boolean;
@@ -124,7 +128,7 @@ export interface IntakeSelection {
 }
 export interface IntakePreview {
   token:string; count:number; scanned:number; cached?:number; duplicate:number; noEvidence?:number; ineligible?:number;
-  waiting:number; failed?:number; providerId?:string; modelId?:string;
+  waiting:number; failed?:number; providerId?:string; modelId?:string; connectionName?:string;
   preview:Array<{projectId?:string;statement?:string;environment?:string;version?:string;title?:string;caption?:string;
     evidence?:number;sources?:number;width?:number;height?:number;documentId?:string;imageId?:string}>;
 }
@@ -290,6 +294,15 @@ export const api = {
   knowledgeEngine: () => request<unknown>("GET", "/knowledge/engine"),
   knowledgeEngineInitialize: (body: Record<string, string> = {}) => request<unknown>("POST", "/knowledge/engine/initialize", body),
   knowledgeManagedProviders: () => request<{ providers: unknown[]; visionProviderId?: string }>("GET", "/knowledge/providers/managed"),
+  knowledgeConnections: () => request<{ connections: ProviderConnection[] }>("GET", "/knowledge/providers/connections"),
+  knowledgeConnectionCreate: (body: { name: string } & ({ baseUrl: string; token: string } | { providerId: string })) =>
+    request<ProviderConnection>("POST", "/knowledge/providers/connections", body),
+  knowledgeConnectionRefresh: (id: string, token?: string) =>
+    request<ProviderConnection>("POST", `/knowledge/providers/connections/${encodeURIComponent(id)}/refresh`, { token }),
+  knowledgeConnectionDelete: (id: string) =>
+    request<{ deleted: boolean }>("DELETE", `/knowledge/providers/connections/${encodeURIComponent(id)}`),
+  knowledgePrepareModel: (id: string, kind: string, modelId: string, enableId?: string) =>
+    request<{ providerId: string }>("POST", `/knowledge/providers/connections/${encodeURIComponent(id)}/prepare`, { kind, modelId, enableId }),
   knowledgeProviderModels: (body: { baseUrl: string; token: string }) => request<{ models: Array<{ id: string }>; baseUrl: string }>("POST", "/knowledge/providers/managed/models", body),
   knowledgeProviderConfigure: (id: string, body: Record<string, unknown>) => request<{ provider: unknown; report: unknown }>("POST", `/knowledge/providers/managed/${encodeURIComponent(id)}/configure`, body),
   knowledgeProviderToken: (id: string, token: string | null) => request<{ provider: unknown }>("POST", `/knowledge/providers/managed/${encodeURIComponent(id)}/token`, { token }),

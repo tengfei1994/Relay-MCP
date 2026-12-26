@@ -1,12 +1,14 @@
 import { LazyKnowledgeMarkup as KnowledgeMarkup } from "../components/LazyKnowledgeMarkup";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, NavLink, useLocation, useSearchParams } from "react-router-dom";
 import { CheckCircle2, Plus, Library, ChevronLeft, ChevronRight, FileText, GitCompare, History, KeyRound, Network, Pencil, RefreshCw, ServerCog, ShieldAlert, Workflow, BookOpen } from "lucide-react";
-import { api } from "../api/client";
+import { api, type ProviderConnection } from "../api/client";
 import { useAuth } from "../App";
 import { Badge, cardClass, formatDate, inputClass, StatePanel, StatusBadge } from "../components/KnowledgePrimitives";
-import { Button, ConfirmDialog, Dialog, Drawer, Field, Input, Select, Textarea, useToast } from "../components/ui";
+import { Button, Combobox, ConfirmDialog, Dialog, Drawer, Field, Input, Textarea, useToast } from "../components/ui";
 import { ProviderSetupForm, type ProviderSetupDefaults } from "../components/ProviderSetupForm";
+import { ProviderConnections } from "../components/knowledge/ProviderConnections";
+import { modelChoices, modelLabel, resolveModel, selectedModel } from "../knowledge/provider-models";
 import { IntakeDefaults } from "../components/knowledge/Intake";
 import { StandardPage } from "../components/knowledge/KnowledgeFrame";
 import { knowledgeItemScope, legacyKnowledgeRedirect, withKnowledgeScope, type KnowledgeScope } from "../knowledge/integrated-search";
@@ -24,7 +26,7 @@ type JsonRecord = {
   id: string; projectId: string | number; environment: string; status: string; kind: "embedding" | "rerank" | "wiki_llm" | "candidate_llm" | "vision_llm" | string;
   intent: { objective: string; risk: string; sampleManagerVersion: string; solution: string; module: string };
   updatedAt: string; createdAt: string; summary: string; event_id: string; event_type: string; created_at: string; intent_step: string;
-  provider: string; modelId: string; baseUrl: string; embeddingProviderId: string; wikiProviderId: string; rerankProviderId: string;
+  provider: string; connectionId?: string; connectionName?: string; modelId: string; baseUrl: string; embeddingProviderId: string; wikiProviderId: string; rerankProviderId: string;
   phase: string; wikiReady: boolean; tokenConfigured: boolean; dimensions: number; indexVersion: number; lastTestAt: string; lastErrorCode: string; reindexRequired: boolean;
   job: JsonRecord; fromModelId: string; toModelId: string; errorCode: string;
   statement: string; confidence: number; workSessionId: string; sourceScope: { environment: string }; whyProposed: string; generatedBy: string; fallbackReason: string;
@@ -119,9 +121,16 @@ function SessionsPane() {
   </section>;
 }
 
+const engineFields = [
+  ["embedding","embeddingProviderId","Embedding"],
+  ["wiki_llm","wikiProviderId","Wiki generation"],
+  ["rerank","rerankProviderId","Rerank"],
+] as const;
+
 function ProvidersPane({ isAdmin }: { isAdmin: boolean }) {
   const toast = useToast();
   const [providers, setProviders] = useState<JsonRecord[]>();
+  const [connections, setConnections] = useState<ProviderConnection[]>([]);
   const [jobs, setJobs] = useState<JsonRecord[]>([]);
   const [error, setError] = useState("");
   const [engine, setEngine] = useState<JsonRecord>();
@@ -129,6 +138,9 @@ function ProvidersPane({ isAdmin }: { isAdmin: boolean }) {
   const [engineBusy, setEngineBusy] = useState(false);
   const [engineDialogOpen, setEngineDialogOpen] = useState(false);
   const [engineSelection, setEngineSelection] = useState<Record<string,string>>({});
+  const assignments = useMemo(() => engineDialogOpen ? engineFields.map(([kind, key, label]) => ({
+    kind, key, label, choices: modelChoices(kind, providers ?? [], connections),
+  })) : [], [engineDialogOpen, providers, connections]);
   const [notice, setNotice] = useState("");
   const [editing, setEditing] = useState<ProviderSetupDefaults>();
   const [providerDialogOpen, setProviderDialogOpen] = useState(false);
@@ -142,8 +154,8 @@ function ProvidersPane({ isAdmin }: { isAdmin: boolean }) {
   const load = () => {
     setError("");
     if (isAdmin) api.knowledgeEngine().then((value) => { setEngine(asRecord(value)); setEngineError(""); }).catch((err) => setEngineError(errText(err, "Unable to load engine status")));
-    Promise.all([api.knowledgeManagedProviders(), api.knowledgeManagedProvidersReindex()])
-      .then(([p, r]) => { setProviders(records(p.providers)); setJobs(records(r.jobs)); })
+    Promise.all([api.knowledgeManagedProviders(), api.knowledgeManagedProvidersReindex(), isAdmin ? api.knowledgeConnections() : undefined])
+      .then(([p, r, c]) => { setProviders(records(p.providers)); setJobs(records(r.jobs)); setConnections(c?.connections ?? []); })
       .catch((err) => setError(errText(err, "Unable to load managed providers")));
   };
   useEffect(() => { load(); }, []);
@@ -151,33 +163,38 @@ function ProvidersPane({ isAdmin }: { isAdmin: boolean }) {
   const test = async (id: string) => { setError(""); try { const { report } = await api.knowledgeManagedProviderTest(id); setProbe((current) => ({ ...current, [id]: asRecord(report) })); load(); } catch (err) { setError(errText(err, "Provider probe failed")); } };
   if (error && !providers) return <StatePanel state="error" message={error} onRetry={load} />;
   if (!providers) return <StatePanel state="loading" message="Loading managed providers…" />;
+  const modelName = (id: string) => {
+    const provider = providers.find(p => p.id === id);
+    return provider ? modelLabel(provider) : id || "not selected";
+  };
+  const deletingSharedModel = !!providers.find(p => p.id === confirmAction?.id)?.connectionId;
   return <div className="knowledge-integrated-surface space-y-4">
+    {isAdmin && <ProviderConnections connections={connections} providers={providers} reload={load}/>}
     {isAdmin && <section className={cardClass} aria-label="Knowledge engine">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="font-medium text-fg">Knowledge engine</h3>
         <div className="flex items-center gap-2">
-          <Button variant="ghost" size="sm" disabled={engine?.phase === "not_installed"} onClick={() => { setEngineError(""); setEngineDialogOpen(true); }}>Model connections</Button>
+          <Button variant="ghost" size="sm" disabled={!engine || engine.phase === "not_installed"} onClick={() => { setEngineSelection({}); setEngineError(""); setEngineDialogOpen(true); }}>Model connections</Button>
           <StatusBadge value={engine?.phase ?? "loading"} />
         </div>
       </div>
-      <p className="mt-2 text-sm text-subtle">Installed and started with Relay. Embeddings and Wiki generation use the managed providers below.</p>
-      {engine && <p className="mt-2 text-xs text-subtle">Version {engine.version ?? "not installed"} — Embedding {engine.embeddingProviderId ?? "not selected"} — Wiki {engine.wikiReady ? engine.wikiProviderId : "text model required"}</p>}
+      {engine && <p className="mt-2 break-words text-xs text-subtle">Version {engine.version ?? "not installed"} · Embedding {modelName(engine.embeddingProviderId)} · Wiki {modelName(engine.wikiProviderId)} · Rerank {modelName(engine.rerankProviderId)}</p>}
       {engine?.phase==="not_installed" && <p className="mt-3 text-sm text-sun">The Relay deployment has not installed the knowledge engine yet.</p>}
       {!engineDialogOpen && <Err message={engineError} />}
     </section>}
-    {isAdmin && <section className={cardClass}><IntakeDefaults providers={providers}/></section>}
+    {isAdmin && <section className={cardClass + " model-defaults"}><IntakeDefaults providers={providers} connections={connections} reload={load}/></section>}
     <section className={cardClass}>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2"><ServerCog size={16} className="text-iris" /><h3 className="font-medium text-fg">Managed providers</h3></div>
-        {isAdmin && <Button variant="primary" size="sm" onClick={() => { setEditing(undefined); setFormVersion((n) => n + 1); setProviderDialogOpen(true); }}>Configure provider</Button>}
+        <div className="flex items-center gap-2"><ServerCog size={16} className="text-iris" /><h3 className="font-medium text-fg">Configured models</h3></div>
+        {isAdmin && <Button variant="ghost" size="sm" onClick={() => { setEditing(undefined); setFormVersion((n) => n + 1); setProviderDialogOpen(true); }}>Configure standalone model</Button>}
       </div>
-      <p className="mt-1 text-xs text-muted">Tokens are encrypted on the server and never returned to this page.</p>
+      <p className="mt-1 text-xs text-muted">Each model is tested separately for its purpose.</p>
       <div className="mt-3 divide-y divide-white/10">
-        {providers.length === 0 && <p className="py-3 text-sm text-muted">No remote providers configured.</p>}
+        {providers.length === 0 && <p className="py-3 text-sm text-muted">Model assignments will appear here after testing.</p>}
         {providers.map((provider) => <div key={provider.id} className="py-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className="text-sm text-fg">{provider.id} — {provider.provider} — {provider.modelId}</p>
+              <p className="break-all text-sm text-fg" title={provider.id}>{modelLabel(provider)}</p>
               <p className="text-xs text-muted">{provider.kind === "candidate_llm" ? "Memory extraction" : provider.kind === "vision_llm" ? "Image descriptions (Vision)" : provider.kind} — index v{provider.indexVersion} — {provider.tokenConfigured ? "token configured" : "no token configured"}{provider.dimensions ? ` — ${provider.dimensions}d` : ""}{provider.lastTestAt ? ` — tested ${formatDate(provider.lastTestAt)}` : ""}{provider.lastErrorCode ? ` — last error ${provider.lastErrorCode}` : ""}</p>
             </div>
             <div className="flex items-center gap-2">
@@ -186,12 +203,16 @@ function ProvidersPane({ isAdmin }: { isAdmin: boolean }) {
             </div>
           </div>
           {isAdmin && <div className="mt-2 flex flex-wrap items-center gap-2">
-            <button className={btnGhost} onClick={() => test(provider.id)}>Test</button>
+            {provider.connectionId && provider.status === "disabled"
+              ? <button className={btnGhost} onClick={() => run(() => api.knowledgePrepareModel(provider.connectionId!, provider.kind, provider.modelId, provider.id), "Model tested and enabled.")}>Test and enable</button>
+              : <button className={btnGhost} onClick={() => test(provider.id)}>Test</button>}
+            {!provider.connectionId && <>
             <button className={btnGhost} onClick={() => { setEditing({ id: provider.id, kind: provider.kind as "embedding" | "rerank" | "wiki_llm" | "candidate_llm" | "vision_llm", provider: provider.provider, baseUrl: provider.baseUrl, modelId: "" }); setFormVersion((n) => n + 1); setProviderDialogOpen(true); }}>Edit configuration</button>
             <button className={btnGhost} onClick={() => { setRotateId(provider.id); setRotateRef(""); setRotateError(""); }}><KeyRound size={12} /> Replace token</button>
             <button className={btnDanger} disabled={!provider.tokenConfigured || rotating} onClick={() => setConfirmAction({ id: provider.id, kind: "clear" })}>Clear token</button>
+            </>}
             <button className={btnDanger} disabled={provider.status === "disabled"} onClick={() => setConfirmAction({ id: provider.id, kind: "disable" })}>Disable</button>
-            <button className={btnDanger} disabled={provider.status === "disabled"} onClick={() => setConfirmAction({ id: provider.id, kind: "delete" })}>Delete provider</button>
+            <button className={btnDanger} onClick={() => setConfirmAction({ id: provider.id, kind: "delete" })}>{provider.connectionId ? "Remove model" : "Delete provider"}</button>
           </div>}
           {probe[provider.id] && <p className={`mt-2 text-xs ${probe[provider.id].ok ? "text-mint" : "text-coral"}`}>Probe {probe[provider.id].ok ? `ok — ${probe[provider.id].latencyMs ?? "?"}ms — HTTP ${probe[provider.id].httpStatus ?? "?"}` : `failed — ${probe[provider.id].errorCode ?? "unknown"}`}</p>}
         </div>)}
@@ -203,7 +224,8 @@ function ProvidersPane({ isAdmin }: { isAdmin: boolean }) {
       busy={engineBusy}
       onClose={() => { setEngineDialogOpen(false); setEngineError(""); }}
       title="Knowledge engine model connections"
-      description="Choose which managed providers handle embeddings, Wiki generation, and reranking."
+      description="Search by provider or model. New selections are tested with synthetic data before applying. API charges may apply."
+      className="model-assignments"
       footer={<>
         <Button type="button" variant="ghost" disabled={engineBusy} onClick={() => { setEngineDialogOpen(false); setEngineError(""); }}>Cancel</Button>
         <Button type="submit" form="engine-connections-form" variant="primary" loading={engineBusy} disabled={engine?.phase === "not_installed"}>Apply model connections</Button>
@@ -217,21 +239,28 @@ function ProvidersPane({ isAdmin }: { isAdmin: boolean }) {
           if (engineBusy) return;
           setEngineBusy(true); setEngineError("");
           try {
-            setEngine(asRecord(await api.knowledgeEngineInitialize(Object.fromEntries(Object.entries(engineSelection).filter(([,value]) => value)))));
+            const ids: Record<string, string> = {};
+            for (const {kind, key, choices} of assignments) {
+              const choice = engineSelection[key] ?? selectedModel(choices, engine?.[key]);
+              if (choice) ids[key] = await resolveModel(choices, choice, kind, api.knowledgePrepareModel);
+            }
+            setEngine(asRecord(await api.knowledgeEngineInitialize(ids)));
             setEngineDialogOpen(false);
+            load();
             toast.success("Model connections applied.");
           } catch (err) { setEngineError(errText(err, "Engine connection failed")); }
           finally { setEngineBusy(false); }
         }}
       >
-        {([["embedding","embeddingProviderId","Embedding"],["wiki_llm","wikiProviderId","Wiki generation"],["rerank","rerankProviderId","Rerank"]] as const).map(([kind,key,label]) => (
-          <Field key={key} label={label}>
-            <Select value={engineSelection[key] ?? ""} onChange={(event) => setEngineSelection((value) => ({ ...value, [key]: event.target.value }))}>
-              <option value="">Use current or sole provider</option>
-              {providers.filter((p) => p.kind === kind && p.status !== "disabled").map((p) => <option key={p.id} value={p.id}>{p.id} — {p.modelId}</option>)}
-            </Select>
-          </Field>
+        {assignments.map(({key, label, choices}) => (
+          <Combobox key={key} label={label} disabled={engineBusy}
+            value={engineSelection[key] ?? selectedModel(choices, engine?.[key])}
+            onChange={choice => setEngineSelection(value => ({ ...value, [key]: choice }))}
+            options={[{value:"", label:choices.some(c => c.connectionId) ? "Keep current assignment" : "Use current or sole configured model"}, ...choices]}/>
         ))}
+        {engine?.embeddingProviderId && engineSelection.embeddingProviderId &&
+          engineSelection.embeddingProviderId !== selectedModel(assignments[0]?.choices ?? [], engine.embeddingProviderId) &&
+          <p className="text-sm text-sun">Changing the embedding provider or model uses a separate index. Documents may need reindexing.</p>}
         <Err message={engineError} />
       </form>
     </Dialog>}
@@ -290,9 +319,9 @@ function ProvidersPane({ isAdmin }: { isAdmin: boolean }) {
     <ConfirmDialog
       open={Boolean(confirmAction)}
       onClose={() => setConfirmAction(undefined)}
-      title={confirmAction?.kind === "clear" ? "Clear provider token" : confirmAction?.kind === "delete" ? "Delete provider" : "Disable provider"}
-      description={confirmAction?.kind === "delete" ? "This removes the provider configuration and encrypted token. Active engine bindings cannot be deleted." : "This action is recorded in the audit log."}
-      confirmLabel={confirmAction?.kind === "clear" ? "Clear token" : confirmAction?.kind === "delete" ? "Delete provider" : "Disable provider"}
+      title={confirmAction?.kind === "clear" ? "Clear provider token" : confirmAction?.kind === "delete" ? (deletingSharedModel ? "Remove model" : "Delete provider") : "Disable model"}
+      description={confirmAction?.kind === "delete" ? (deletingSharedModel ? "Removes this model for this purpose. The provider connection and shared token are kept." : "This removes the provider configuration and encrypted token. Active bindings cannot be deleted.") : "This action is recorded in the audit log."}
+      confirmLabel={confirmAction?.kind === "clear" ? "Clear token" : confirmAction?.kind === "delete" ? "Remove" : "Disable"}
       tone="danger"
       requireReason
       onConfirm={async () => {
@@ -304,7 +333,7 @@ function ProvidersPane({ isAdmin }: { isAdmin: boolean }) {
           : action.kind === "delete"
             ? () => api.knowledgeManagedProviderDelete(action.id)
             : () => api.knowledgeManagedProviderDisable(action.id);
-        const message = action.kind === "clear" ? "Token cleared; provider disabled." : action.kind === "delete" ? "Provider deleted." : "Provider disabled.";
+        const message = action.kind === "clear" ? "Token cleared; provider disabled." : action.kind === "delete" ? "Model configuration removed." : "Model disabled.";
         await run(async () => { await task(); }, message);
       }}
     />

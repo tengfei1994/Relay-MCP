@@ -41,7 +41,7 @@ function plan(store: KnowledgeStore, actorId: number, selection: BatchSelection)
     preview.push(info);
   }
   const token = digest([selection,actorId,binding.generation,preview]);
-  return { ...counts,token,preview,count:preview.length,providerId:binding.providerId,modelId:binding.modelId };
+  return { ...counts,token,preview,count:preview.length,providerId:binding.providerId,modelId:binding.modelId,connectionName:binding.connectionName };
 }
 
 export const scanVision = plan;

@@ -149,7 +149,7 @@ function plan(store: KnowledgeStore, requestedBy: number, selection: BatchSelect
   const preview = selected.map(items => ({ projectId: items[0].projectId, environment: items[0].environment,
     version: items[0].sampleManagerVersion, statement: items[0].statement, sources: items.length, evidence: selectedRefs(items).length }));
   const token = digest([selection,requestedBy,binding.generation,selected.map(items=>items.map(i=>i.hash))]);
-  return { binding, selected, retry:selection.retryFailed, public: { ...counts, token, preview, count: selected.length, providerId: binding.providerId, modelId: binding.modelId } };
+  return { binding, selected, retry:selection.retryFailed, public: { ...counts, token, preview, count: selected.length, providerId: binding.providerId, modelId: binding.modelId, connectionName:binding.connectionName } };
 }
 
 function selectedRefs(items: Item[]) {

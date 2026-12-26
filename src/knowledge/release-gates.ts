@@ -279,6 +279,7 @@ export function runReleaseGates(store: KnowledgeStore, now = new Date()): Releas
     }
   };
   scanRows("knowledge_provider_configs", "provider-config", "SELECT secret_ref,base_url,last_error_code FROM knowledge_provider_configs LIMIT ?", ["secret_ref", "base_url", "last_error_code"]);
+  scanRows("knowledge_provider_connections", "provider-connection", "SELECT secret_ref,base_url,name FROM knowledge_provider_connections LIMIT ?", ["secret_ref", "base_url", "name"]);
   scanRows("knowledge_work_sessions", "work-session", "SELECT intent_json,summary,unknowns_json,acceptance_results_json FROM knowledge_work_sessions LIMIT ?", ["intent_json", "summary", "unknowns_json", "acceptance_results_json"]);
   scanRows("knowledge_evidence", "evidence-metadata", "SELECT source_locator FROM knowledge_evidence LIMIT ?", ["source_locator"]);
   scanRows("knowledge_candidate_insights", "candidate", "SELECT statement,why_proposed,evidence_refs_json,intent_refs_json,unknowns_json,reuse_boundary_json,confirmed_facts_json,observed_behavior_json,hypothesis,reusable_statement_json,fallback_reason,review_reason,promotion_json FROM knowledge_candidate_insights LIMIT ?", ["statement", "why_proposed", "evidence_refs_json", "intent_refs_json", "unknowns_json", "reuse_boundary_json", "confirmed_facts_json", "observed_behavior_json", "hypothesis", "reusable_statement_json", "fallback_reason", "review_reason", "promotion_json"]);

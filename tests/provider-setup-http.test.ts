@@ -43,6 +43,7 @@ test("provider setup discovers models, tests before saving and persists only enc
   app.decorate("authenticate", async (req: any) => { req.user = { id: 7, isAdmin: req.headers["x-reader"] !== "true" }; });
   await app.register(knowledgeRoutes);
   const base = "/api/knowledge/providers/managed";
+  const connections = "/api/knowledge/providers/connections";
   const setup = { kind: "embedding", provider: "gateway", baseUrl: "https://gateway.test", modelId: "embed-model", token };
   try {
     await t.test("only administrators can discover, save or clear credentials", async () => {
@@ -64,6 +65,41 @@ test("provider setup discovers models, tests before saving and persists only enc
         assert.ok(!response.body.includes(token));
         assert.deepEqual(calls.at(-1), { url: "https://gateway.test/v1/models", auth: "Bearer " + token, method: "GET", redirect: "error" });
       }
+    });
+    await t.test("connection APIs restrict credentials to the saved host and expose only sanitized catalogs", async () => {
+      const payload = { name:"botcf", baseUrl:setup.baseUrl, token };
+      const model = { kind:"wiki_llm", modelId:"chat-model" };
+      const headers = { "x-reader": "true" };
+      const before = calls.length;
+      for (const request of [
+        { method:"GET",url:connections },
+        { method:"POST",url:connections,payload },
+        { method:"POST",url:connections+"/example/refresh",payload:{} },
+        { method:"POST",url:connections+"/example/prepare",payload:model },
+        { method:"DELETE",url:connections+"/example" },
+      ] as const) assert.equal((await app.inject({...request,headers})).statusCode,403);
+      assert.equal(calls.length,before);
+      const create = await app.inject({method:"POST",url:connections,payload});
+      assert.equal(create.statusCode,200,create.body);
+      const catalog = await app.inject({method:"GET",url:connections});
+      assert.equal(catalog.headers["cache-control"],"no-store");
+      assert.deepEqual(catalog.json().connections[0].models,["chat-model","embed-model"]);
+      assert.doesNotMatch(create.body+catalog.body,/fixture-private|managed:\/\/|secret_ref/);
+      const path = connections+"/"+create.json().id;
+      for (const [url,body] of [
+        [path+"/refresh",{}], [path+"/prepare",model], [connections,{name:"new",providerId:"old"}],
+      ] as const) {
+        const response = await app.inject({method:"POST",url,payload:{...body,baseUrl:"https://other.invalid"}});
+        assert.equal(response.statusCode,400,response.body);
+      }
+      assert.equal(calls.length,before+1);
+      const prepare = await app.inject({method:"POST",url:path+"/prepare",payload:model});
+      assert.equal(prepare.statusCode,200,prepare.body);
+      assert.deepEqual(Object.keys(prepare.json()),["providerId"]);
+      assert.equal(calls.at(-1)?.url,"https://gateway.test/v1/chat/completions");
+      assert.equal((await app.inject({method:"DELETE",url:path})).statusCode,409);
+      assert.equal((await app.inject({method:"DELETE",url:base+"/"+prepare.json().providerId})).statusCode,200);
+      assert.equal((await app.inject({method:"DELETE",url:path})).statusCode,200);
     });
     await t.test("credential-bearing URLs and upstream failures never echo tokens", async () => {
       const count = calls.length;
@@ -130,6 +166,14 @@ test("provider setup discovers models, tests before saving and persists only enc
         assert.equal(store.db.prepare("SELECT COUNT(*) AS n FROM knowledge_provider_secrets").get().n, 1);
       }
       mode = "ok";
+    });
+    await t.test("a new standalone configuration cannot overwrite an existing ID or change its purpose", async () => {
+      const before = calls.length;
+      for (const payload of [{...setup,createOnly:true},{...setup,kind:"wiki_llm"}]) {
+        const response = await app.inject({method:"POST",url:base+"/embed/configure",payload});
+        assert.equal(response.statusCode,409,response.body);
+      }
+      assert.equal(calls.length,before);
     });
     await t.test("failed validation leaves the working provider and credential intact", async () => {
       mode = "unauthorized";

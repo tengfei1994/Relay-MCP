@@ -53,6 +53,7 @@ import { KNOWLEDGE_OVERVIEW_INDEXES_MIGRATION } from "./migrations/056-knowledge
 import { PRODUCT_IMAGES_MIGRATION } from "./migrations/057-product-images.js";
 import { VISION_PROVIDER_MIGRATION } from "./migrations/058-vision-provider.js";
 import { MEMORY_INTAKE_MIGRATION } from "./migrations/059-memory-intake.js";
+import { PROVIDER_CONNECTIONS_MIGRATION } from "./migrations/060-provider-connections.js";
 import { localChunkRanges } from "./product-chunks.js";
 import { PROVIDER_SECRETS_MIGRATION } from "./migrations/039-provider-secrets.js";
 import { WEKNORA_DOCUMENT_MIGRATION } from "./migrations/031-weknora-documents.js";
@@ -139,6 +140,7 @@ const KNOWLEDGE_MIGRATIONS: Array<{ version: string; sql: string; requiresForeig
   PRODUCT_IMAGES_MIGRATION,
   VISION_PROVIDER_MIGRATION,
   MEMORY_INTAKE_MIGRATION,
+  PROVIDER_CONNECTIONS_MIGRATION,
 ];
 
 const KNOWLEDGE_BUSY_TIMEOUT_MS = parseBoundedNumber(

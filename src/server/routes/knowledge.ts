@@ -31,7 +31,8 @@ import { relayEventSpoolHealth } from "../../knowledge/event-sink.js";
 import { evidenceDisplaySummary, evidenceDisplayTitle, lifecycleHumanStatus } from "../../knowledge/display-projection.js";
 import { WorkSessionService, validateIntentEnvelope } from "../../knowledge/work-session.js";
 import { ProviderRegistry } from "../../knowledge/provider-registry.js";
-import { createManagedProviderRegistry, ProviderSetupService } from "../../knowledge/provider-setup.js";
+import { createManagedProviderRegistry, ProviderIdConflict, ProviderSetupService } from "../../knowledge/provider-setup.js";
+import { ConnectionError, ProviderConnections } from "../../knowledge/provider-connections.js";
 import { ManagedProviderError } from "../../knowledge/provider-probe.js";
 import { MigrationController } from "../../knowledge/migration-control.js";
 import { runReleaseGates } from "../../knowledge/release-gates.js";
@@ -1792,6 +1793,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
   const providerConnectionSchema = z.object({ baseUrl: z.string().trim().min(1).max(2048), token: providerTokenSchema });
   const providerSetupError = (reply: FastifyReply, error: unknown) => {
     reply.header("Cache-Control", "no-store");
+    if (error instanceof ConnectionError || error instanceof ProviderIdConflict) return reply.status(409).send({ error: error.message });
     if (error instanceof ManagedProviderError) {
       // Generate our own correlation ID; never trust a caller-supplied ID or log
       // the request/error object, which could contain provider credentials.
@@ -1801,6 +1803,51 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     }
     return reply.status(400).send({ error: "Unable to configure provider. Check the Base URL, token, selected model and server credential key." });
   };
+  const connectionName = z.string().trim().min(1).max(100).regex(/^[^\x00-\x1f\x7f]+$/);
+  const providerKind = z.enum(["embedding", "rerank", "wiki_llm", "candidate_llm", "vision_llm"]);
+  const newConnection = z.union([
+    providerConnectionSchema.extend({ name: connectionName }).strict(),
+    z.object({ name: connectionName, providerId: z.string().min(1).max(200) }).strict(),
+  ]);
+  const connectionRoutes = "/api/knowledge/providers/connections";
+  app.get(connectionRoutes, { onRequest: [app.authenticate] }, async (request, reply) => {
+    if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
+    return reply.header("Cache-Control", "no-store").send({ connections: new ProviderConnections(getKnowledgeStore()).list() });
+  });
+  app.post(connectionRoutes, { onRequest: [app.authenticate], bodyLimit: 16384 }, async (request, reply) => {
+    if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
+    const body = newConnection.safeParse(request.body);
+    if (!body.success) return reply.status(400).send({ error: "Enter a provider name and connection details." });
+    reply.header("Cache-Control", "no-store");
+    try { return reply.send(await new ProviderConnections(getKnowledgeStore()).create(body.data, request.user.id)); }
+    catch (error) { return providerSetupError(reply, error); }
+  });
+  app.post(connectionRoutes + "/:id/refresh", { onRequest: [app.authenticate], bodyLimit: 16384 }, async (request, reply) => {
+    if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
+    const body = z.object({ token: providerTokenSchema.optional() }).strict().safeParse(request.body);
+    if (!body.success) return reply.status(400).send({ error: "Invalid connection refresh." });
+    reply.header("Cache-Control", "no-store");
+    const { id } = request.params as { id: string };
+    try { return reply.send(await new ProviderConnections(getKnowledgeStore()).refresh(id, request.user.id, body.data.token)); }
+    catch (error) { return providerSetupError(reply, error); }
+  });
+  app.post(connectionRoutes + "/:id/prepare", { onRequest: [app.authenticate], bodyLimit: 16384 }, async (request, reply) => {
+    if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
+    const body = z.object({ kind: providerKind, modelId: z.string().min(1).max(200), enableId: z.string().min(1).max(200).optional() }).strict().safeParse(request.body);
+    if (!body.success) return reply.status(400).send({ error: "Choose a provider model and purpose." });
+    reply.header("Cache-Control", "no-store");
+    const { id } = request.params as { id: string };
+    try {
+      const model = await new ProviderConnections(getKnowledgeStore()).prepare(id, body.data.kind, body.data.modelId, request.user.id, body.data.enableId);
+      return reply.send({ providerId: model.id });
+    } catch (error) { return providerSetupError(reply, error); }
+  });
+  app.delete(connectionRoutes + "/:id", { onRequest: [app.authenticate] }, async (request, reply) => {
+    if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
+    const { id } = request.params as { id: string };
+    try { return reply.send(new ProviderConnections(getKnowledgeStore()).remove(id, request.user.id)); }
+    catch (error) { return providerSetupError(reply, error); }
+  });
   app.post("/api/knowledge/providers/managed/models", { onRequest: [app.authenticate], bodyLimit: 16384 }, async (request, reply) => {
     if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
     const body = providerConnectionSchema.safeParse(request.body);
@@ -1812,7 +1859,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
   app.post("/api/knowledge/providers/managed/:id/configure", { onRequest: [app.authenticate], bodyLimit: 16384 }, async (request, reply) => {
     if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
     const body = providerConnectionSchema.extend({
-      kind: z.enum(["embedding", "rerank", "wiki_llm", "candidate_llm", "vision_llm"]),
+      kind: providerKind, createOnly: z.boolean().optional(),
       provider: z.string().trim().min(1).max(100), modelId: z.string().min(1).max(200),
     }).safeParse(request.body);
     const id = z.string().trim().min(1).max(200).safeParse((request.params as { id: string }).id);
@@ -1849,7 +1896,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
       const protectedProviderIds = new Set(getEngineManager(store).bindings().map((binding) => binding.providerId));
       return reply.send(await new ProviderSetupService(store).remove(String((request.params as { id: string }).id), request.user.id, protectedProviderIds));
     } catch (error) {
-      const status = error instanceof Error && /bound to the active|active reindex job/i.test(error.message) ? 409 : 404;
+      const status = error instanceof Error && /bound to the active|bound to a processing default|active reindex job/i.test(error.message) ? 409 : 404;
       return sendError(reply, error, status);
     }
   });

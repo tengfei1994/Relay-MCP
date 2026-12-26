@@ -1,49 +1,55 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type IntakeBinding, type IntakePreview, type IntakeSelection, type IntakeStats } from "../../api/client";
-import { Button, Input, Select } from "../ui";
+import { Button, Combobox, Input, Select } from "../ui";
+import type { ProviderConnection } from "../../api/client";
+import { modelChoices, resolveModel, selectedModel, type RuntimeModel } from "../../knowledge/provider-models";
 
 const message = (err:unknown) => err instanceof Error ? err.message : "Request failed";
 const panel = "min-w-0 space-y-4 rounded-panel border border-line p-5";
-type Provider = {id:string;kind:string;status:string;modelId:string;lastTestAt?:string;lastErrorCode?:string};
+type CatalogProps = { providers: RuntimeModel[]; connections: ProviderConnection[] };
 
-function DefaultProvider({binding,providers,refresh}:{binding:IntakeBinding;providers:Provider[];refresh:()=>void}) {
-  const [choice,setChoice] = useState(binding.providerId ?? "");
+function DefaultProvider({binding,providers,connections,refresh}:CatalogProps & {binding:IntakeBinding;refresh:()=>void}) {
+  const choices = useMemo(() => modelChoices(binding.purpose, providers, connections), [binding.purpose, providers, connections]);
+  const current = selectedModel(choices, binding.providerId);
+  const [pending,setChoice] = useState<string>();
+  const choice = pending ?? current;
   const [automatic,setAutomatic] = useState(!!binding.enabledAt);
   const [consent,setConsent] = useState(false);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
   const memory = binding.purpose==="candidate_llm";
-  const changed = choice !== (binding.providerId ?? "") || automatic !== !!binding.enabledAt;
+  const changed = choice !== current || automatic !== !!binding.enabledAt;
+  const selected = choices.find(c => c.value === choice);
   const confirm = memory && automatic && !!choice;
   async function save() {
     setBusy(true);setError("");
-    try { await api.intakeConfigure(binding.purpose,choice || null,automatic); refresh(); }
+    try {
+      const id = choice ? await resolveModel(choices, choice, binding.purpose, api.knowledgePrepareModel) : null;
+      await api.intakeConfigure(binding.purpose,id,automatic);
+      refresh();
+    }
     catch (err) { setError(message(err)); }
     finally { setBusy(false); }
   }
   return <section className={panel}>
-    <label className="block font-medium">{memory ? "Memory extraction" : "Image descriptions (Vision)"}
-      <Select className="mt-2 w-full" value={choice} onChange={event=>{setChoice(event.target.value);setConsent(false);}}>
-        <option value="">{memory ? "Local review drafts · no model" : "No default"}</option>
-        {providers.filter(p=>p.kind===binding.purpose).map(p=>{
-          const ready=p.status==="ready" && !!p.lastTestAt && !p.lastErrorCode;
-          return <option key={p.id} disabled={!ready} value={p.id}>{p.id} · {p.modelId}{ready ? "" : " · test required"}</option>;
-        })}
-      </Select>
-    </label>
+    <Combobox label={memory ? "Memory extraction" : "Image descriptions (Vision)"} value={choice} disabled={busy}
+      onChange={value=>{setChoice(value);setConsent(false);setError("");}}
+      options={[{value:"",label:memory ? "Local review drafts · no model" : "No default"}, ...choices]}/>
     <p className="text-sm text-muted">{memory ? "Only evidence-backed work enters the queue. Every draft needs human review." :
-      "Use the default for screenshot previews and explicitly confirmed batches. No images are sent when saving."}</p>
-    {memory && <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={automatic}
+      "Use this model for screenshot previews and confirmed batches. The test sends only a synthetic color swatch."}</p>
+    {memory && <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={automatic} disabled={busy}
       onChange={event=>{setAutomatic(event.target.checked);setConsent(false);}}/>Automatically extract new work across projects</label>}
     {changed && confirm && <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1"
       checked={consent} onChange={event=>setConsent(event.target.checked)}/>Allow this provider to process project summaries and redacted evidence excerpts.</label>}
-    <Button variant="ghost" size="sm" disabled={!changed || busy || (confirm && !consent)} onClick={()=>void save()}>Save default</Button>
+    {selected && !selected.providerId && <p className="text-xs text-muted">Saving tests this model with synthetic data. API charges may apply.</p>}
+    <Button variant="ghost" size="sm" disabled={!changed || busy || (confirm && !consent) || (!!choice && (!selected || selected.disabled))}
+      loading={busy} onClick={()=>void save()}>{selected && !selected.providerId ? "Test and save default" : "Save default"}</Button>
     {error && <p role="alert" className="text-sm text-coral">{error}</p>}
   </section>;
 }
 
-export function IntakeDefaults({providers}:{providers:Provider[]}) {
+export function IntakeDefaults({providers,connections,reload}:CatalogProps & {reload:()=>void}) {
   const [stats,setStats]=useState<IntakeStats>();
   const [revision,setRevision]=useState(0);
   const [error,setError]=useState("");
@@ -59,7 +65,7 @@ export function IntakeDefaults({providers}:{providers:Provider[]}) {
     </div>
     {stats && <div className="grid gap-4 lg:grid-cols-2">
       {[stats.memory,stats.vision].map(item=><DefaultProvider key={item.purpose+item.generation} binding={item}
-        providers={providers} refresh={()=>setRevision(n=>n+1)}/>)}
+        providers={providers} connections={connections} refresh={()=>{setRevision(n=>n+1);reload();}}/>)}
     </div>}
     {error && <p role="alert" className="text-sm text-coral">{error}</p>}
   </div>;
@@ -129,7 +135,7 @@ export function IntakeActivity({stats,refresh,projects}:{stats:IntakeStats;refre
         </li>)}</ol>
         {batch.count>0 && <>
           <label className="flex items-start gap-2"><input type="checkbox" className="mt-1" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>
-            {batch.providerId ? `Allow ${batch.providerId} (${batch.modelId}) to process ${batch.count} ${vision?"image previews":"summaries with redacted evidence excerpts"}. API charges may apply.` :
+            {batch.providerId ? `Allow ${batch.connectionName ?? batch.providerId}-${batch.modelId} to process ${batch.count} ${vision?"image previews":"summaries with redacted evidence excerpts"}. API charges may apply.` :
               `Create ${batch.count} local drafts for review without calling a model.`}</label>
           <Button variant="primary" disabled={!confirmed || busy} onClick={()=>void run(true)}>Queue this batch</Button>
         </>}

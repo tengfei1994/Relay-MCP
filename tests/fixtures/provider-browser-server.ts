@@ -12,6 +12,28 @@ Object.assign(process.env, {
 });
 const gateway = createServer(async (req, res) => {
   res.setHeader("content-type", "application/json");
+  const connection = req.url?.match(/^\/(botcf|test)\/(models|embeddings|chat\/completions)$/);
+  if (connection) {
+    const [, name, action] = connection;
+    if (req.headers.authorization !== "Bearer fixture-" + name + "-key") {
+      res.writeHead(401); res.end("{}"); return;
+    }
+    const model = name === "botcf" ? "qwen3.7" : "Qwen3.7";
+    if (action === "models") {
+      res.end(JSON.stringify({ data: [{ id: model }, { id: "shared-llm" }, { id: "embed-1" }, { id: "no-json" }] }));
+      return;
+    }
+    let payload = "";
+    for await (const chunk of req) payload += chunk;
+    const body = JSON.parse(payload);
+    if (action === "embeddings" && body.model === "embed-1") {
+      res.end(JSON.stringify({ data: [{ embedding: [0.1, 0.2] }] })); return;
+    }
+    if (!["shared-llm", model, "no-json"].includes(body.model)) { res.writeHead(400); res.end("{}"); return; }
+    const content = body.model === "no-json" || !body.response_format ? "ok" : Array.isArray(body.messages[0].content)
+      ? '{"color":"red"}' : JSON.stringify({kind:"fact",statement:"ok",whyProposed:"probe",evidenceRefs:["probe-1"]});
+    res.end(JSON.stringify({choices:[{message:{content}}]})); return;
+  }
   if (!["Bearer e2e-provider-token", "Bearer e2e-replacement-token"].includes(String(req.headers.authorization))) {
     res.writeHead(401); res.end(JSON.stringify({ error: "Unauthorized" })); return;
   }

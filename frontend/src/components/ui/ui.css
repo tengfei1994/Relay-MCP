@@ -164,6 +164,7 @@ textarea.ui-control { height: auto; min-height: 96px; padding-top: 9px; padding-
 .ui-combobox-menu{position:absolute;inset-inline:0;top:100%;z-index:50;max-height:240px;overflow:auto;padding:4px;border:1px solid var(--line-strong);border-radius:9px;background:var(--surface);box-shadow:var(--shadow)}
 .ui-combobox-menu li,.ui-combobox-menu>p{display:grid;min-height:40px;align-content:center;padding:7px 10px;font-size:14px;overflow-wrap:anywhere}
 .ui-combobox-menu li{cursor:pointer}
+.ui-combobox-menu li[aria-disabled=true]{cursor:not-allowed;opacity:.55}
 .ui-combobox-menu li small{color:rgb(var(--muted))}
 .ui-combobox-menu li:hover,.ui-combobox-menu li[data-active=true]{background:var(--hover)}
 .ui-combobox-menu li[aria-selected=true]{background:var(--selected-row);font-weight:600}

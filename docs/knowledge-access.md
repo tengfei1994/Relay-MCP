@@ -37,9 +37,24 @@ Web 会话、MCP Access Token 与 Relay Agent Token 分别用于对应入口，�
 
 投标和 URS 可使用 MCP 提示模板 `samplemanager-bid-urs`。客户端只支持工具时按[版本核对、截图和经验复用流程](samplemanager-bid-urs.md)操作。检索、提交和查看状态都不依赖记忆提炼模型。
 
+## 供应商与模型绑定
+
+管理员打开 **Knowledge → Control plane → Providers**，点击 **Add provider**。填写供应商名、OpenAI 兼容地址和密钥，点击 **Connect and fetch models**。已有单模型配置时，可以在 **Connection details** 中选择 **Reuse**，直接使用该配置保存的地址和加密密钥。原配置 ID、向量索引版本、图片说明和用途绑定保持不变。Relay 不会按相同地址自动合并不同密钥。
+
+绑定框支持搜索供应商名、模型名或完整选项。例如，搜索 `qwen3.7` 可以同时看到 `botcf-qwen3.7` 和 `test-Qwen3.7`。选择一整项即可。模型 ID 保留供应商返回的大小写。界面名称只是显示文本，调用按连接 ID 和原始模型 ID 定位。
+
+| 用途 | 设置入口 |
+| --- | --- |
+| 向量化、Wiki 生成、重排序 | **Knowledge engine → Model connections** |
+| Memory 提炼、图片说明 | **Processing defaults** |
+
+**Refresh models** 更新该连接的目录。首次把模型用于某个用途时，Relay 用合成数据测试该用途，可能产生少量费用。测试失败会保留原绑定。切换向量模型或供应商可能需要重新索引。Wiki 生成遵循引擎绑定，不会在故障时切换到另一家同名模型。
+
+**Replace token** 会先测试该连接下已启用的各项配置。更换成功后需要重新确认 Memory 和 Vision 默认绑定。**Remove model** 只移除对应的用途配置。先解除活动绑定，再移除所有相关配置，才能删除共享连接和密钥。
+
 ## 管理员配置与补录
 
-1. 在 **Knowledge → Control plane → Providers** 测试并保存用途为 **Memory extraction** 的连接，对应 `candidate_llm`。在 **Processing defaults** 选择已测试的模型。若选 **Local review drafts**，系统按规则整理证据摘要供审核，模型调用数为零。Wiki 和向量连接不会自动用于记忆提炼。
+1. 在 **Processing defaults → Memory extraction** 选择供应商与模型的组合，保存默认值。若选 **Local review drafts**，系统按规则整理证据摘要供审核，模型调用数为零。Wiki 和向量连接不会自动用于记忆提炼。
 2. **Automatically extract new work across projects** 默认关闭。开启后，仅处理启用时间之后的新记录。选择模型时应先确认允许将各项目摘要和经过过滤的证据节选发送给它。每分钟最多新增 5 个提炼任务。修改模型、地址、凭据或停用连接会撤销原绑定，已排队任务不会改投新连接。
 3. Relay 优先关联已完成且允许采集的工作会话。没有会话时，按操作者、项目、环境、版本和任务链关联故障与重试，为它们建会话。单次失败等待 15 分钟，留出重试时间。跳过例行成功、无有效证据、重复和无权访问的记录。输入先按上述范围隔离，同范围按规范化文字和三字符片段相似度去重。源记录保留。缺少操作者的历史资料只允许管理员手动处理。
 4. 在 **Memory → Workspace → Process a batch** 选择工作观察、历史草稿或产品截图。可以限定项目或产品版本。建议先用 1 条验证质量，再逐批增加到 25 条。预览只读，确认后进入后台队列。来源或绑定变化时必须重新预览。绑定模型后，服务端会发送摘要、项目标识、部分环境信息以及经过敏感信息过滤的文本证据节选。自动过滤不能保证消除客户隐私。模型返回无效时保留本地待审稿，任务执行失败时可勾选 **Retry failed only**，重新核对并确认。

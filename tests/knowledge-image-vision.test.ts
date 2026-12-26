@@ -60,7 +60,7 @@ test("vision is opt-in and admin only, with safe probes, bounded input, cache in
   await app.register(knowledgeRoutes);
   const token = "fixture-vision-secret";
   const description = { summary: "校准对话框", controls: ["OK"], keywords: ["校准"] };
-  let color = "blue", answer = JSON.stringify(description), calls = 0, probes = 0, analyses = 0;
+  let color = "", answer = JSON.stringify(description), calls = 0, probes = 0, analyses = 0;
   let pixels = "";
   globalThis.fetch = (async (url, init) => {
     calls++;
@@ -76,18 +76,24 @@ test("vision is opt-in and admin only, with safe probes, bounded input, cache in
     assert.doesNotMatch(String(init?.body), /private-path|private-body|private-caption|fixture-vision-secret/);
     const bytes = Buffer.from(image.image_url.url.split(",")[1], "base64");
     const meta = await sharp(bytes).metadata();
-    const probe = !body.response_format;
+    const probe = meta.width === 128;
+    assert.deepEqual(body.response_format, { type: "json_object" });
+    assert.equal(body.max_tokens, 768);
     if (probe) {
       probes++;
-      assert.equal(meta.width, 128);
+      assert.equal(meta.height, 128);
+      assert.match(text.text, /JSON/);
+      assert.doesNotMatch(text.text, /\bred\b|ff0000/i);
       assert.deepEqual([...await sharp(bytes).resize(1).raw().toBuffer()], [255,0,0]);
+      if (!color) return Response.json({ choices: [{
+        finish_reason: "length", message: { content: "", reasoning_content: "private-thoughts red" },
+      }] });
     } else {
       analyses++;
-      assert.equal(body.response_format.type, "json_object");
       assert.equal(meta.width, 1280);
       assert.equal(bytes.toString("base64"), pixels);
     }
-    return Response.json({ choices: [{ message: { content: probe ? color : answer } }] });
+    return Response.json({ choices: [{ message: { content: probe ? JSON.stringify({ color }) : answer } }] });
   }) as typeof fetch;
   try {
     const docs = join(root, "source");
@@ -111,13 +117,21 @@ test("vision is opt-in and admin only, with safe probes, bounded input, cache in
       payload: { kind: "vision_llm", provider: "gateway", baseUrl: "https://gateway.test", modelId, token } });
     const describe = (user = "7") => app.inject({ method: "POST", url: url + "/describe",
       payload: { providerId: "vision" }, headers: { "x-user": user } });
+    const truncated = await configure("v1");
+    assert.equal(truncated.statusCode, 502, truncated.body);
+    assert.equal(truncated.json().diagnostics.reason, "vision_probe_truncated");
+    assert.match(truncated.json().error, /output limit/);
+    assert.doesNotMatch(truncated.body + logs, /private-thoughts|fixture-vision-secret|data:image/);
+    assert.equal(store.db.prepare("SELECT count(*) AS n FROM knowledge_provider_secrets").get().n, 0);
+    color = "blue";
     const bad = await configure("v1");
     assert.equal(bad.statusCode, 502, bad.body);
+    assert.equal(bad.json().diagnostics.reason, "vision_probe_mismatch");
     assert.equal(store.db.prepare("SELECT 1 FROM knowledge_provider_configs WHERE id='vision'").get(), undefined);
-    color = "red";
+    color = "Red";
     const saved = await configure("v1");
     assert.equal(saved.statusCode, 200, saved.body);
-    assert.equal(probes, 2);
+    assert.equal(probes, 3);
     assert.equal((await describe("8")).statusCode, 403);
     assert.equal(analyses, 0);
     const callsBeforeCorruption = calls;

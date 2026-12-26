@@ -241,8 +241,10 @@ export function callOpenAiVision(options: ManagedHttpOptions, image: VisionPrevi
     { type: "text", text: prompt },
     { type: "image_url", image_url: { url: `data:${image.mimeType};base64,${image.data}` } },
   ] };
-  return callOpenAiChat({ ...options, messages: [message], maxTokens: probe ? 16 : 768,
-    responseFormat: probe ? undefined : { type: "json_object" } });
+  // Some gateways count reasoning towards max_tokens. Test the same JSON
+  // transport and bounded output budget that a real description will use.
+  return callOpenAiChat({ ...options, messages: [message], maxTokens: 768, responseFormat: { type: "json_object" } },
+    probe ? visionProbeFailure : undefined);
 }
 
 export async function probeOpenAiMemory(options: ManagedHttpOptions) {
@@ -258,13 +260,28 @@ export async function probeOpenAiMemory(options: ManagedHttpOptions) {
   return result;
 }
 
+type ChatResponseCheck = (content: unknown, finishReason?: string) => ManagedProviderDiagnostics["reason"];
+
+const visionProbeFailure: ChatResponseCheck = (content, finishReason) => {
+  switch (finishReason?.toLowerCase()) {
+    case "length": case "max_tokens": return "vision_probe_truncated";
+    case "content_filter": case "safety": return "vision_probe_blocked";
+  }
+  if (content == null || (typeof content === "string" && !content.trim())) return "vision_probe_empty";
+  if (typeof content !== "string") return "vision_probe_format";
+  let color: unknown;
+  try { color = asRecord(JSON.parse(content))?.color; }
+  catch { return "vision_probe_format"; }
+  if (typeof color !== "string" || !color.trim()) return "vision_probe_format";
+  if (/^unknown$/i.test(color.trim())) return "vision_probe_no_image";
+  if (!/^red[.!]?$/i.test(color.trim())) return "vision_probe_mismatch";
+};
+
 export async function probeOpenAiVision(options: ManagedHttpOptions) {
   const { default: sharp } = await import("sharp");
   const bytes = await sharp({ create: { width: 128, height: 128, channels: 3, background: "#ff0000" } }).png().toBuffer();
-  const result = await callOpenAiVision(options, { mimeType: "image/png", data: bytes.toString("base64") },
-    "Name the dominant color of this square in one English word. No explanation.", true);
-  if (!/^red[.!]?$/i.test(result.text.trim())) throw new ManagedProviderError("invalid_response", "Image color probe did not match", result.status);
-  return result;
+  return callOpenAiVision(options, { mimeType: "image/png", data: bytes.toString("base64") },
+    'Inspect the square in the attached image. Return only a JSON object with a single key "color". Use one basic English color name for the dominant color. If the image is missing, use "unknown".', true);
 }
 export interface ManagedChatGenerationOptions { temperature?: number; enableThinking?: boolean; }
 export function validateChatGenerationOptions(options: ManagedChatGenerationOptions): ManagedChatGenerationOptions {
@@ -273,7 +290,9 @@ export function validateChatGenerationOptions(options: ManagedChatGenerationOpti
       (enableThinking !== undefined && typeof enableThinking !== "boolean")) throw new Error("invalid_chat_generation_options");
   return { ...(temperature !== undefined ? { temperature } : {}), ...(enableThinking !== undefined ? { enableThinking } : {}) };
 }
-export async function callOpenAiChat(options: ManagedHttpOptions & ManagedChatGenerationOptions & { prompt?: string; messages?: (ManagedChatMessage | VisionMessage)[]; maxTokens?: number; responseFormat?: {type: "text" | "json_object"} }): Promise<ChatCallResult> {
+export async function callOpenAiChat(options: ManagedHttpOptions & ManagedChatGenerationOptions & {
+  prompt?: string; messages?: (ManagedChatMessage | VisionMessage)[]; maxTokens?: number; responseFormat?: {type: "text" | "json_object"};
+}, check?: ChatResponseCheck): Promise<ChatCallResult> {
   const controls = validateChatGenerationOptions(options);
   const { status, latencyMs, body, diagnostics } = await requestJson(options, "/chat/completions", {
     model: options.modelId,
@@ -284,7 +303,11 @@ export async function callOpenAiChat(options: ManagedHttpOptions & ManagedChatGe
     ...(controls.enableThinking !== undefined ? { enable_thinking: controls.enableThinking } : {}),
   });
   const choices = asRecord(body)?.choices;
-  const content = Array.isArray(choices) ? asRecord(asRecord(choices[0])?.message)?.content : undefined;
+  const choice = Array.isArray(choices) ? asRecord(choices[0]) : undefined;
+  const content = asRecord(choice?.message)?.content;
+  const finishReason = typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined;
+  const reason = check?.(content, finishReason);
+  if (reason) throw new ManagedProviderError("invalid_response", "Unexpected model response", status, { ...diagnostics, reason });
   if (typeof content !== "string") throw new ManagedProviderError("invalid_response", "Chat response has no message content", status, diagnostics);
-  return { status, latencyMs, text: content, finishReason: Array.isArray(choices) && typeof asRecord(choices[0])?.finish_reason === "string" ? String(asRecord(choices[0])!.finish_reason) : undefined, tokenUsage: tokenUsageOf(body) };
+  return { status, latencyMs, text: content, finishReason, tokenUsage: tokenUsageOf(body) };
 }

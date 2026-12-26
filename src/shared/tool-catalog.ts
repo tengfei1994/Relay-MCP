@@ -72,7 +72,7 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
   { name: "knowledge_get", category: "context", access: "read-only", description: "Read an authorized Product document or chunk, preview its images or download an original." },
   { name: "memory_search", category: "context", access: "read-only", description: "Search human-confirmed Project and general Memory." },
   { name: "knowledge_confirmed_memory_get", category: "context", access: "read-only", description: "Read one authorized human-confirmed Memory." },
-  { name: "memory_capture", category: "context", access: "mutation", description: "Submit a locally curated Memory candidate for administrator review or check its status." },
+  { name: "memory_capture", category: "context", access: "mutation", description: "Submit a verified lesson for review, check its status or report actual reuse of a confirmed Memory." },
   { name: "samplemanager_diagnose", category: "samplemanager", access: "read-only", entity: "diagnostic", capability: "read_only_diagnosis", description: "Combine version-scoped Knowledge retrieval with read-only SampleManager Form/Task checks." },
   { name: "samplemanager_impact_analysis", category: "samplemanager", access: "read-only", entity: "diagnostic", capability: "impact_analysis", description: "Compute a read-only, source-backed SampleManager object impact graph." },
   { name: "samplemanager_capabilities", category: "samplemanager", access: "read-only", entity: "instance", capability: "capabilities", description: "Resolve the versioned SampleManager Capability Pack and list ready, planned, and unavailable semantic inspectors." },

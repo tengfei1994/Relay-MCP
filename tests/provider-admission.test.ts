@@ -22,7 +22,9 @@ async function childInvocation(path:string,operation="complete") {
   const source=`import {createKnowledgeStore} from ${JSON.stringify(new URL("../src/knowledge/store.ts",import.meta.url).href)};
     import {ProviderRegistry} from ${JSON.stringify(new URL("../src/knowledge/provider-registry.ts",import.meta.url).href)};
     const store=createKnowledgeStore({dbPath:process.argv[1]});let httpCalls=0;
-    const registry=new ProviderRegistry(store,undefined,{fetchImpl:async()=>{httpCalls++;return new Response(JSON.stringify({choices:[{message:{content:'ok'}}]}),{status:200});}});
+    const registry=new ProviderRegistry(store,undefined,{fetchImpl:async()=>{httpCalls++;
+      const content=process.argv[2]==='probe'?JSON.stringify({kind:'fact',statement:'passed',whyProposed:'probe',evidenceRefs:['probe-1']}):'ok';
+      return new Response(JSON.stringify({choices:[{message:{content}}]}),{status:200});}});
     try {const handle=registry.resolveCandidateProvider('provider');await (process.argv[2]==='probe'?handle.probe():handle.complete('unit input'));console.log(JSON.stringify({allowed:true,httpCalls}));}
     catch(error){console.log(JSON.stringify({allowed:false,httpCalls,code:error.code,retryAt:error.retryAt}));}finally{store.close();}`;
   const {stdout}=await run(process.execPath,["--import","tsx","--input-type=module","-e",source,path,operation],{timeout:15_000});

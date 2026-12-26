@@ -2,7 +2,7 @@ import type { KnowledgeStore } from "./store.js";
 import { ProviderRegistry, type ProviderConfigInput, type ProviderProbeReport } from "./provider-registry.js";
 import { ProviderCredentialStore } from "./provider-credential-store.js";
 import { chainSecretResolvers, EnvironmentSecretResolver } from "./provider-secret.js";
-import { callOpenAiChat, callOpenAiEmbedding, callOpenAiRerank, listOpenAiModels, probeOpenAiVision, type ManagedHttpOptions } from "./provider-probe.js";
+import { callOpenAiChat, callOpenAiEmbedding, callOpenAiRerank, listOpenAiModels, probeOpenAiMemory, probeOpenAiVision, type ManagedHttpOptions } from "./provider-probe.js";
 import { admitProviderConfigurationProbe } from "./provider-admission.js";
 
 export function createManagedProviderRegistry(store: KnowledgeStore): ProviderRegistry {
@@ -49,8 +49,8 @@ export class ProviderSetupService {
       const result = await callOpenAiEmbedding({ ...options, texts: ["relay provider connectivity probe"], expectedDimensions: dimensions });
       return { ok: true, observedDimensions: result.vectors[0].length, latencyMs: result.latencyMs, httpStatus: result.status };
     }
-    if (input.kind === "vision_llm") {
-      const result = await probeOpenAiVision(options);
+    if (input.kind === "vision_llm" || input.kind === "candidate_llm") {
+      const result = await (input.kind === "vision_llm" ? probeOpenAiVision : probeOpenAiMemory)(options);
       return { ok: true, latencyMs: result.latencyMs, httpStatus: result.status };
     }
     const result = input.kind === "rerank"

@@ -44,6 +44,11 @@ import { listLegacyCandidatesForReview, reviewLegacyCandidate } from "../../know
 import { readPublicProduct, searchPublicProductChunks } from "../../knowledge/product-search-v2.js";
 import { previewProductImage } from "../../knowledge/product-image-delivery.js";
 import { describeProductImage } from "../../knowledge/product-image-vision.js";
+import { proposeGeneralization } from "../../knowledge/memory-v2.js";
+import { configureIntake, intakeBinding, intakeOverview, intakeStore } from "../../knowledge/intake-settings.js";
+import { queueMemory, scanMemory } from "../../knowledge/memory-intake.js";
+import { queueVision, scanVision } from "../../knowledge/vision-queue.js";
+import { intakeAccess } from "../intake-access.js";
 import { BackfillUnavailable, enqueueImageBackfill, latestImageBackfill } from "../../knowledge/product-image-backfill.js";
 import { orphanImages, StaleImageScan } from "../../knowledge/product-image-maintenance.js";
 import { matchesCatalogText, publicSourceLocation } from "../../knowledge/source-display.js";
@@ -1427,7 +1432,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
 
   app.post("/api/knowledge/product-documents/:id/images/:imageId/describe", { onRequest: [app.authenticate] }, async (request, reply) => {
     if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
-    const body = z.object({ providerId: z.string().trim().min(1).max(200) }).strict().safeParse(request.body);
+    const body = z.object({ providerId: z.string().trim().min(1).max(200).optional() }).strict().safeParse(request.body ?? {});
     if (!body.success) return reply.status(400).send({ error: "A vision provider is required" });
     const { id, imageId } = request.params as { id: string; imageId: string };
     const assertAdmin = () => {
@@ -1436,8 +1441,11 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     };
     const store = getKnowledgeStore();
     try {
+      const binding = intakeBinding(store,"vision_llm");
+      const providerId = body.data.providerId ?? (binding.ready && binding.providerId);
+      if (!providerId) return reply.status(400).send({error:"Select a Vision provider"});
       return reply.header("Cache-Control","no-store").send(await describeProductImage(store, managedProviderRegistry(store),
-        { actorId: request.user.id, documentId: id, imageId, providerId: body.data.providerId, assertAdmin }));
+        { actorId: request.user.id, documentId: id, imageId, providerId, assertAdmin }));
     } catch { return reply.status(409).send({ error: "Unable to describe this image. Check image access and the vision provider." }); }
   });
 
@@ -1776,7 +1784,10 @@ export async function knowledgeRoutes(app: FastifyInstance) {
   });
   app.get("/api/knowledge/sessions/:id/events", { onRequest: [app.authenticate] }, async (request, reply) => { try { const query=request.query as Record<string,unknown>; const summary=scopedWorkSessions().summarize({ actorId: request.user.id, sessionId: String((request.params as { id: string }).id),limit:parseBoundedInt(query.limit,50,1,200),offset:parseBoundedInt(query.offset,0,0,1000000) }); return reply.send({ events:summary.events,pagination:summary.pagination.events }); } catch (error) { return sendError(reply, error, 404); } });
 
-  app.get("/api/knowledge/providers/managed", { onRequest: [app.authenticate] }, async (_request, reply) => reply.send({ providers: managedProviderRegistry().list() }));
+  app.get("/api/knowledge/providers/managed", { onRequest: [app.authenticate] }, async (request, reply) => {
+    const vision=request.user.isAdmin ? intakeBinding(getKnowledgeStore(),"vision_llm") : undefined;
+    return reply.send({providers:managedProviderRegistry().list(),visionProviderId:vision?.ready ? vision.providerId : undefined});
+  });
   const providerTokenSchema = z.string().trim().min(1).max(8192).refine((value) => !/[\r\n\0]/.test(value));
   const providerConnectionSchema = z.object({ baseUrl: z.string().trim().min(1).max(2048), token: providerTokenSchema });
   const providerSetupError = (reply: FastifyReply, error: unknown) => {
@@ -1843,6 +1854,48 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     }
   });
   app.post("/api/knowledge/providers/managed/reindex/:jobId/complete", { onRequest: [app.authenticate] }, async (request, reply) => { if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" }); try { return reply.send({ job: completeVerifiedEngineReindex(getKnowledgeStore(), String((request.params as { jobId: string }).jobId), request.user.id) }); } catch (error) { return sendError(reply, error, 404); } });
+
+  app.get("/api/knowledge/operations/intake", { onRequest: [app.authenticate] }, async (request, reply) => {
+    if (!intakeAccess.isAdmin(request.user.id)) return reply.status(403).send({error:"Administrator access is required"});
+    return reply.header("Cache-Control","no-store").send(intakeOverview(getKnowledgeStore()));
+  });
+  app.put("/api/knowledge/operations/intake", { onRequest: [app.authenticate] }, async (request, reply) => {
+    if (!intakeAccess.isAdmin(request.user.id)) return reply.status(403).send({error:"Administrator access is required"});
+    const body = z.object({purpose:z.enum(["candidate_llm","vision_llm"]),providerId:z.string().trim().min(1).max(200).nullable(),
+      automatic:z.boolean(),confirm:z.literal(true)}).strict().safeParse(request.body);
+    if (!body.success) return reply.status(400).send({error:"Confirm the provider and automatic processing settings"});
+    try { return reply.send(configureIntake(getKnowledgeStore(),request.user.id,body.data)); }
+    catch (error) { return sendError(reply,error,400); }
+  });
+  const selection = z.object({source:z.enum(["legacy","observations","images"]),projectId:z.string().trim().min(1).max(200).optional(),
+    limit:z.number().int().min(1).max(25),version:z.string().trim().min(1).max(100).optional(),retryFailed:z.boolean().optional()}).strict();
+  for (const step of ["preview","queue"] as const) {
+    app.post(`/api/knowledge/operations/intake/${step}`, { onRequest: [app.authenticate] }, async (request, reply) => {
+      const actor = request.user.id;
+      if (!intakeAccess.isAdmin(actor)) return reply.status(403).send({error:"Administrator access is required"});
+      const body = z.object({selection,token:z.string().regex(/^[0-9a-f]{64}$/).optional(),confirm:z.literal(true).optional()}).strict().safeParse(request.body);
+      if (!body.success) return reply.status(400).send({error:"Invalid batch selection"});
+      const {selection:query,token,confirm} = body.data;
+      const images = query.source === "images";
+      if (images ? !!query.projectId : !!query.version) return reply.status(400).send({error:"Invalid scope for this source"});
+      if (query.projectId && !intakeAccess.canRead(actor,query.projectId)) return reply.status(403).send({error:"Project access is required"});
+      const store = intakeStore(getKnowledgeStore(),intakeAccess);
+      reply.header("Cache-Control","no-store");
+      try {
+        if (step==="preview") return reply.send((images ? scanVision : scanMemory)(store,actor,query));
+        if (!confirm || !token) return reply.status(400).send({error:"Preview and confirm the batch first"});
+        return reply.status(202).send((images ? queueVision : queueMemory)(store,actor,query,token));
+      } catch (error) { return sendError(reply,error,409); }
+    });
+  }
+  app.post("/api/knowledge/confirmed-memories/:id/generalize", { onRequest:[app.authenticate] }, async (request,reply) => {
+    if (!request.user.isAdmin || !intakeAccess.isAdmin(request.user.id)) return reply.status(403).send({error:"Administrator access is required"});
+    const body = z.object({title:z.string().trim().min(1).max(300),statement:z.string().trim().min(1).max(8000),redacted:z.literal(true)}).strict().safeParse(request.body);
+    if (!body.success) return reply.status(400).send({error:"Confirm a sanitized title and statement"});
+    try { return reply.send({submission:proposeGeneralization(getKnowledgeStore(),webMemoryAccess(request.user),
+      (request.params as {id:string}).id,body.data.title,body.data.statement)}); }
+    catch (error) { return sendError(reply,error,400); }
+  });
 
   app.get("/api/knowledge/candidate-insights", { onRequest: [app.authenticate] }, async (request, reply) => {
     const query = request.query as Record<string, unknown>;

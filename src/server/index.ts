@@ -27,6 +27,7 @@ import { knowledgeEngineRoutes } from "./routes/knowledge-engine.js";
 import { getEngineManager } from "../knowledge/engine-service.js";
 import { createEngineStartupReconciler } from "./knowledge-engine-startup.js";
 import { startCandidateInsightDispatcher } from "../knowledge/candidate-dispatch.js";
+import { intakeAccess } from "./intake-access.js";
 import { knowledgeRoutes } from "./routes/knowledge.js";
 import { requireJwtSecret } from "../shared/auth-secret.js";
 import { getKnowledgeStore } from "./knowledge-context.js";
@@ -158,7 +159,7 @@ const engineStartup = createEngineStartupReconciler({
     ? "Knowledge engine startup reconciliation exhausted; inspect Relay provider configuration"
     : "Knowledge engine startup reconciliation will retry"),
 });
-const candidateDispatcher = startCandidateInsightDispatcher(() => getKnowledgeStore(), {onError:()=>app.log.warn("Candidate worker cycle failed; queued work remains durable")});
+const candidateDispatcher = startCandidateInsightDispatcher(() => getKnowledgeStore(), {intake:intakeAccess,onError:()=>app.log.warn("Candidate worker cycle failed; queued work remains durable")});
 app.addHook("onClose", async () => { await candidateDispatcher.stop(); await engineStartup.stop(); });
 await app.listen({ port, host });
 void engineStartup.start();

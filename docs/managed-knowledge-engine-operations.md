@@ -84,7 +84,7 @@ The public Knowledge MCP surface consists of `knowledge_search`, `knowledge_get`
 
 ## Durable Candidate jobs
 
-The legacy Candidate dispatcher remains available only for explicitly requested backend jobs and historical data. Normal tool events do not enqueue candidates or invoke a model. Local agents submit curated experiences with `memory_capture`; administrators review them in the Memory page. See [Knowledge access and migration](knowledge-access.md).
+The web worker processes administrator-approved historical batches and optional extraction for new work. Automatic intake is disabled by default. Capture records observations and evidence without making model requests. Local agents can submit curated lessons through `memory_capture` even without a model. Every publication requires human review. See [Knowledge access and migration](knowledge-access.md).
 
 A worker claims a bounded lease and heartbeats it; model calls run outside SQLite write transactions. A persisted result can recover without another model call. If a process disappears after a remote call but before persistence, an expired uncertain job is failed for explicit reviewer retry. It cannot guarantee exactly-once model billing. Capture/outbox/dead-letter paths remain independent and must be covered by their own deployment acceptance.
 

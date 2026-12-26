@@ -16,6 +16,9 @@ export interface ConfirmedMemorySource {
 export interface ConfirmedMemoryScope {
   projectId: string;
   environment?: string;
+  sampleManagerVersion?: string;
+  solution?: string;
+  module?: string;
   scopeType: "project" | "environment" | "organization" | "global" | "system";
   scopeKey: string;
   visibility: "private" | "project" | "organization" | "global";

@@ -20,7 +20,10 @@ export function listLegacyCandidatesForReview(store:KnowledgeStore,access:Memory
     (SELECT r.action FROM knowledge_legacy_candidate_reviews r WHERE r.candidate_id=d.id ORDER BY r.rowid DESC LIMIT 1) AS review_action,
     (SELECT r.memory_id FROM knowledge_legacy_candidate_reviews r WHERE r.candidate_id=d.id ORDER BY r.rowid DESC LIMIT 1) AS memory_id,
     (SELECT r.reason FROM knowledge_legacy_candidate_reviews r WHERE r.candidate_id=d.id ORDER BY r.rowid DESC LIMIT 1) AS review_reason
-    FROM knowledge_documents d JOIN knowledge_candidates c ON c.id=d.id WHERE d.kind='candidate' ORDER BY d.updated_at DESC,d.id LIMIT ? OFFSET ?`).all(limit,offset) as Row[];
+    FROM knowledge_documents d JOIN knowledge_candidates c ON c.id=d.id WHERE d.kind='candidate'
+    AND NOT EXISTS (SELECT 1 FROM knowledge_memory_intake i JOIN knowledge_candidate_insight_jobs j ON j.id=i.job_id
+      WHERE i.source_key='legacy:'||c.id AND j.status<>'failed')
+    ORDER BY d.updated_at DESC,d.id LIMIT ? OFFSET ?`).all(limit,offset) as Row[];
   return rows.map(row=>({id:String(row.id),title:String(row.title),statement:String(row.body),projectId:row.project_id ?? undefined,environment:row.environment ?? undefined,
     candidateType:row.candidate_type,evidenceRefs:evidenceRefs(store,row),status:row.review_action ?? "pending",memoryId:row.memory_id ?? undefined,reviewReason:row.review_reason ?? undefined,createdAt:row.created_at,updatedAt:row.updated_at}));
 }
@@ -29,6 +32,8 @@ export function reviewLegacyCandidate(store:KnowledgeStore,access:MemoryAccess,i
   if(!input.reason.trim()) throw new Error("Review reason is required");
   return store.db.transaction(() => {
     const row=load(store,input.id); if(!row) throw new Error("Historical candidate not found");
+    if (store.db.prepare(`SELECT 1 FROM knowledge_memory_intake m JOIN knowledge_candidate_insight_jobs j ON j.id=m.job_id
+      WHERE m.source_key=? AND j.status<>'failed'`).get("legacy:"+input.id)) throw new Error("Review the extracted candidate instead");
     const previous=store.db.prepare("SELECT action,memory_id,submission_id FROM knowledge_legacy_candidate_reviews WHERE candidate_id=? ORDER BY rowid DESC LIMIT 1").get(input.id) as Row|undefined;
     if(previous && ["approve","reject"].includes(String(previous.action))) throw new Error("Historical candidate has already been reviewed");
     const projectId=row.project_id ? String(row.project_id) : undefined;

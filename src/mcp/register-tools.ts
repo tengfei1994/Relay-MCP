@@ -65,7 +65,7 @@ export function registerToolsForUser(user: McpUser, dependencies: ToolRegistrati
   const server = dependencies.server ?? new McpServer({
     name: "remote-ops",
     version: RELAY_MCP_VERSION,
-  });
+  }, { instructions: "For SampleManager bids and URS use the samplemanager-bid-urs prompt. Check version-specific knowledge_search and confirmed memory_search separately. After verified work, use memory_capture with write access for a reusable project lesson or an actual reuse receipt. Never submit routine logs, credentials or private reasoning." });
 
   const livePrincipal = (): McpUser & { permission: McpTokenPermission } => {
     const fallbackPermission: McpTokenPermission = user.permission === undefined

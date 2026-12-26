@@ -29,7 +29,8 @@ export function ImagePreview({ id, image, admin, onDescribed }: {
     void api.productImagePreview(id, image.imageId).then(blob => {
       if (active) { objectUrl = URL.createObjectURL(blob); setUrl(objectUrl); }
     }).catch(() => { if (active) setError("This preview is unavailable."); });
-    if (admin) void api.knowledgeManagedProviders().then(({ providers }) => {
+    if (admin) void api.knowledgeManagedProviders().then(({providers,visionProviderId}) => {
+      if (active) setProvider(visionProviderId ?? "");
       if (active) setProviders(providers.filter((item): item is {id: string; modelId: string} =>
         !!item && typeof item === "object" && "kind" in item && item.kind === "vision_llm" &&
         "status" in item && item.status === "ready" && "id" in item && typeof item.id === "string" &&

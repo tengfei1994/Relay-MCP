@@ -112,14 +112,16 @@ export class CandidateInsightWorker {
   private readonly leaseMs: number;
   private readonly retryBaseMs: number;
   private stopped = false;
+  private readonly allowIntake: boolean;
   private running?: Promise<CandidateInsightWorkerResult>;
 
   constructor(
     private readonly store: KnowledgeStore,
     private readonly compiler: Pick<CandidateInsightCompiler, "compile"> | ((job:CandidateInsightJob)=>Pick<CandidateInsightCompiler,"compile">),
-    options: { clock?: () => Date; maxAttempts?: number; leaseMs?: number; retryBaseMs?: number } = {},
+    options: { clock?: () => Date; maxAttempts?: number; leaseMs?: number; retryBaseMs?: number; allowIntake?: boolean } = {},
   ) {
     this.clock = options.clock ?? (() => new Date());
+    this.allowIntake = !!options.allowIntake;
     this.maxAttempts = Number.isFinite(options.maxAttempts) ? Math.max(1, Math.min(20, Math.trunc(options.maxAttempts!))) : DEFAULT_MAX_ATTEMPTS;
     this.leaseMs = Math.max(100, Math.min(600_000, options.leaseMs ?? 90_000));
     this.retryBaseMs = Math.max(0, Math.min(60_000, options.retryBaseMs ?? 1_000));
@@ -146,6 +148,7 @@ export class CandidateInsightWorker {
         this.store.audit({actorId:job.actorId,action:"candidate_insight_job.recovered",entityType:"candidate_insight_job",entityId:job.id,details:{outcome:saved?"done":"failed",reason:saved?"persisted_result":"interrupted_uncertain_retry_required"}});
       }
       const row=this.store.db.prepare(`SELECT j.* FROM knowledge_candidate_insight_jobs j WHERE j.status='queued' AND j.claim_token IS NULL
+        ${this.allowIntake ? "" : "AND NOT EXISTS(SELECT 1 FROM knowledge_memory_intake m WHERE m.job_id=j.id)"}
         AND (j.available_at IS NULL OR j.available_at<=?) AND j.id NOT IN (SELECT value FROM json_each(?))
         AND NOT EXISTS (SELECT 1 FROM knowledge_candidate_insight_jobs busy WHERE busy.work_session_id=j.work_session_id AND busy.status='queued' AND busy.claim_token IS NOT NULL)
         ORDER BY j.created_at,j.id LIMIT 1`).get(now,JSON.stringify(exclude)) as Record<string,unknown>|undefined;

@@ -780,7 +780,7 @@
     },
     {
       "name": "memory_capture",
-      "description": "Submit a carefully selected reusable experience for administrator review, or check your submission status. Submit only after local investigation; do not upload routine calls, hidden reasoning, or credentials.",
+      "description": "After verification submit one reusable project lesson for administrator review. Include scope, outcome, limitations, safe citations and a stable key. Avoid routine calls, hidden reasoning and credentials. Use status with the submission id, or reuse with an applied Memory id and a stable key per actual use.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -788,7 +788,8 @@
             "type": "string",
             "enum": [
               "submit",
-              "status"
+              "status",
+              "reuse"
             ]
           },
           "id": {

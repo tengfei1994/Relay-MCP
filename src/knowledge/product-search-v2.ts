@@ -1,6 +1,6 @@
 import type { KnowledgeStore } from "./store.js";
 import { MigrationController } from "./migration-control.js";
-import { tokenize } from "./providers.js";
+import { localProductMatches } from "./product-search-local.js";
 import { managedControlPlane } from "./engine-service.js";
 import { WeKnoraError, type WeKnoraClient, type WeKnoraReferenceMetadata, type WeKnoraSourceLocator } from "./weknora.js";
 import { productImageLookup, type ImageSelection } from "./product-images.js";
@@ -61,22 +61,14 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
   const limit = Math.max(1, Math.min(100, Math.trunc(input.limit ?? 10)));
   const images = input.imageMode === "refs" ? productImageLookup(store) : undefined;
   if (new MigrationController(store).activeProductProvider() === "relay_local") {
-    const tokens = tokenize(query).slice(0, 32);
-    if (!tokens.length) return { references: [], provider: "relay_local" };
-    const where = ["knowledge_product_chunk_fts MATCH ?", "d.kind='product_document'", "d.lifecycle IN ('approved','verified')", "classification.classification='product'"];
-    const params: unknown[] = [tokens.map(token => `"${token.replaceAll('"', '""')}"`).join(" OR ")];
-    for (const [column, value] of [["d.samplemanager_version", input.productVersion], ["d.solution", input.solution], ["d.module", input.module], ["p.language", input.language]] as const) if (value) { where.push(`${column}=?`); params.push(value); }
-    const rows = store.db.prepare(`SELECT d.id AS document_id,c.id AS chunk_id,c.content,c.ordinal,d.title,d.samplemanager_version,d.solution,d.module,d.source_locator,d.source_sha256,p.language,p.source_path,bm25(knowledge_product_chunk_fts) AS rank
-      FROM knowledge_product_chunk_fts JOIN knowledge_documents d ON d.id=knowledge_product_chunk_fts.document_id
-      JOIN knowledge_chunks c ON c.id=knowledge_product_chunk_fts.chunk_id AND c.document_id=d.id AND c.content=knowledge_product_chunk_fts.body
-      JOIN knowledge_product_documents p ON p.id=d.id JOIN knowledge_product_classifications classification ON classification.document_id=d.id
-      WHERE ${where.join(" AND ")} ORDER BY rank,d.id,c.ordinal LIMIT ?`).all(...params, limit) as Row[];
-    return { provider: "relay_local", references: rows.map(row => ({
+    // Read all candidate lists and their verified figures from one snapshot.
+    const rows = store.db.transaction(() => localProductMatches(store, input, images))();
+    return { provider: "relay_local", references: rows.slice(0, limit).map(({ row, score, figures }) => ({
       documentId: row.document_id, chunkId: row.chunk_id, title: row.title, snippet: row.content, version: row.samplemanager_version,
       solution: row.solution, module: row.module, language: row.language, sourceLocator: publicSourceLocation(row.source_locator),
       sourcePath: publicSourceLocation(row.source_path), sourceSha256: row.source_sha256, ordinal:row.ordinal,
-      citation:{ documentId:row.document_id, chunkId:row.chunk_id, ordinal:row.ordinal, sourceLocator:publicSourceLocation(row.source_locator) }, score: row.rank,
-      ...images?.({ documentId: String(row.document_id), chunk: String(row.content), ordinal: Number(row.ordinal) }, {}, 3),
+      citation:{ documentId:row.document_id, chunkId:row.chunk_id, ordinal:row.ordinal, sourceLocator:publicSourceLocation(row.source_locator) }, score,
+      ...figures,
     })) };
   }
   const control = await engine(async () => activeControl(store, injected)), rows = engineRows(store, control.knowledgeBaseId, input);
@@ -100,7 +92,7 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
     references.push({ provider:"weknora" as const, documentId, externalDocumentId:ref.documentId, chunkId:ref.chunkId,
       ...sourceMetadata(row), snippet:chunk.content, sourceLocators:chunk.sourceLocators, score:ref.score, retrievalRunId:result.retrievalRunId,
       citation:{documentId,chunkId:ref.chunkId,sourceLocators:chunk.sourceLocators},
-      ...images?.({ documentId, chunk: chunk.content, engine: imageSource(row, chunk.sourceLocators) }, {}, 3) });
+      ...images?.({ documentId, chunk: chunk.content, engine: imageSource(row, chunk.sourceLocators) }, {}, { limit: 3 }) });
   }
   // Publication/classification may change while waiting for the engine.
   const current = new Map(engineRows(store, control.knowledgeBaseId, input).map(row => [String(row.external_document_id), row]));

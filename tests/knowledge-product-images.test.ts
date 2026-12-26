@@ -24,6 +24,84 @@ function fixture(t: TestContext) {
   return { root, docs, store, publish };
 }
 
+test("illustrated help survives crowded API and heading results without hijacking developer queries", async t => {
+  const { docs, store, publish } = fixture(t);
+  writeFileSync(join(docs, "dialog.png"), await picture(1024, 680).png().toBuffer());
+  // More than the maximum page of genuine but unhelpful, short API hits.
+  const sections = (heading: string) => Array.from({ length: 160 }, (_, i) => "## " + heading + " " + i).join("\n");
+  writeFileSync(join(docs, "api.md"), "# Vendor.Server.Workflow Namespace\n" + sections("Workflow Designer"));
+  writeFileSync(join(docs, "unrelated.md"), "# Report Designer\n![Report Designer](dialog.png)");
+  writeFileSync(join(docs, "guide.md"), "# Creating the Workflow\n" + sections("Details") +
+    "\n## Setup\nOpen the Workflow page and configure these steps. ![Workflow settings](dialog.png)");
+  const result = importKnowledgeProducts(store, { root: docs, sampleManagerVersion: "21.3" });
+  assert.equal(result.imported, 3);
+  result.documents.forEach(publish);
+  const input = { query: "Workflow Designer", productVersion: "21.3", imageMode: "refs" as const };
+  const top = (await searchPublicProductChunks(store, { ...input, limit: 1 })).references[0];
+  assert.equal(top.title, "Creating the Workflow");
+  assert.match(String(top.snippet), /configure these steps/);
+  assert.deepEqual(top.images?.map(image => [image.relation, image.width]), [["inline", 1024]]);
+  const page = (await searchPublicProductChunks(store, { ...input, limit: 100 })).references;
+  assert.equal(page.length, 100);
+  assert.deepEqual(page[0], top);
+  assert.equal(new Set(page.map(row => row.chunkId)).size, 100);
+  assert.ok(page.every((row, i) => !i || Number(row.score) >= Number(page[i - 1].score)));
+  for (const query of ["Vendor.Server.Workflow", "Workflow Namespace", "Report Designer"]) {
+    const found = await searchPublicProductChunks(store, { ...input, query, limit: 1 });
+    assert.equal(found.references[0]?.title, query === "Report Designer" ? query : "Vendor.Server.Workflow Namespace");
+  }
+  const plain = await searchPublicProductChunks(store, { query: input.query, limit: 1 });
+  assert.equal(plain.references[0].title, "Creating the Workflow");
+  assert.equal("images" in plain.references[0], false);
+});
+
+test("local image ranking respects publication, filters and current source validity in every candidate pool", async t => {
+  const { docs, store, publish } = fixture(t);
+  writeFileSync(join(docs, "dialog.png"), await picture(860, 600).png().toBuffer());
+  writeFileSync(join(docs, "guide.md"), "# Pump Setup\n## Steps\nPump setup guide. ![Pump](dialog.png)");
+  const options = { root: docs, module: "pump", solution: "lims", language: "en" };
+  const [id] = importKnowledgeProducts(store, { ...options, sampleManagerVersion: "21.3" }).documents;
+  const [other] = importKnowledgeProducts(store, { ...options, sampleManagerVersion: "21.1" }).documents;
+  publish(other);
+  const input = { query: "Pump Setup", imageMode: "refs" as const, productVersion: "21.3" };
+  const search = async (overrides = {}) => (await searchPublicProductChunks(store, { ...input, ...overrides })).references;
+  assert.deepEqual(await search(), []);
+  publish(id);
+  const [first] = await search({ module: "pump", solution: "lims", language: "en" });
+  assert.equal(first.documentId, id);
+  assert.equal(first.images?.length, 1);
+  for (const excluded of [{ module: "other" }, { solution: "other" }, { language: "other" }]) {
+    assert.deepEqual(await search(excluded), []);
+  }
+  store.db.prepare("UPDATE knowledge_product_images SET body_sha256='stale' WHERE document_id=?").run(id);
+  assert.ok((await search()).every(hit => hit.images?.length === 0));
+  store.db.prepare("UPDATE knowledge_product_chunk_fts SET body='Pump Setup stale' WHERE chunk_id=?").run(first.chunkId);
+  assert.ok((await search()).every(hit => hit.chunkId !== first.chunkId));
+  store.db.prepare("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id=?").run(id);
+  assert.deepEqual(await search(), []);
+});
+
+test("an exact title beats partial illustrated matches and search prefers screenshots without reordering reads", async t => {
+  const { docs, store, publish } = fixture(t);
+  for (const size of [96, 120, 140, 800, 700]) {
+    writeFileSync(join(docs, size + ".png"), await picture(size, size).png().toBuffer());
+  }
+  writeFileSync(join(docs, "title.md"), "# Spectrometer Setup\nFollow the instructions.");
+  writeFileSync(join(docs, "gallery.md"), "# Spectrometer\n" + [96, 120, 140, 800]
+    .map(size => "![Toolbar](" + size + ".png)").join(" ") + " ![Spectrometer](700.png)");
+  const result = importKnowledgeProducts(store, { root: docs, sampleManagerVersion: "21.3" });
+  result.documents.forEach(publish);
+  const { references } = await searchPublicProductChunks(store, { query: "Spectrometer Setup", imageMode: "refs" });
+  assert.equal(references[0].title, "Spectrometer Setup");
+  assert.deepEqual(references[0].images, []);
+  assert.equal(references[1].imageCount, 5);
+  assert.deepEqual(references[1].images?.map(image => image.width), [700, 800, 96]);
+  const doc = await readPublicProduct(store, { documentId: String(references[1].documentId), imageMode: "refs" });
+  assert.deepEqual(doc.images?.map(image => image.width), [96, 120, 140, 800, 700]);
+  const empty = await searchPublicProductChunks(store, { query: "... - /", imageMode: "refs" });
+  assert.deepEqual(empty.references, []);
+});
+
 test("PNG preserves bounded all-zero padding from legacy ZIPs and rejects other trailing data", async t => {
   const { docs, store, publish } = fixture(t);
   const raw = await picture(144).png().toBuffer();

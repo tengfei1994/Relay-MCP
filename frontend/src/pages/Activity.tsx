@@ -129,12 +129,12 @@ function RecentFileActivity({ project }: { project?: { id: number; name: string 
 
 export default function ActivityPage() {
   const [query] = useSearchParams();
-  const history = query.get("view") === "history";
+  const history = query.get("view") !== "jobs" && !query.has("job");
   return (
     <AppPageFrame variant="standard">
-      <PageHeader title="Activity" description="Work sessions and job history" />
+      {history && <PageHeader title="Activity" description="Work sessions and recent file changes" />}
       <nav className="shell-page-tabs mb-4" aria-label="Activity view">
-        <Link to="/activity" className={`shell-page-tab${history ? "" : " active"}`} aria-current={!history ? "page" : undefined}>Jobs</Link>
+        <Link to="/activity?view=jobs" className={`shell-page-tab${history ? "" : " active"}`} aria-current={!history ? "page" : undefined}>Jobs</Link>
         <Link to="/activity?view=history" className={`shell-page-tab${history ? " active" : ""}`} aria-current={history ? "page" : undefined}>Sessions &amp; files</Link>
       </nav>
       {history ? <ActivityHistory /> : <JobsPage embedded />}

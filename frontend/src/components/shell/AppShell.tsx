@@ -7,7 +7,7 @@ import { RelayHealthProvider } from "../../context/RelayHealth";
 import { ContextRail } from "./ContextRail";
 import { KnowledgeSectionNav } from "./KnowledgeSectionNav";
 import { TopBar } from "./TopBar";
-import { primaryNavigation, matchesPath } from "./navigation";
+import { primaryNavigation, matchesPath, routeLabel } from "./navigation";
 import "./shell.css";
 
 function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
@@ -31,6 +31,14 @@ function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
 
 function ShellContent() {
   const location = useLocation();
+  const { user } = useAuth();
+  const path = location.pathname.replace(/\/+$/, "");
+  const label = routeLabel(path, location.search);
+  const noAdmin = !user?.isAdmin && matchesPath(path, "/knowledge/operations");
+  const noDocs = !user?.isAdmin && !user?.knowledgeEnabled && matchesPath(path, "/knowledge/product-docs");
+  const needsHeading = matchesPath(path, "/knowledge") && path !== "/knowledge/memory" &&
+    !matchesPath(path, "/knowledge/product-docs") && (path !== "/knowledge" || (!user?.isAdmin && !user?.knowledgeEnabled));
+  useEffect(() => { document.title = label + " · Relay MCP"; }, [label]);
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem("relay.sidebarCollapsed") === "1"; }
     catch { return false; }
@@ -53,7 +61,7 @@ function ShellContent() {
   }, [location.pathname, location.search]);
 
   useEffect(() => {
-    const wide = matchMedia("(min-width: 761px)");
+    const wide = matchMedia("(min-width: 960px)");
     const closeOnDesktop = () => { if (wide.matches) closeDrawer(); };
     wide.addEventListener("change", closeOnDesktop);
     return () => wide.removeEventListener("change", closeOnDesktop);
@@ -76,7 +84,16 @@ function ShellContent() {
         <TopBar openNavigation={openDrawer} />
         {matchesPath(location.pathname, "/knowledge") && <KnowledgeSectionNav />}
         <main id="main" tabIndex={-1}>
+          {noAdmin || noDocs ? (
+            <section className="app-page-frame app-page-frame-standard space-y-4">
+              <h1 className="text-2xl font-semibold">{noAdmin ? "Administrator access required" : "Product Knowledge is off"}</h1>
+              <p className="text-muted">{noAdmin ? "Only Relay administrators can manage knowledge operations." : "Ask your Relay administrator to enable Knowledge for your account."}</p>
+              <Link className="ui-button ui-button-primary" to={noDocs || !user?.knowledgeEnabled ? "/workspace" : "/knowledge"}>Back to {noDocs || !user?.knowledgeEnabled ? "workspace" : "Knowledge"}</Link>
+            </section>
+          ) : <>
+          {needsHeading && <h1 className="sr-only">{label}</h1>}
           <Suspense fallback={<p className="p-5 text-muted" role="status">Loading page…</p>}><Outlet /></Suspense>
+          </> }
         </main>
       </div>
       <dialog id="shell-mobile-navigation" ref={drawer} className="shell-mobile-panel" aria-label="Console navigation" onClick={(event) => {

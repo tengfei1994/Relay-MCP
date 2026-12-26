@@ -121,16 +121,18 @@ export default function KnowledgeOverview() {
     }));
     const options = { signal: controller.signal };
     const work: Promise<unknown>[] = [
+      api.productDocumentsList({ limit: 1, countOnly: "true" }, options).then(result => update(current => ({ ...current, productDocumentCount: pageTotal(result) }))),
+      api.memorySubmissions(0, "pending", 1, options).then(result => setQueue(0, result.page?.total)),
+    ];
+    if (isAdmin) work.push(
       api.knowledgeOperationsCapture(options).then(result => update(current => ({ ...current, capture: captureData(result) }))),
       api.knowledgeOperationsIndex(options).then(result => update(current => ({ ...current, index: indexData(result), indexState: "ready" })))
         .catch(() => update(current => ({ ...current, indexState: "error" }))),
-      api.productDocumentsList({ limit: 1, countOnly: "true" }, options).then(result => update(current => ({ ...current, productDocumentCount: pageTotal(result) }))),
-      api.memorySubmissions(0, "pending", 1, options).then(result => setQueue(0, result.page?.total)),
       api.knowledgeOperationsIngestRuns(8, options).then(result => {
         const runs = runList(result);
         update(current => ({ ...current, runs, runsState: runs ? "ready" : "error" }));
       }).catch(() => update(current => ({ ...current, runsState: "error" }))),
-    ];
+    );
     if (isAdmin) for (const [index, status] of ([ [1, "draft"], [2, "edited"] ] as const)) {
       work.push(api.knowledgeCandidateInsights(projectId, { status, limit: 101 }, options).then(result => setQueue(index, result.insights.length === 101 ? "100+" : result.insights.length)));
     }
@@ -163,7 +165,7 @@ export default function KnowledgeOverview() {
       />
       {scopeError && <p className="mb-3 text-sm text-coral" role="status">Project data is unavailable. Account-level Knowledge is shown below.</p>}
       <section className="knowledge-summary" aria-label="Knowledge overview">
-        <div className="knowledge-summary-index">
+        {isAdmin && <div className="knowledge-summary-index">
           <div className="knowledge-summary-section-heading"><h2>Index coverage</h2>
             <strong data-index={statusLabel.toLowerCase()} role="status">{statusLabel}</strong>
           </div>
@@ -174,7 +176,7 @@ export default function KnowledgeOverview() {
               {index.stale && <Link className="section-link" to="/knowledge/operations/index">View index controls</Link>}
             </>
           ) : <p>Index coverage could not be checked. Use Refresh to try again.</p>}
-        </div>
+        </div>}
         <div className="knowledge-summary-attention">
           <div className="knowledge-summary-section-heading"><h2>Review queues</h2></div>
           {current ? <AttentionList reviewQueues={current.reviewQueues} unlinkedEvidence={current.unlinkedEvidence} failedRuns={failedRuns} isAdmin={isAdmin} />
@@ -183,14 +185,15 @@ export default function KnowledgeOverview() {
         <nav className="knowledge-summary-links" aria-label="Knowledge sections">
           <Link to="/knowledge/product-docs">Product docs{current?.productDocumentCount !== undefined ? " (" + current.productDocumentCount + ")" : ""}</Link>
           <Link to="/knowledge/memory">Memory</Link>
-          <Link to="/knowledge/operations/capture">Capture · {captureStatus}</Link>
+          {isAdmin ? <Link to="/knowledge/operations/capture">Capture · {captureStatus}</Link>
+            : <Link to="/knowledge/product-docs/search">Search passages</Link>}
         </nav>
-        <div className="knowledge-summary-ingest">
+        {isAdmin && <div className="knowledge-summary-ingest">
           <div className="knowledge-summary-section-heading"><h2>Recent ingest runs</h2><Link className="section-link" to="/knowledge/operations/ingest">View all</Link></div>
           {current?.runsState === "error"
             ? <p role="status">Ingest history is unavailable. Use Refresh to try again.</p>
             : <IngestRunList runs={current?.runs ?? []} loading={!current || current.runsState === "loading"} isAdmin={isAdmin} />}
-        </div>
+        </div>}
       </section>
     </StandardPage>
   );

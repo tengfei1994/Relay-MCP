@@ -38,15 +38,20 @@ function FlowPreview({ accountId }: { accountId?: number }) {
     <section className="landing-flow" id="how" aria-labelledby="flow-title">
       <h2 id="flow-title">How a request moves through Relay</h2>
       <div className="landing-flow-buttons" role="group" aria-label="Request steps">
+        <svg className="relay-path" viewBox="0 0 300 12" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 6H300" stroke="currentColor" strokeWidth="2" />
+          <path className="relay-progress" d="M0 6H300" stroke="currentColor" strokeWidth="3"
+            strokeDasharray="300" strokeDashoffset={300 - stage * 100} />
+        </svg>
         {stages.map(({ label, icon: Icon }, index) => (
-          <button key={label} type="button" aria-pressed={index === stage} aria-controls="flow-detail" onClick={() => setStage(index)}>
-            <Icon size={19} aria-hidden="true" />{label}
+          <button key={label} type="button" data-complete={index < stage} aria-pressed={index === stage} aria-controls="flow-detail" onClick={() => setStage(index)}>
+            <span><Icon size={19} aria-hidden="true" /></span>{label}
           </button>
         ))}
       </div>
       <dl className="landing-flow-detail" id="flow-detail" aria-live="polite">
         <div><dt>Input</dt><dd>{detail.input}</dd></div>
-        <div><dt>What Relay does</dt><dd>{detail.process}</dd></div>
+        <div><dt>What Relay does</dt><dd key={stage}>{detail.process}</dd></div>
         <div><dt>Output</dt><dd>{detail.output}</dd></div>
       </dl>
       {recent && recent.accountId === accountId && (
@@ -81,7 +86,7 @@ export default function Landing() {
       <main id="main" tabIndex={-1}>
         <div className="landing-wrap landing-hero">
           <div className="landing-intro">
-            <h1>Connect your agent.<br />Keep the context.</h1>
+            <h1>Connect your agent. <br />Keep the context.</h1>
             <p>Give your MCP client scoped access to project files, connected agents and reviewed knowledge through one Relay endpoint.</p>
             <div className="landing-hero-actions">
               {user ? <Link className="landing-action landing-primary" to={destination}>{action}<ArrowRight size={16} aria-hidden="true" /></Link>

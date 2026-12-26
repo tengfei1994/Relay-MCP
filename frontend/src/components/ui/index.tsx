@@ -193,7 +193,7 @@ function useFocusTrap(open: boolean, containerRef: RefObject<HTMLElement>, onClo
     previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const container = containerRef.current;
     const existingFocus = document.activeElement instanceof HTMLElement && container?.contains(document.activeElement) ? document.activeElement : null;
-    const focusTarget = existingFocus ?? (container ? focusableElements(container)[0] ?? container : null);
+    const focusTarget = existingFocus ?? container?.querySelector<HTMLElement>('[data-initial-focus="true"]') ?? (container ? focusableElements(container)[0] ?? container : null);
     const frame = requestAnimationFrame(() => focusTarget?.focus());
     const onKeyDown = (event: KeyboardEvent) => {
       if (focusTrapStack[focusTrapStack.length - 1] !== containerRef) return;
@@ -262,7 +262,9 @@ export function Drawer({ open, onClose, title, description, children, footer, bu
     const panel = panelRef.current;
     panel?.focus();
     return () => {
-      if (panel?.contains(document.activeElement) && trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
+      // React can remove the panel before cleanup, leaving focus on the body.
+      const focus = document.activeElement;
+      if ((focus === document.body || panel?.contains(focus)) && trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
     };
   }, [open, inline]);
   if (!inline) {

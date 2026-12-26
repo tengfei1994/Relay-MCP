@@ -31,7 +31,7 @@
 .ui-spinner { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: ui-spin .8s linear infinite; }
 .ui-icon-button { width: 40px; min-height: 40px; padding: 0; }
 .ui-field { display: grid; gap: 7px; }
-.ui-field-label { color: var(--ui-fg); font-size: 12px; font-weight: 500; line-height: 1.3; }
+.ui-field-label { color: var(--ui-fg); font-size: 13px; font-weight: 500; line-height: 1.3; }
 .ui-field-hint, .ui-field-error { font-size: 12px; line-height: 1.5; }
 .ui-field-hint { color: var(--ui-muted); }
 .ui-field-error { color: var(--ui-coral); }
@@ -92,7 +92,7 @@ textarea.ui-control { height: auto; min-height: 96px; padding-top: 9px; padding-
 .ui-dialog-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .ui-dialog-header-copy { min-width: 0; }
 .ui-dialog-close { flex: 0 0 auto; margin: -8px -8px 0 0; }
-.ui-dialog-title { margin: 0; color: var(--ui-fg); font: 600 22px/1.25 var(--font-display, sans-serif); text-wrap: balance; }
+.ui-dialog-title { overflow-wrap: anywhere; margin: 0; color: var(--ui-fg); font: 600 22px/1.25 var(--font-display, sans-serif); text-wrap: balance; }
 .ui-dialog-description { margin: 8px 0 0; color: var(--ui-muted); font-size: 14px; overflow-wrap: anywhere; }
 .ui-dialog-body { margin-top: 20px; }
 .ui-dialog-footer { display: flex; justify-content: flex-end; gap: 12px; margin-top: 24px; }
@@ -144,7 +144,7 @@ textarea.ui-control { height: auto; min-height: 96px; padding-top: 9px; padding-
 @keyframes ui-popover-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes ui-pulse { from { opacity: .5; } to { opacity: 1; } }
 @media (max-width: 700px) {
-  .ui-page-header { flex-direction: column; }
+  .ui-page-header { flex-direction: column; align-items: stretch; gap: 14px; }
   .ui-page-header-actions { justify-content: flex-start; }
   .ui-data-table thead { display: none; }
   .ui-data-table table, .ui-data-table tbody, .ui-data-table tr, .ui-data-table td { display: block; }

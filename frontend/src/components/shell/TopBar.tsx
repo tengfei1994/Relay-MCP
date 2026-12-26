@@ -1,12 +1,15 @@
-import { Menu } from "lucide-react";
+import { CircleCheck, CircleAlert, CircleDashed, WifiOff, Menu } from "lucide-react";
 import { useRelayHealth, healthLabels } from "../../context/RelayHealth";
 import { useProjectScope } from "../../context/ProjectScope";
 import { Combobox } from "../ui";
+import { ProjectPicker } from "./ProjectPicker";
+import { CommandPalette } from "./CommandPalette";
 import { UserMenu } from "./UserMenu";
 
 export function TopBar({ openNavigation }: { openNavigation: () => void }) {
   const { projects, projectId, setProjectId, loading, error } = useProjectScope();
   const health = useRelayHealth();
+  const HealthIcon = { healthy: CircleCheck, degraded: CircleAlert, offline: WifiOff, checking: CircleDashed }[health];
   const projectLabel = (project: typeof projects[number]) => projects.filter((other) => other.name === project.name).length > 1
     ? `${project.name} · ${project.ownerUsername ?? `#${project.id}`}` : project.name;
 
@@ -16,6 +19,7 @@ export function TopBar({ openNavigation }: { openNavigation: () => void }) {
         aria-label="Open navigation" title="Open navigation" aria-haspopup="dialog" aria-controls="shell-mobile-navigation">
         <Menu size={20} aria-hidden="true" />
       </button>
+      <ProjectPicker />
       {projects.length >= 8 ? <div className="shell-project-field shell-project-search">
         <Combobox label="Project" value={String(projectId ?? "")}
           options={projects.map((project) => ({ value: String(project.id), label: projectLabel(project) }))}
@@ -29,8 +33,9 @@ export function TopBar({ openNavigation }: { openNavigation: () => void }) {
         </select>
       </label>}
       <div className="shell-topbar-right">
-        <span className="shell-connection-state" data-health={health} role="status" title="Relay API status">
-          <i aria-hidden="true" />{healthLabels[health]}
+        <CommandPalette />
+        <span className="shell-connection-state" data-health={health} role="status" title={"Relay API · " + healthLabels[health]}>
+          <i aria-hidden="true" /><HealthIcon size={16} aria-hidden="true" /><span>{healthLabels[health]}</span>
         </span>
         <UserMenu />
       </div>

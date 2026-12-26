@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Check, ChevronDown, ChevronRight, Copy, FileText, GitCompare, Import, RefreshCw, Search, SlidersHorizontal, UploadCloud, X } from "lucide-react";
+import { Check, ChevronRight, Copy, FileText, GitCompare, Import, RefreshCw, Search, SlidersHorizontal, UploadCloud, X } from "lucide-react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import { useProjectScope } from "../context/ProjectScope";
@@ -10,6 +10,9 @@ import { useAuth } from "../App";
 import { ProductImages } from "../components/knowledge/ProductImages";
 import { ImageBackfillDialog } from "../components/knowledge/ImageBackfillDialog";
 import { ImageChanges, ImageCleanup, ImageUsage, type ImageChange } from "../components/knowledge/ImageLifecycle";
+import { PageHeader } from "../components/ui";
+import { PageTabs } from "../components/shell/PageTabs";
+import { applyDocumentQuery, readDocumentQuery, documentFields, listKeys, passageKeys, type DocumentQuery, type FilterKey } from "../knowledge/document-filters";
 import { WorkspacePage } from "../components/knowledge/KnowledgeFrame";
 import "../components/ui/ui.css";
 
@@ -22,12 +25,7 @@ type ImportRunRecord = RecordValue;
 type SearchResultRecord = RecordValue;
 type ProjectRecord = { id: number; name?: string };
 type DiffRecord = RecordValue & { changes?: RecordValue[]; imageChanges?: ImageChange[]; leftId?: string; rightId?: string };
-type FilterKey = "product" | "sampleManagerVersion" | "solution" | "module" | "documentType" | "language" | "authority" | "status";
-type DocumentFilters = Record<FilterKey, string>;
 type ImportStage = "idle" | "uploading" | "queued" | "processing" | "succeeded" | "failed";
-
-const emptyFilters: DocumentFilters = { product: "", sampleManagerVersion: "", solution: "", module: "", documentType: "", language: "", authority: "", status: "" };
-const filterLabels: Array<[FilterKey, string]> = [["product", "Product"], ["sampleManagerVersion", "Version"], ["solution", "Solution"], ["module", "Module"], ["documentType", "Type"], ["language", "Language"], ["authority", "Authority"], ["status", "Status"]];
 
 function text(value: unknown, fallback = "—"): string { return value === undefined || value === null || value === "" ? fallback : String(value); }
 function record(value: unknown): RecordValue { return value && typeof value === "object" && !Array.isArray(value) ? value as RecordValue : {}; }
@@ -38,19 +36,9 @@ function jsonObject(value: unknown): RecordValue { if (value && typeof value ===
 function statusTone(value: unknown): "mint" | "sun" | "coral" | "neutral" { const state = text(value, "unknown"); if (/failed|error|deprecated|rejected/i.test(state)) return "coral"; if (/warning|partial|needs_review|stale|queued|running|pending/i.test(state)) return "sun"; if (/approved|succeeded|verified|ready|healthy|accepted|active/i.test(state)) return "mint"; return "neutral"; }
 function statusLabel(value: unknown): string { return text(value, "Unknown").replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()); }
 
-function PageHeader({ title: _title, description: _description, actions }: { title: string; description: string; actions?: ReactNode }) {
-  return actions ? <div className="ui-page-header-actions knowledge-action-bar">{actions}</div> : null;
-}
-function PageTabs({ active, scope }: { active: string; scope: KnowledgeScope }) {
-  const { user } = useAuth();
-  const tabs: ReadonlyArray<readonly [string, string, string]> = user?.isAdmin
-    ? [["docs", "Documents", "/knowledge/product-docs"], ["imports", "Imports", "/knowledge/product-docs/imports"], ["topics", "Topics", "/knowledge/product-docs/topics"], ["versions", "Versions and diffs", "/knowledge/product-docs/versions"], ["search", "Search", "/knowledge/product-docs/search"]]
-    : [["docs", "Documents", "/knowledge/product-docs"], ["topics", "Topics", "/knowledge/product-docs/topics"], ["versions", "Versions and diffs", "/knowledge/product-docs/versions"], ["search", "Search", "/knowledge/product-docs/search"]];
-  return <nav className="ui-page-tabs" aria-label="Product docs sections"><div className="flex flex-wrap gap-2">{tabs.map(([key, label, path]) => <Link key={key} to={withKnowledgeScope(path, scope)} className={`ui-button ui-button-ghost ui-button-sm ${active === key ? "ui-button-accent" : ""}`}>{label}</Link>)}</div></nav>;
-}
 function StatusPill({ value }: { value: unknown }) { const tone = statusTone(value); return <span className={`ui-status ui-status-${tone === "mint" ? "ok" : tone === "sun" ? "warn" : tone === "coral" ? "bad" : "neutral"}`}><span className="ui-status-dot" />{statusLabel(value)}</span>; }
 function Badge({ children, tone = "neutral" }: { children: ReactNode; tone?: "mint" | "sun" | "coral" | "iris" | "neutral" }) { return <span className={`ui-badge ui-badge-${tone === "neutral" ? "" : tone}`}>{children}</span>; }
-function EmptyState({ title, description, action }: { title: string; description: string; action?: ReactNode }) { return <section className="ui-glass ui-empty-state"><FileText size={24} className="ui-error-icon" /><h2>{title}</h2><p>{description}</p>{action}</section>; }
+function EmptyState({ title, description, action }: { title: string; description: string; action?: ReactNode }) { return <section className="ui-glass ui-empty-state"><FileText size={24} className="text-muted" /><h2>{title}</h2><p>{description}</p>{action}</section>; }
 function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) { return <section className="ui-glass ui-empty-state"><p className="ui-field-error">{message}</p>{onRetry && <button className="ui-button ui-button-ghost ui-button-sm" onClick={onRetry}><RefreshCw size={14} /> Retry</button>}</section>; }
 function LoadingState({ label }: { label: string }) { return <section className="ui-glass ui-empty-state"><span className="ui-spinner" aria-hidden="true" /><p>{label}</p></section>; }
 function Drawer({ title, subtitle, onClose, children, footer }: { title: string; subtitle?: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
@@ -62,24 +50,107 @@ function Dialog({ title, description, onClose, children, wide = false, busy = fa
 function DataTable({ children }: { children: ReactNode }) { return <section className="ui-glass ui-data-table"><div className="ui-data-scroll"><table>{children}</table></div></section>; }
 function MetaGrid({ values }: { values: Array<[string, unknown]> }) { return <dl className="grid gap-x-5 gap-y-4 sm:grid-cols-2">{values.map(([label, value]) => <div key={label}><dt className="text-[13px] text-[var(--ui-muted)]">{label}</dt><dd className="mt-1 break-words text-sm text-[var(--ui-fg)]">{text(value)}</dd></div>)}</dl>; }
 function Pagination({ page, loading, onPage }: { page: { limit: number; offset: number; total: number }; loading: boolean; onPage: (offset: number) => void }) { const from = page.total === 0 ? 0 : page.offset + 1; const to = Math.min(page.offset + page.limit, page.total); return <div className="ui-pagination"><span className="ui-pagination-count">{from}–{to} of {page.total.toLocaleString()} results</span><div className="ui-pagination-actions"><button className="ui-button ui-button-ghost ui-button-sm" disabled={loading || page.offset === 0} onClick={() => onPage(Math.max(0, page.offset - page.limit))}>Previous</button><button className="ui-button ui-button-ghost ui-button-sm" disabled={loading || page.offset + page.limit >= page.total} onClick={() => onPage(page.offset + page.limit)}>Next</button></div></div>; }
-function FilterToolbar({ query, onQuery, filters, onFilter, onApply, activeCount, onClear, showQuery = true, children }: { query?: string; onQuery?: (value: string) => void; filters: DocumentFilters; onFilter: (key: FilterKey, value: string) => void; onApply: () => void; activeCount: number; onClear: () => void; showQuery?: boolean; children?: ReactNode }) { const [open, setOpen] = useState(false); const inline = ["sampleManagerVersion", "documentType"] as FilterKey[]; return <div className="space-y-3"><div className="flex flex-wrap items-center gap-3">{showQuery && onQuery && <label className="relative min-w-[280px] flex-1"><Search size={15} className="absolute left-3 top-3 text-[var(--ui-muted)]" /><input className="ui-control pl-9" placeholder="Search documents" value={query ?? ""} onChange={(event) => onQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") onApply(); }} /></label>}{children}{inline.map((key) => <label key={key} className="ui-select-wrap w-40"><select className="ui-control" value={filters[key]} onChange={(event) => onFilter(key, event.target.value)}><option value="">{key === "sampleManagerVersion" ? "Version" : "Document type"}</option>{key === "documentType" && <><option value="markdown">Markdown</option><option value="html">HTML</option><option value="pdf">PDF</option><option value="zip">ZIP</option></>}{key === "sampleManagerVersion" && <option value={filters[key]}>{filters[key]}</option>}</select><ChevronDown size={15} className="ui-select-icon" /></label>)}<button className="ui-button ui-button-ghost ui-button-sm" onClick={() => setOpen(!open)}><SlidersHorizontal size={15} /> Filters {activeCount > 0 && <Badge tone="mint">{activeCount}</Badge>}</button><button className="ui-button ui-button-primary ui-button-sm" onClick={onApply}><Search size={14} /> Apply</button></div>{activeCount > 0 && <div className="flex flex-wrap items-center gap-2">{Object.entries(filters).filter(([, value]) => value).map(([key, value]) => <button key={key} className="ui-badge ui-badge-mint" onClick={() => onFilter(key as FilterKey, "")}>{key}: {value} <X size={12} /></button>)}<button className="ui-button ui-button-ghost ui-button-sm" onClick={onClear}>Clear all</button></div>}{open && <div className="ui-glass grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">{filterLabels.filter(([key]) => !inline.includes(key)).map(([key, label]) => <label className="ui-field" key={key}><span className="ui-field-label">{label}</span>{key === "status" ? <select className="ui-control" value={filters[key]} onChange={(event) => onFilter(key, event.target.value)}><option value="">Any status</option><option value="draft">Draft</option><option value="approved">Approved</option><option value="deprecated">Deprecated</option></select> : <input className="ui-control" value={filters[key]} placeholder={label} onChange={(event) => onFilter(key, event.target.value)} />}</label>)}<div className="flex items-end gap-2"><button className="ui-button ui-button-ghost ui-button-sm" onClick={onClear}>Reset</button><button className="ui-button ui-button-primary ui-button-sm" onClick={() => { setOpen(false); onApply(); }}>Apply filters</button></div></div>}</div>; }
+function FilterToolbar({ passages = false, onRefresh }: { passages?: boolean; onRefresh: () => void }) {
+  const [params, setParams] = useSearchParams();
+  const applied = useMemo(() => readDocumentQuery(params, passages), [params, passages]);
+  const [draft, setDraft] = useState<DocumentQuery>(applied);
+  const [open, setOpen] = useState(false);
+  const [versions, setVersions] = useState<string[]>();
+  const [versionError, setVersionError] = useState(false);
+  const fields = passages ? passageKeys : listKeys;
+  const label = passages ? "Search passages" : "Filter by title or source";
+  const changed = [...fields, "q" as const].some(k => (draft[k] ?? "") !== (applied[k] ?? ""));
+  useEffect(() => { setDraft(applied); }, [applied]);
+  useEffect(() => {
+    let active = true;
+    // Allow typing a version even when the suggestion page is incomplete.
+    api.productDocumentVersions({ limit: 500 }).then(result => {
+      if (active) setVersions([...new Set(records(result.versions).map(row => text(row.version, "")).filter(Boolean))].sort((a,b) => b.localeCompare(a, undefined, {numeric:true})));
+    }).catch(() => { if (active) setVersionError(true); });
+    return () => { active = false; };
+  }, []);
+
+  function commit(values: DocumentQuery) {
+    const next = applyDocumentQuery(params, values, passages);
+    setDraft(readDocumentQuery(next, passages));
+    if (next.toString() === params.toString()) onRefresh();
+    else setParams(next, { replace: true });
+  }
+  function bind(key: FilterKey | "q") {
+    return {
+      value: draft[key] ?? "",
+      onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
+        setDraft({ ...draft, [key]: event.target.value }),
+    };
+  }
+  return <form role="search" aria-label={label} className="doc-filters" onSubmit={e => {
+    e.preventDefault(); commit(draft); setOpen(false);
+  }}>
+    <div className="doc-filter-row">
+      <label className="doc-search"><Search size={16} aria-hidden="true" />
+        <input type="search" className="ui-control" placeholder={label} aria-label={label} {...bind("q")} />
+      </label>
+      <input className="ui-control" aria-label="Version" list="document-versions" placeholder="Version" {...bind("sampleManagerVersion")} />
+      <datalist id="document-versions">{versions?.map(v => <option key={v} value={v} />)}</datalist>
+      {!passages && <select className="ui-control" aria-label="Document type" {...bind("documentType")}>
+        <option value="">All document types</option>
+        {["markdown","html","pdf","zip"].map(v => <option key={v} value={v}>{v === "markdown" ? "Markdown" : v.toUpperCase()}</option>)}
+      </select>}
+      <button type="button" className="ui-button ui-button-ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <SlidersHorizontal size={15} />Filters
+      </button>
+      {!open && <button className="ui-button ui-button-primary" type="submit">{passages ? "Search" : "Apply filters"}</button>}
+    </div>
+    {open && <div className="doc-filter-more">
+      {fields.filter(key => key !== "sampleManagerVersion" && key !== "documentType").map(key =>
+        <label key={key} className="ui-field"><span className="ui-field-label">{documentFields[key]}</span>
+          {key === "status" ? <select className="ui-control" {...bind(key)}>
+            <option value="">All published</option><option value="approved">Approved</option><option value="verified">Verified</option>
+          </select> : <input className="ui-control" {...bind(key)} />}
+        </label>)}
+      <button type="submit" className="ui-button ui-button-primary">Apply filters</button>
+    </div>}
+    {versions?.length === 0 && <p className="text-sm text-muted">No indexed versions yet. You can still type a version.</p>}
+    {versionError && <p className="text-sm text-muted">Version suggestions unavailable. You can still type a version.</p>}
+    <div className="doc-applied">
+      {Object.entries(applied).map(([key, value]) =>
+        <button type="button" key={key} aria-label={"Remove " + (key === "q" ? "query" : documentFields[key as FilterKey])}
+          onClick={() => commit({ ...applied, [key]: "" })}>
+          {key === "q" ? "Query" : documentFields[key as FilterKey]}: {value} <X size={14} />
+        </button>)}
+      {(changed || Object.keys(applied).length > 0) && <button type="button" onClick={() => commit({})}>Clear all</button>}
+      {changed && <span role="status" className="text-sm text-muted">Changes not applied</span>}
+    </div>
+  </form>;
+}
 
 function ProductDetail({ id, scope, onClose }: { id: string; scope: KnowledgeScope; onClose: () => void }) {
   const [data, setData] = useState<RecordValue>(); const [error, setError] = useState("");
   useEffect(() => { let cancelled = false; setData(undefined); setError(""); api.productDocumentGlobal(id, scope, 0).then((result) => { if (!cancelled) setData(record(result)); }).catch((err: unknown) => { if (!cancelled) setError(err instanceof Error ? err.message : "Unable to load document"); }); return () => { cancelled = true; }; }, [id, scope.projectId, scope.environment]);
   const document = record(data?.document); const metadata = jsonObject(document.metadata); const sections = records(data?.sections); const title = text(document.title, "Product document");
   return <Drawer title={title} subtitle={<div className="mt-1 flex flex-wrap items-center gap-2"><Badge tone="iris">Product document</Badge><StatusPill value={document.lifecycle} /><code className="text-[13px] text-[var(--ui-muted)]">{id}</code></div>} onClose={onClose}>
-    {error ? <ErrorState message={error} /> : !data ? <LoadingState label="Loading document and sections" /> : <div className="space-y-6"><div className="flex flex-wrap gap-2"><Link className="ui-button ui-button-ghost ui-button-sm" to={withKnowledgeScope(`/knowledge/product-docs/versions?document=${encodeURIComponent(id)}`, knowledgeItemScope(document, scope))}>Compare versions</Link><Link className="ui-button ui-button-ghost ui-button-sm" to={withKnowledgeScope(`/knowledge/product-docs/search?document=${encodeURIComponent(id)}`, knowledgeItemScope(document, scope))}>Search related sections</Link></div><section><h3 className="mb-4 text-[17px] font-semibold text-[var(--ui-fg)]">Overview</h3><MetaGrid values={[["Product", document.projectNameSnapshot], ["Version", document.sampleManagerVersion ?? document.version], ["Solution / module", [document.solution, document.module].filter(Boolean).join(" / ")], ["Type / language", [document.documentType, document.language].filter(Boolean).join(" / ")], ["Environment", document.environment ?? scope.environment ?? "Default"], ["Authority", document.authority], ["Source path", document.sourcePath ?? document.sourceLocator], ["Git commit", document.sourceCommit], ["Parser version", document.parserVersion ?? metadata.parserVersion], ["Topic / family", document.topicId ?? document.documentFamilyId], ["Source SHA-256", document.sourceSha256 ?? metadata.sourceHash], ["Indexed", formatDate(document.lastIndexedAt ?? document.updatedAt)]]} /></section><section><h3 className="mb-3 text-[17px] font-semibold text-[var(--ui-fg)]">Inference and provenance</h3><div className="flex flex-wrap gap-2"><Badge tone="iris">Confidence {metadata.confidence === undefined ? "Not scored" : `${Math.round(numberValue(metadata.confidence) * 100)}%`}</Badge>{records(metadata.reasons).map((reason, index) => <Badge key={index}>{text(reason)}</Badge>)}</div><p className="mt-3 text-sm leading-6 text-[var(--ui-muted)]">Source hashes, import audit, lifecycle and version metadata identify this document in the selected scope.</p></section><ProductImages key={id} id={id} document={document} scope={scope}/><section><h3 className="mb-3 text-[17px] font-semibold text-[var(--ui-fg)]">Document content</h3><KnowledgeMarkup source={text(document.body, "")} /></section><section><h3 className="mb-3 text-[17px] font-semibold text-[var(--ui-fg)]">Source sections and chunks</h3>{sections.length === 0 ? <p className="text-sm text-[var(--ui-muted)]">No document sections were returned.</p> : <div className="space-y-3">{sections.map((section, index) => <details key={text(section.key, String(index))} className="ui-glass p-3"><summary className="cursor-pointer text-sm text-[var(--ui-fg)]">{text(section.path ?? section.title, "Untitled section")}</summary><pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap break-words text-xs leading-6 text-[var(--ui-muted)]">{text(section.text, "(empty section)")}</pre><p className="mt-3 break-all text-[11px] text-[var(--ui-muted)]">Stable key: {text(section.key)} · anchor: {text(section.anchor, "unavailable")}{section.chunkId ? ` · chunk: ${text(section.chunkId)}` : ""}</p></details>)}</div>}</section></div>}
+    {error ? <ErrorState message={error} /> : !data ? <LoadingState label="Loading document and sections" /> : <div className="space-y-6"><div className="flex flex-wrap gap-2"><Link className="ui-button ui-button-ghost ui-button-sm" to={withKnowledgeScope(`/knowledge/product-docs/versions?document=${encodeURIComponent(id)}`, knowledgeItemScope(document, scope))}>Compare versions</Link><Link className="ui-button ui-button-ghost ui-button-sm" to={withKnowledgeScope(`/knowledge/product-docs/search?q=${encodeURIComponent(title)}`, knowledgeItemScope(document, scope))}>Search for this title</Link></div><section><h3 className="mb-4 text-[17px] font-semibold text-[var(--ui-fg)]">Overview</h3><MetaGrid values={[["Product", document.projectNameSnapshot], ["Version", document.sampleManagerVersion ?? document.version], ["Solution / module", [document.solution, document.module].filter(Boolean).join(" / ")], ["Type / language", [document.documentType, document.language].filter(Boolean).join(" / ")], ["Environment", document.environment ?? scope.environment ?? "Default"], ["Authority", document.authority], ["Source path", document.sourcePath ?? document.sourceLocator], ["Git commit", document.sourceCommit], ["Parser version", document.parserVersion ?? metadata.parserVersion], ["Topic / family", document.topicId ?? document.documentFamilyId], ["Source SHA-256", document.sourceSha256 ?? metadata.sourceHash], ["Indexed", formatDate(document.lastIndexedAt ?? document.updatedAt)]]} /></section><section><h3 className="mb-3 text-[17px] font-semibold text-[var(--ui-fg)]">Inference and provenance</h3><div className="flex flex-wrap gap-2"><Badge tone="iris">Confidence {metadata.confidence === undefined ? "Not scored" : `${Math.round(numberValue(metadata.confidence) * 100)}%`}</Badge>{records(metadata.reasons).map((reason, index) => <Badge key={index}>{text(reason)}</Badge>)}</div><p className="mt-3 text-sm leading-6 text-[var(--ui-muted)]">Source hashes, import audit, lifecycle and version metadata identify this document in the selected scope.</p></section><ProductImages key={id} id={id} document={document} scope={scope}/><section><h3 className="mb-3 text-[17px] font-semibold text-[var(--ui-fg)]">Document content</h3><KnowledgeMarkup source={text(document.body, "")} /></section><section><h3 className="mb-3 text-[17px] font-semibold text-[var(--ui-fg)]">Source sections and chunks</h3>{sections.length === 0 ? <p className="text-sm text-[var(--ui-muted)]">No document sections were returned.</p> : <div className="space-y-3">{sections.map((section, index) => <details key={text(section.key, String(index))} className="ui-glass p-3"><summary className="cursor-pointer text-sm text-[var(--ui-fg)]">{text(section.path ?? section.title, "Untitled section")}</summary><pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap break-words text-xs leading-6 text-[var(--ui-muted)]">{text(section.text, "(empty section)")}</pre><p className="mt-3 break-all text-[11px] text-[var(--ui-muted)]">Stable key: {text(section.key)} · anchor: {text(section.anchor, "unavailable")}{section.chunkId ? ` · chunk: ${text(section.chunkId)}` : ""}</p></details>)}</div>}</section></div>}
   </Drawer>;
 }
 
-function ProductList({ scope, selectedId, onSelect, onImport }: { scope: KnowledgeScope; selectedId: string; onSelect: (id: string, sourceScope: KnowledgeScope) => void; onImport?: () => void }) {
-  const [params, setParams] = useSearchParams(); const [docs, setDocs] = useState<DocumentRecord[]>([]); const [loading, setLoading] = useState(true); const [error, setError] = useState(""); const [refresh, setRefresh] = useState(0); const requestSequence = useRef(0);
-  const appliedFilters = useMemo(() => filterLabels.reduce((result, [key]) => ({ ...result, [key]: params.get(key) ?? "" }), {} as DocumentFilters), [params]); const [filters, setFilters] = useState<DocumentFilters>(appliedFilters); const query = params.get("q") ?? ""; const offset = Math.max(0, Math.trunc(numberValue(params.get("offset")))); const [page, setPage] = useState({ limit: 25, offset, total: 0 });
-  const load = (nextOffset = offset, applyDraft = false) => { const next = new URLSearchParams(params); const values = applyDraft ? filters : appliedFilters; Object.entries(values).forEach(([key, value]) => value ? next.set(key, value) : next.delete(key)); query ? next.set("q", query) : next.delete("q"); nextOffset ? next.set("offset", String(nextOffset)) : next.delete("offset"); setParams(next, { replace: true }); setRefresh((value) => value + 1); };
-  useEffect(() => { setFilters(appliedFilters); const requestId = ++requestSequence.current; setLoading(true); setError(""); api.productDocumentsList({ ...appliedFilters, q: query || undefined, ...buildKnowledgeScope(scope), limit: 25, offset }).then((result) => { if (requestId !== requestSequence.current) return; const response = record(result); setDocs(records(response.documents)); const resultPage = record(response.page); setPage({ limit: numberValue(resultPage.limit, 25), offset: numberValue(resultPage.offset, offset), total: numberValue(resultPage.total, records(response.documents).length) }); }).catch((err: unknown) => { if (requestId === requestSequence.current) setError(err instanceof Error ? err.message : "Unable to load product documents"); }).finally(() => { if (requestId === requestSequence.current) setLoading(false); }); return () => { requestSequence.current++; }; }, [scope.projectId, scope.environment, JSON.stringify(appliedFilters), query, offset, refresh]);
-  const activeCount = Object.values(filters).filter(Boolean).length + (query ? 1 : 0); const applyFilter = (key: FilterKey, value: string) => setFilters((old) => ({ ...old, [key]: value })); const clear = () => { setFilters(emptyFilters); setParams((current) => { const next = new URLSearchParams(current); filterLabels.forEach(([key]) => next.delete(key)); next.delete("q"); next.delete("offset"); return next; }, { replace: true }); setRefresh((value) => value + 1); };
-  return <div className="space-y-4"><FilterToolbar query={query} onQuery={(value) => setParams((current) => { const next = new URLSearchParams(current); value ? next.set("q", value) : next.delete("q"); next.delete("offset"); return next; }, { replace: true })} filters={filters} onFilter={applyFilter} onApply={() => load(0, true)} activeCount={activeCount} onClear={clear} /><div className="flex justify-end text-[13px] text-[var(--ui-muted)]"><span className="font-mono">{page.total.toLocaleString()}</span>&nbsp;results</div>{loading ? <LoadingState label="Loading product documents" /> : error ? <ErrorState message={error} onRetry={() => load(offset)} /> : docs.length === 0 ? <EmptyState title="No product documents found" description="Import a source batch or clear a filter to broaden the results." action={onImport ? <button className="ui-button ui-button-primary ui-button-sm" onClick={onImport}><Import size={14} /> Import documents</button> : undefined} /> : <><DataTable><thead><tr><th>Title</th><th>Version</th><th>Type</th><th>Language</th><th>Authority</th><th>Updated</th><th /></tr></thead><tbody>{docs.map((doc) => { const id = text(doc.id); return <tr key={id} className={`ui-data-row-clickable ${id === selectedId ? "ui-data-row-selected" : ""}`} tabIndex={0} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onSelect(id, knowledgeItemScope(doc, scope)); } }} onClick={() => onSelect(id, knowledgeItemScope(doc, scope))}><td><p className="font-medium">{text(doc.title)}</p><p className="mt-1 max-w-[320px] truncate text-xs text-[var(--ui-muted)]">{text(doc.sourcePath ?? doc.sourceLocator)}</p></td><td>{text(doc.sampleManagerVersion ?? doc.version)}</td><td>{text(doc.documentType)}</td><td>{text(doc.language)}</td><td><Badge tone="neutral">{text(doc.authority)}</Badge></td><td><StatusPill value={doc.lifecycle} /><span className="mt-1 block text-xs text-[var(--ui-muted)]">{formatDate(doc.updatedAt)}</span></td><td><ChevronRight size={16} className="text-[var(--ui-muted)]" /></td></tr>; })}</tbody></DataTable><Pagination page={page} loading={loading} onPage={(nextOffset) => load(nextOffset)} /></>}</div>;
+function ProductList({ scope, selectedId, onSelect }: { scope: KnowledgeScope; selectedId: string; onSelect: (id: string, sourceScope: KnowledgeScope) => void }) {
+  const [params, setParams] = useSearchParams();
+  const [docs, setDocs] = useState<DocumentRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const requestSequence = useRef(0);
+  const appliedFilters = useMemo(() => readDocumentQuery(params, false), [params]);
+  const offset = Math.max(0, Math.trunc(numberValue(params.get("offset"))));
+  const [page, setPage] = useState({ limit: 25, offset, total: 0 });
+  function load(nextOffset: number) {
+    if (offset === nextOffset) return setRefresh(n => n + 1);
+    const next = new URLSearchParams(params);
+    if (nextOffset) next.set("offset", String(nextOffset)); else next.delete("offset");
+    setParams(next);
+  }
+  useEffect(() => { const requestId = ++requestSequence.current; setLoading(true); setError(""); api.productDocumentsList({ ...appliedFilters, ...buildKnowledgeScope(scope), limit: 25, offset }).then((result) => { if (requestId !== requestSequence.current) return; const response = record(result); setDocs(records(response.documents)); const resultPage = record(response.page); setPage({ limit: numberValue(resultPage.limit, 25), offset: numberValue(resultPage.offset, offset), total: numberValue(resultPage.total, records(response.documents).length) }); }).catch((err: unknown) => { if (requestId === requestSequence.current) setError(err instanceof Error ? err.message : "Unable to load product documents"); }).finally(() => { if (requestId === requestSequence.current) setLoading(false); }); return () => { requestSequence.current++; }; }, [scope.projectId, scope.environment, appliedFilters, offset, refresh]);
+  return <div className="space-y-4"><FilterToolbar onRefresh={() => load(offset)} /><div className="flex justify-end text-[13px] text-[var(--ui-muted)]"><span className="font-mono">{page.total.toLocaleString()}</span>&nbsp;results</div>{loading ? <LoadingState label="Loading product documents" /> : error ? <ErrorState message={error} onRetry={() => load(offset)} /> : docs.length === 0 ? <EmptyState title="No product documents found" description="Import a source batch or clear a filter to broaden the results." /> : <><DataTable><thead><tr><th>Title</th><th>Version</th><th>Type</th><th>Language</th><th>Authority</th><th>Updated</th><th /></tr></thead><tbody>{docs.map((doc) => { const id = text(doc.id); return <tr key={id} className={`ui-data-row-clickable ${id === selectedId ? "ui-data-row-selected" : ""}`} tabIndex={0} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onSelect(id, knowledgeItemScope(doc, scope)); } }} onClick={() => onSelect(id, knowledgeItemScope(doc, scope))}><td><p className="font-medium">{text(doc.title)}</p><p className="mt-1 max-w-[320px] truncate text-xs text-[var(--ui-muted)]">{text(doc.sourcePath ?? doc.sourceLocator)}</p></td><td>{text(doc.sampleManagerVersion ?? doc.version)}</td><td>{text(doc.documentType)}</td><td>{text(doc.language)}</td><td><Badge tone="neutral">{text(doc.authority)}</Badge></td><td><StatusPill value={doc.lifecycle} /><span className="mt-1 block text-xs text-[var(--ui-muted)]">{formatDate(doc.updatedAt)}</span></td><td><ChevronRight size={16} className="text-[var(--ui-muted)]" /></td></tr>; })}</tbody></DataTable><Pagination page={page} loading={loading} onPage={(nextOffset) => load(nextOffset)} /></>}</div>;
 }
 
 function ImportDialog({ scope, onClose, onComplete }: { scope: KnowledgeScope; onClose: () => void; onComplete: () => void }) {
@@ -274,7 +345,7 @@ function ProductImportRuns({ onImport, onSelectRun }: { onImport: () => void; on
     <ClassificationQueue />
     <div className="flex flex-wrap justify-end gap-2"><ImageCleanup />{importButton}</div>
     {error && <ErrorState message={error} onRetry={load} />}
-    {runs.length === 0 ? <EmptyState title="No import runs yet" description="Import product documents to start one." action={importButton} /> :
+    {runs.length === 0 ? <EmptyState title="No import runs yet" description="Import product documents to start one." /> :
       <DataTable>
         <thead><tr><th>Source</th><th>Started</th><th>Counts</th><th>Status</th><th>Images</th><th /></tr></thead>
         <tbody>{runs.map(run => {
@@ -380,29 +451,46 @@ function VersionDrawer({ group, docs, left, right, setLeft, setRight, compare, d
 
 function ProductSearch({ scope }: { scope: KnowledgeScope }) {
   const [params, setParams] = useSearchParams();
-  const [query, setQuery] = useState(params.get("q") ?? "");
-  const [filters, setFilters] = useState<DocumentFilters>({ ...emptyFilters, sampleManagerVersion: params.get("sampleManagerVersion") ?? "", solution: params.get("solution") ?? "", module: params.get("module") ?? "", language: params.get("language") ?? "" });
+  const applied = useMemo(() => readDocumentQuery(params, true), [params]);
+  const [legacyFilters, setLegacyFilters] = useState("");
+  const unsupported = listKeys.filter(key => !passageKeys.includes(key) && params.has(key));
+  const unsupportedLabels = unsupported.map(key => documentFields[key]).join(", ");
   const [results, setResults] = useState<SearchResultRecord[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [searched, setSearched] = useState(false);
+  const [refresh, setRefresh] = useState(0);
   const [copied, setCopied] = useState("");
-  const search = async () => {
-    if (!query.trim()) { setResults([]); setSearched(false); return; }
-    const next = new URLSearchParams(); next.set("q", query.trim());
-    for (const [key, value] of Object.entries(filters)) if (value) next.set(key, value);
-    setParams(next, { replace: true }); setError(""); setLoading(true); setSearched(true);
-    try { const product = record(await api.productDocumentSearch({ q: query, sampleManagerVersion: filters.sampleManagerVersion, solution: filters.solution, module: filters.module, language: filters.language, limit: 50 })); setResults(records(product.results)); }
-    catch (err) { setResults([]); setError(err instanceof Error ? err.message : "Search failed"); } finally { setLoading(false); }
-  };
-  useEffect(() => { if (query.trim()) void search(); }, []);
+  const searched = Boolean(applied.q);
+  const search = () => setRefresh(n => n + 1);
+  useEffect(() => {
+    if (unsupportedLabels) {
+      setLegacyFilters(unsupportedLabels);
+      setParams(applyDocumentQuery(params, applied, true), { replace: true });
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    setError(""); setResults([]); setCopied("");
+    setLoading(Boolean(applied.q));
+    if (applied.q) {
+      api.productDocumentSearch({ ...applied, limit: 50 }, signal)
+        .then(result => { if (!signal.aborted) setResults(records(result.results)); })
+        .catch(err => { if (!signal.aborted) setError(err instanceof Error ? err.message : "Search failed"); })
+        .finally(() => { if (!signal.aborted) setLoading(false); });
+    }
+    return () => controller.abort();
+  }, [applied, refresh, unsupportedLabels, params, setParams]);
   const copyCitation = async (result: SearchResultRecord) => {
     const key = `${text(result.id)}:${text(result.chunkId)}`;
     const citation = `${text(result.title, "Product section")} · v${text(result.sampleManagerVersion, "unknown")} · ${text(result.sourcePath ?? result.sourceLocator, "source unavailable")} · document ${text(result.id)} · chunk ${text(result.chunkId)}`;
     try { await navigator.clipboard.writeText(citation); setCopied(key); window.setTimeout(() => setCopied(""), 1500); } catch { setError("Clipboard access is unavailable."); }
   };
-  return <div className="space-y-4"><FilterToolbar query={query} onQuery={setQuery} filters={filters} onFilter={(key, value) => setFilters(old => ({ ...old, [key]: value }))} onApply={() => void search()} activeCount={Object.values(filters).filter(Boolean).length} onClear={() => setFilters(emptyFilters)} />
-    <p className="text-sm text-[var(--ui-muted)]">Searches published product and solution passages independently of the selected project. Browse confirmed experiences in Memory.</p>
+  return <div className="space-y-4"><FilterToolbar passages onRefresh={search} />
+    {legacyFilters && <p role="status" className="text-sm text-muted">
+      This link included filters available only in Documents. Removed {legacyFilters}.
+      <button type="button" className="ml-2 underline" onClick={() => setLegacyFilters("")}>Dismiss</button>
+    </p>}
+    <p className="text-sm text-[var(--ui-muted)]">These results are independent of the selected project. For confirmed experiences, browse Memory.</p>
     {error && <ErrorState message={error} onRetry={() => void search()} />}
     {loading ? <LoadingState label="Searching product passages" /> : results.length === 0 && !error ? <EmptyState title={searched ? "No matching product passages" : "Search product documents"} description={searched ? "Try a broader query or clear a filter." : "Enter a query to search published product documentation."} /> : <DataTable><thead><tr><th>Title and passage</th><th>Version</th><th>Source</th><th /></tr></thead><tbody>{results.map((result, index) => { const key = `${text(result.id)}:${text(result.chunkId)}`; return <tr key={`${key}-${index}`}><td><Link to={withKnowledgeScope(`/knowledge/product-docs?document=${encodeURIComponent(text(result.id))}`, knowledgeItemScope(result, scope))} className="font-medium hover:text-[var(--ui-mint)]">{text(result.title)}</Link><p className="mt-1 max-w-[500px] whitespace-pre-wrap text-sm text-[var(--ui-muted)]">{text(result.summary ?? result.snippet, "")}</p><code className="text-xs text-[var(--ui-muted)]">{text(result.chunkId)}</code></td><td>{text(result.sampleManagerVersion)}</td><td>{text(result.sourcePath ?? result.sourceLocator)}</td><td><button className="ui-button ui-button-ghost ui-button-sm" onClick={() => void copyCitation(result)}>{copied === key ? <Check size={14} /> : <Copy size={14} />}{copied === key ? "Copied" : "Copy citation"}</button></td></tr>; })}</tbody></DataTable>}
   </div>;
@@ -425,9 +513,14 @@ export default function KnowledgeProduct() {
   const selectedTopic = section === "topics" ? params.get("topic") ?? "" : "";
   const selectedRun = section === "imports" ? params.get("run") ?? "" : "";
   const selectedGroup = section === "versions" ? params.get("group") ?? "" : "";
+  const openDocument = (id: string, sourceScope: KnowledgeScope) => {
+    const next = new URLSearchParams(params);
+    next.set("document", id);
+    navigate(withKnowledgeScope(path + "?" + next, sourceScope));
+  };
   const closeParam = (key: string) => { const next = new URLSearchParams(params); next.delete(key); navigate(`${path}${next.toString() ? `?${next.toString()}` : ""}`); };
   const refreshIndex = async () => { setIndexBusy(true); setIndexError(""); try { await api.knowledgeOperationsRebuildIndex(undefined, `product-index-refresh:${Date.now()}`); } catch (err: unknown) { setIndexError(err instanceof Error ? err.message : "Index rebuild failed"); } finally { setIndexBusy(false); } };
-  const title = section === "docs" ? "Product docs" : section === "imports" ? "Imports" : section === "topics" ? "Topics" : section === "versions" ? "Versions and diffs" : "Search";
-  const description = section === "docs" ? "Versioned documentation. Import, compare and search." : section === "imports" ? "Import history, metadata inference and audit." : section === "topics" ? "Logical topics with shared immutable revisions and bindings." : section === "versions" ? "Compare structural changes between immutable document revisions." : "Find source-backed product sections and project case evidence.";
-  return <WorkspacePage className="knowledge-product-page"><PageHeader title={title} description={description} actions={section === "docs" && user?.isAdmin ? <><button className="ui-button ui-button-primary" onClick={() => setImportOpen(true)}><Import size={15} /> Import documents</button><button className="ui-button ui-button-ghost" disabled={indexBusy} onClick={() => void refreshIndex()}><RefreshCw size={15} className={indexBusy ? "animate-spin" : ""} /> Rebuild index</button></> : undefined} /><PageTabs active={section} scope={scope} />{indexError && <p className="ui-field-error my-4">{indexError}</p>}<div className="mt-6">{section === "docs" && <ProductList scope={scope} selectedId={selectedDocument} onSelect={(id, sourceScope) => navigate(withKnowledgeScope(`/knowledge/product-docs?document=${encodeURIComponent(id)}`, sourceScope))} onImport={user?.isAdmin ? () => setImportOpen(true) : undefined} />}{section === "imports" && user?.isAdmin && <ProductImportRuns onImport={() => setImportOpen(true)} onSelectRun={(id) => { const next = new URLSearchParams(params); next.set("run", id); navigate(`${path}?${next.toString()}`); }} />}{section === "topics" && <ProductTopics scope={scope} selectedId={selectedTopic} onSelect={(id) => { const next = new URLSearchParams(params); id ? next.set("topic", id) : next.delete("topic"); navigate(`${path}${next.toString() ? `?${next.toString()}` : ""}`); }} />}{section === "versions" && <ProductVersions scope={scope} groupId={selectedGroup} onSelect={(id) => { const next = new URLSearchParams(params); id ? next.set("group", id) : next.delete("group"); navigate(`${path}${next.toString() ? `?${next.toString()}` : ""}`); }} />}{section === "search" && <ProductSearch scope={scope} />}</div>{selectedDocument && section === "docs" && <ProductDetail id={selectedDocument} scope={scope} onClose={() => closeParam("document")} />}{selectedRun && section === "imports" && user?.isAdmin && <ImportRunRecordDrawerFromUrl id={selectedRun} onClose={() => closeParam("run")} />}{importOpen && user?.isAdmin && <ImportDialog scope={scope} onClose={() => setImportOpen(false)} onComplete={() => { setImportOpen(false); window.dispatchEvent(new Event("product-import-completed")); }} />}</WorkspacePage>;
+  const title = section === "docs" ? "Product docs" : section === "imports" ? "Imports" : section === "topics" ? "Topics" : section === "versions" ? "Versions and diffs" : "Search passages";
+  const description = section === "docs" ? "Versioned documentation. Import, compare and search." : section === "imports" ? "Import history, metadata inference and audit." : section === "topics" ? "Logical topics with shared immutable revisions and bindings." : section === "versions" ? "Compare structural changes between immutable document revisions." : "Search published passages and copy their source citations.";
+  return <WorkspacePage className="knowledge-product-page"><PageHeader title={title} description={description} actions={section === "docs" && user?.isAdmin ? <><button className="ui-button ui-button-primary" onClick={() => setImportOpen(true)}><Import size={15} /> Import documents</button><button className="ui-button ui-button-ghost" disabled={indexBusy} onClick={() => void refreshIndex()}><RefreshCw size={15} className={indexBusy ? "animate-spin" : ""} /> Rebuild index</button></> : undefined} /><PageTabs section="productDocs" scope={scope} />{indexError && <p className="ui-field-error my-4">{indexError}</p>}<div className="mt-6">{section === "docs" && <ProductList scope={scope} selectedId={selectedDocument} onSelect={openDocument} />}{section === "imports" && user?.isAdmin && <ProductImportRuns onImport={() => setImportOpen(true)} onSelectRun={(id) => { const next = new URLSearchParams(params); next.set("run", id); navigate(`${path}?${next.toString()}`); }} />}{section === "topics" && <ProductTopics scope={scope} selectedId={selectedTopic} onSelect={(id) => { const next = new URLSearchParams(params); id ? next.set("topic", id) : next.delete("topic"); navigate(`${path}${next.toString() ? `?${next.toString()}` : ""}`); }} />}{section === "versions" && <ProductVersions scope={scope} groupId={selectedGroup} onSelect={(id) => { const next = new URLSearchParams(params); id ? next.set("group", id) : next.delete("group"); navigate(`${path}${next.toString() ? `?${next.toString()}` : ""}`); }} />}{section === "search" && <ProductSearch scope={scope} />}</div>{selectedDocument && section === "docs" && <ProductDetail id={selectedDocument} scope={scope} onClose={() => closeParam("document")} />}{selectedRun && section === "imports" && user?.isAdmin && <ImportRunRecordDrawerFromUrl id={selectedRun} onClose={() => closeParam("run")} />}{importOpen && user?.isAdmin && <ImportDialog scope={scope} onClose={() => setImportOpen(false)} onComplete={() => { setImportOpen(false); window.dispatchEvent(new Event("product-import-completed")); }} />}</WorkspacePage>;
 }

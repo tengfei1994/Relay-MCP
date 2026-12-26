@@ -1,3 +1,4 @@
+import "./console-controls.css";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Download, Pencil, Plus, Trash2 } from "lucide-react";
@@ -151,7 +152,7 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
         projectServerId: form.projectServerId ? Number(form.projectServerId) : undefined,
         defaultServerId: form.defaultServerId ? Number(form.defaultServerId) : undefined,
         serverIds: form.serverIds.map(Number),
-        environment: form.environment || "production",
+        environment,
         allowAllProjects: form.allowAllProjects,
         canCreateProjects: form.permission === "read_write" ? form.canCreateProjects : false,
         permission: form.permission,
@@ -214,6 +215,8 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
       throw new Error(messageOf(reason));
     }
   };
+  const environment = form.environment.trim() || "production";
+  const hasProjectScope = form.allowAllProjects || form.projectIds.length > 0;
   const tokenDirty = showCreate && JSON.stringify(form) !== tokenInitialRef.current;
 
   const content = (
@@ -239,46 +242,48 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
       </>}
 
       <Dialog wide busy={saving} dirty={tokenDirty} open={showCreate} onClose={closeTokenForm} title={editingTokenId ? "Edit token permissions" : "Create MCP Access Token"} description={editingTokenId ? undefined : "The full secret is shown once after creation."}>
-        <form onSubmit={createToken} className="grid gap-4 sm:grid-cols-2">
+        <form onSubmit={createToken} className="token-form grid gap-4 sm:grid-cols-2">
           <Field label="Name"><Input value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} placeholder="codex-newpharma" /></Field>
           <Field label="Default project"><Select value={form.defaultProjectId} onChange={(event) => setForm((current) => ({ ...current, defaultProjectId: event.target.value }))}><option value="">No default project</option>{formProjects.filter((project) => form.allowAllProjects || form.projectIds.includes(String(project.id))).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</Select></Field>
-          <Field
-            label="Access permission"
-            className="sm:col-span-2"
-            hint={form.permission === "read_only"
-              ? "Server-enforced: allows queries and read-only tools within scope; blocks mutations, uploads, deployments, and arbitrary commands."
-              : "Server-enforced: allows read and write tools within the selected project, server, and environment scopes."}
-          >
-            <Select
-              aria-label="Access permission"
-              value={form.permission}
-              onChange={(event) => {
-                const nextPermission = normalizePermission(event.target.value);
-                setForm((current) => ({
-                  ...current,
-                  permission: nextPermission,
-                  canCreateProjects: nextPermission === "read_write" ? current.canCreateProjects : false,
-                }));
-              }}
-            >
-              <option value="read_write">Read-write — Read, query, edit, upload, deploy, and execute commands within scope</option>
-              <option value="read_only">Read-only — Query and read within scope; block writes and commands</option>
-            </Select>
-          </Field>
-          <Field label="Project access" className="sm:col-span-2"><label className="flex min-h-10 items-center gap-2 text-sm text-fg"><input type="checkbox" checked={form.allowAllProjects} onChange={(event) => setForm((current) => ({ ...current, allowAllProjects: event.target.checked, projectIds: event.target.checked ? [] : current.projectIds, canCreateProjects: event.target.checked ? current.canCreateProjects : current.projectIds.length > 0 && current.canCreateProjects }))} /> All current and future projects</label>{!form.allowAllProjects && <><Input aria-label="Search allowed projects" type="search" placeholder="Search projects" value={projectFilter} onChange={(event) => setProjectFilter(event.target.value)} /><div className="mt-2 space-y-1 rounded-[10px] border border-line p-2">{formProjects.filter((project) => project.name.toLowerCase().includes(projectFilter.trim().toLowerCase())).map((project) => <label key={project.id} className="flex min-h-8 items-center gap-2 text-sm text-muted"><input type="checkbox" checked={form.projectIds.includes(String(project.id))} onChange={() => toggleProject(String(project.id))} />{project.name}</label>)}{formProjects.length === 0 && <p className="text-sm text-muted">No projects yet</p>}</div></>}</Field>
-          <p className="text-sm text-muted sm:col-span-2">With no projects selected, this token cannot access project tools or project Memory. Product Knowledge and general Memory follow your current user permission and need no project or server.</p>
+          <fieldset className="token-permissions sm:col-span-2">
+            <legend>Access permission</legend>
+            <div>
+              {(["read_only", "read_write"] as const).map(permission =>
+                <label key={permission} data-checked={form.permission === permission}>
+                  <input type="radio" name="permission" value={permission} checked={form.permission === permission}
+                    onChange={() => setForm(current => ({
+                      ...current, permission,
+                      canCreateProjects: permission === "read_write" && current.canCreateProjects,
+                    }))} />
+                  <span><strong>{permissionLabel(permission)}</strong>
+                    <small>{permission === "read_only" ? "Query within scope. Writes and commands are blocked." : "Edit, upload, deploy and run commands within scope."}</small>
+                  </span>
+                </label>)}
+            </div>
+          </fieldset>
+          <Field label="Project access" className="sm:col-span-2"><label className="flex min-h-10 items-center gap-2 text-sm text-fg"><input type="checkbox" checked={form.allowAllProjects} onChange={(event) => setForm((current) => ({ ...current, allowAllProjects: event.target.checked, defaultProjectId: event.target.checked ? current.defaultProjectId : "", projectIds: event.target.checked ? [] : current.projectIds, canCreateProjects: event.target.checked ? current.canCreateProjects : current.projectIds.length > 0 && current.canCreateProjects }))} /> All current and future projects</label>{!form.allowAllProjects && <><Input aria-label="Search allowed projects" type="search" placeholder="Search projects" value={projectFilter} onChange={(event) => setProjectFilter(event.target.value)} /><div className="mt-2 space-y-1 rounded-[10px] border border-line p-2">{formProjects.filter((project) => project.name.toLowerCase().includes(projectFilter.trim().toLowerCase())).map((project) => <label key={project.id} className="flex min-h-8 items-center gap-2 text-sm text-muted"><input type="checkbox" checked={form.projectIds.includes(String(project.id))} onChange={() => toggleProject(String(project.id))} />{project.name}</label>)}{formProjects.length === 0 && <p className="text-sm text-muted">No projects yet</p>}</div></>}</Field>
+          <p className="text-sm text-muted sm:col-span-2">{!hasProjectScope && "With no projects selected, this token cannot access project tools or project Memory. "}Product Knowledge and general Memory follow your current user permission and need no project or server.</p>
           <Field label="Allowed servers" className="sm:col-span-2"><Input aria-label="Search allowed servers" type="search" placeholder="Search servers" value={serverFilter} onChange={(event) => setServerFilter(event.target.value)} /><div className="mt-2 space-y-1 rounded-[10px] border border-line p-2">{formServers.filter((server) => [server.name, server.agentId, server.host].join(" ").toLowerCase().includes(serverFilter.trim().toLowerCase())).map((server) => <label key={server.id} className="flex min-h-8 items-center gap-2 text-sm text-muted"><input type="checkbox" checked={form.serverIds.includes(String(server.id))} onChange={() => toggleServer(String(server.id))} />{server.name}, {(server.connectionMode ?? "ssh") === "agent" ? `agent: ${server.agentId ?? "-"}` : `${server.sshUser}@${server.host}:${server.port}`}</label>)}{formServers.length === 0 && <p className="text-sm text-muted">No servers yet</p>}</div></Field>
           <Field label="Default server"><Select value={form.defaultServerId} onChange={(event) => setForm((current) => ({ ...current, defaultServerId: event.target.value }))} disabled={form.serverIds.length === 0}><option value="">No default server</option>{formServers.filter((server) => form.serverIds.includes(String(server.id))).map((server) => <option key={server.id} value={server.id}>{server.name}, {(server.connectionMode ?? "ssh") === "agent" ? server.agentId : server.host}</option>)}</Select></Field>
           <Field label="Environment"><Input value={form.environment} onChange={(event) => setForm((current) => ({ ...current, environment: event.target.value }))} /></Field>
           <label className={`flex min-h-10 items-center gap-2 text-sm sm:col-span-2 ${form.permission === "read_only" ? "text-muted" : "text-fg"}`}><input type="checkbox" disabled={form.permission === "read_only" || (!form.allowAllProjects && form.projectIds.length === 0)} checked={form.permission === "read_write" && form.canCreateProjects && (form.allowAllProjects || form.projectIds.length > 0)} onChange={(event) => setForm((current) => ({ ...current, canCreateProjects: event.target.checked }))} /> Allow this client to create projects and project directories{form.permission === "read_only" ? " (requires read-write permission)" : ""}</label>
           <section className="rounded-field border border-line bg-[var(--bg-0)] p-3 text-sm sm:col-span-2" aria-label="Permission summary">
             <h3 className="font-medium">Permission summary</h3>
-            <p>Access: {permissionLabel(form.permission)} · {form.allowAllProjects ? "All current and future projects" : form.projectIds.length + " selected projects"} · {form.serverIds.length} allowed servers</p>
+            <p>Access: {permissionLabel(form.permission)} · {form.allowAllProjects ? "All current and future projects" : form.projectIds.length + (form.projectIds.length === 1 ? " selected project" : " selected projects")} · {form.serverIds.length} allowed {form.serverIds.length === 1 ? "server" : "servers"}</p>
             <p>Default project: {projects.find((project) => String(project.id) === form.defaultProjectId)?.name ?? "None"} · Default server: {servers.find((server) => String(server.id) === form.defaultServerId)?.name ?? "None"}</p>
             <p className="text-muted">{form.permission === "read_only" ? "Read-only token: all write, upload, deployment, and command execution tools are rejected server-side." : form.canCreateProjects ? "Can create projects and project directories." : "Project creation disabled."} Share the token only with clients you trust.</p>
           </section>
           {error && <p className="text-sm text-coral sm:col-span-2" role="alert">{error}</p>}
-          <div className="flex justify-end gap-2 sm:col-span-2"><Button type="button" variant="ghost" disabled={saving} onClick={closeTokenForm}>Cancel</Button><Button type="submit" variant="primary" loading={saving}>{editingTokenId ? "Save permissions" : "Generate token"}</Button></div>
+          <div className="token-review sm:col-span-2">
+            <div role="status" aria-label="Effective access" aria-live="polite" className="token-live-scope"
+              data-warning={form.permission === "read_write" && environment.toLowerCase() === "production" && hasProjectScope}>
+              <strong>{permissionLabel(form.permission)} · {environment}</strong>
+              <span>{form.allowAllProjects ? "All current and future projects" : !hasProjectScope ? "No project tools" :
+                form.projectIds.length === 1 ? formProjects.find(p => String(p.id) === form.projectIds[0])?.name ?? "1 project" :
+                form.projectIds.length + " projects"} · {form.serverIds.length} {form.serverIds.length === 1 ? "server" : "servers"}</span>
+            </div>
+            <div className="flex justify-end gap-2"><Button type="button" variant="ghost" disabled={saving} onClick={closeTokenForm}>Cancel</Button><Button type="submit" variant="primary" loading={saving}>{editingTokenId ? "Save permissions" : "Generate token"}</Button></div>
+          </div>
         </form>
       </Dialog>
       <Dialog dismissible={false} closeOnOverlay={false} open={Boolean(createdToken)} onClose={() => setCreatedToken("")} title="MCP Access Token created"

@@ -203,6 +203,21 @@ test("engine listing counts and pages beyond 500 published documents",()=>fixtur
   assert.equal(page.page.total,501);assert.equal(page.documents.length,1);assert.equal(page.documents[0].id,"doc-0500");
 }));
 
+test("engine catalog filters visible titles and public paths before pagination",()=>fixture(async({store,control,select,searches})=>{
+  mapped(store,"alpha"); mapped(store,"beta"); mapped(store,"other",{project:"p2"}); select();
+  store.db.prepare("UPDATE knowledge_weknora_documents SET source_path=? WHERE id='alpha'").run("/private/folder/alpha.md");
+  const byTitle = await listEngineProductBackend(store,{...scope,query:" PUMP ",offset:1,limit:1},control);
+  assert.equal(byTitle.page.total,2);
+  assert.equal(byTitle.documents.length,1);
+  const byPath = await listEngineProductBackend(store,{...scope,query:"BETA.HTML"},control);
+  assert.deepEqual(byPath.documents.map(row=>row.id),["beta"]);
+  for (const query of ["private", "other.html", "%", "body"]) {
+    const empty=await listEngineProductBackend(store,{...scope,query},control);
+    assert.equal(empty.page.total,0,query);
+  }
+  assert.equal(searches.length,0);
+}));
+
 test("engine catalog status filters never return approved publications for draft or deprecated",()=>fixture(async({store,control,select,reads,searches})=>{
   mapped(store,"published");mapped(store,"staged",{status:"staged"});mapped(store,"deprecated",{status:"deprecated"});mapped(store,"foreign",{project:"p2"});mapped(store,"old-binding",{kb:"old-kb"});select();
   for(const status of [undefined,"","approved","published"]){

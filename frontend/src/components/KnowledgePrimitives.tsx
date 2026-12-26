@@ -49,14 +49,14 @@ export function StatePanel({ state, message, onRetry }: { state: "loading" | "er
 
 const badgeTones: Record<BadgeTone, string> = {
   muted: "border-white/[.16] bg-white/[.04] text-muted",
-  mint: "border-mint/40 bg-mint/10 text-mint",
+  mint: "border-mint/40 bg-mint/10 text-[rgb(var(--brand-blue-deep))]",
   sun: "border-sun/40 bg-sun/10 text-sun",
   coral: "border-coral/40 bg-coral/10 text-coral",
   gray: "border-white/[.16] bg-white/[.04] text-muted",
-  green: "border-mint/40 bg-mint/10 text-mint",
+  green: "border-mint/40 bg-mint/10 text-[rgb(var(--brand-blue-deep))]",
   amber: "border-sun/40 bg-sun/10 text-sun",
   rose: "border-coral/40 bg-coral/10 text-coral",
-  blue: "border-mint/40 bg-mint/10 text-mint",
+  blue: "border-mint/40 bg-mint/10 text-[rgb(var(--brand-blue-deep))]",
   purple: "border-white/[.16] bg-white/[.04] text-muted",
 };
 

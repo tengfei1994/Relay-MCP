@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { BookOpen, CheckCircle2, ChevronRight, CircleAlert, Filter, Search, X } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import { Badge, Drawer, PageHeader, Skeleton } from "../components/ui";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
@@ -99,7 +100,11 @@ type ToolTreeNode = {
 };
 
 function ToolTree({ nodes, selectedId }: { nodes: ToolTreeNode[]; selectedId: string }) {
-  const [expanded, setExpanded] = useState(new Set<string>());
+  const [expanded, setExpanded] = useState<Set<string>>(() => {
+    const parents = selectedId.split(":");
+    parents.pop();
+    return new Set(parents.map((_, index) => parents.slice(0, index + 1).join(":")));
+  });
   const [focused, setFocused] = useState("all");
 
   function toggle(id: string) {
@@ -167,11 +172,25 @@ export default function ToolsPage() {
   const [tools, setTools] = useState<Tool[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [sampleManagerEntities, setSampleManagerEntities] = useState<SampleManagerEntity[]>([]);
-  const [category, setCategory] = useState("all");
-  const [entity, setEntity] = useState("all");
-  const [access, setAccess] = useState("all");
-  const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState<Selection | null>(null);
+  const [params, setParams] = useSearchParams();
+  const category = params.get("category") || "all";
+  const entity = params.get("entity") || "all";
+  const access = params.get("access") || "all";
+  const query = params.get("q") ?? "";
+  const tool = tools.find(t => t.name === params.get("tool"));
+  const group = sampleManagerEntities.find(e => e.id === params.get("group"));
+  const inspector = group?.inspectors.find(item => item.id === params.get("inspector"));
+  const selected: Selection | null = tool ? { kind: "tool", tool }
+    : group && inspector ? { kind: "inspector", entity: group, inspector } : null;
+  function update(patch: Record<string, string> = {}) {
+    const next = new URLSearchParams(params);
+    for (const key of ["tool", "group", "inspector"]) next.delete(key);
+    for (const [key, value] of Object.entries(patch)) {
+      if (value && (key === "q" || value !== "all")) next.set(key, value);
+      else next.delete(key);
+    }
+    setParams(next, { replace: true });
+  }
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -204,10 +223,10 @@ export default function ToolsPage() {
       .filter((item) => entity === "all" || item.id === entity)
       .map((item) => ({
         ...item,
-        inspectors: item.inspectors.filter((inspector) => !needle || `${item.label} ${item.description} ${inspector.label} ${inspector.description} ${inspector.id}`.toLowerCase().includes(needle)),
+        inspectors: item.inspectors.filter((inspector) => (access === "all" || (inspector.readOnly ? "read-only" : "mutation") === access) && (!needle || `${item.label} ${item.description} ${inspector.label} ${inspector.description} ${inspector.id}`.toLowerCase().includes(needle))),
       }))
       .filter((item) => item.inspectors.length > 0);
-  }, [sampleManagerEntities, entity, query]);
+  }, [sampleManagerEntities, entity, query, access]);
 
 
   const categoryItems = useMemo(() => {
@@ -230,13 +249,13 @@ export default function ToolsPage() {
           <aside className="tools-category-rail" aria-label="Tools category">
             <div className="tools-category-heading"><span>Tools</span><strong>Category</strong></div>
             <ToolTree selectedId={category === "all" ? "all" : entity === "all" ? category + ":view" : category + ":" + entity + ":view"} nodes={[
-              { id: "all", label: "All tools", select: () => { setCategory("all"); setEntity("all"); } },
+              { id: "all", label: "All tools", select: () => { update({ category: "all", entity: "all" }); } },
               ...categoryItems.map((item) => ({
                 id: item.id, label: item.label, children: [
-                  { id: item.id + ":view", label: "View category", select: () => { setCategory(item.id); setEntity("all"); } },
+                  { id: item.id + ":view", label: "View category", select: () => { update({ category: item.id, entity: "all" }); } },
                   ...(item.id === "samplemanager" ? sampleManagerEntities.map((group) => ({
                     id: item.id + ":" + group.id, label: group.label, children: [
-                      { id: item.id + ":" + group.id + ":view", label: "View inspectors", select: () => { setCategory(item.id); setEntity(group.id); } },
+                      { id: item.id + ":" + group.id + ":view", label: "View inspectors", select: () => { update({ category: item.id, entity: group.id }); } },
                     ],
                   })) : []),
                 ],
@@ -248,10 +267,16 @@ export default function ToolsPage() {
             <header className="tools-toolbar">
               <div className="tools-toolbar-count"><span className="tools-toolbar-label">Tool directory</span><span>{category === "samplemanager" ? `${sampleManagerEntities.reduce((total, item) => total + item.inspectors.length, 0)} inspectors` : `${tools.length} commands`} · {shownCount} shown</span></div>
               <div className="tools-toolbar-controls">
-                <label className="tools-search"><Search size={15} aria-hidden="true" /><input aria-label="Search commands" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search commands" />{query && <button type="button" onClick={() => setQuery("")} aria-label="Clear search"><X size={15} /></button>}</label>
-                {category === "samplemanager" && <label className="tools-select-wrap"><span className="sr-only">Entity</span><select aria-label="Filter SampleManager entity" value={entity} onChange={(event) => setEntity(event.target.value)}><option value="all">All entities</option>{sampleManagerEntities.map((item) => <option key={item.id} value={item.id}>{item.label} ({item.inspectors.length})</option>)}</select></label>}
-                <div className="tools-access" role="group" aria-label="Filter access"><Filter size={14} aria-hidden="true" />{["all", "read-only", "mutation"].map((value) => <button type="button" key={value} onClick={() => setAccess(value)} className={access === value ? "is-active" : ""}>{value === "all" ? "All" : value === "read-only" ? "Read-only" : "Mutation"}</button>)}</div>
-                {(query || access !== "all" || category !== "all") && <button type="button" className="tools-reset" onClick={() => { setQuery(""); setAccess("all"); setCategory("all"); setEntity("all"); }}>Clear filters</button>}
+                <label className="tools-search"><Search size={15} aria-hidden="true" /><input aria-label="Search commands" value={query} onChange={(event) => update({ q: event.target.value })} placeholder="Search commands" />{query && <button type="button" onClick={() => update({ q: "" })} aria-label="Clear search"><X size={15} /></button>}</label>
+                <label className="tools-select-wrap tools-compact-category">
+                  <select aria-label="Tool category" value={category} onChange={e => update({category: e.target.value, entity: "all"})}>
+                    <option value="all">All categories</option>
+                    {categoryItems.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+                  </select>
+                </label>
+                {category === "samplemanager" && <label className="tools-select-wrap"><span className="sr-only">Entity</span><select aria-label="Filter SampleManager entity" value={entity} onChange={(event) => update({ entity: event.target.value })}><option value="all">All entities</option>{sampleManagerEntities.map((item) => <option key={item.id} value={item.id}>{item.label} ({item.inspectors.length})</option>)}</select></label>}
+                <div className="tools-access" role="group" aria-label="Filter access"><Filter size={14} aria-hidden="true" />{["all", "read-only", "mutation"].map((value) => <button type="button" key={value} aria-pressed={access === value} onClick={() => update({ access: value })} className={access === value ? "is-active" : ""}>{value === "all" ? "All" : value === "read-only" ? "Read-only" : "Mutation"}</button>)}</div>
+                {(query || access !== "all" || category !== "all") && <button type="button" className="tools-reset" onClick={() => { setParams({}, { replace: true }); }}>Clear filters</button>}
               </div>
             </header>
 
@@ -262,15 +287,15 @@ export default function ToolsPage() {
               {!loading && !error && category !== "samplemanager" && filtered.length === 0 && <div className="tools-state"><p>No commands match the current filters.</p></div>}
               {!loading && !error && category === "samplemanager" && visibleEntities.map((item) => <div key={item.id} className="tools-group">
                 <div className="tools-group-heading"><div><h2>{item.label}</h2><p>{item.description}</p></div><span>{item.inspectors.length}</span></div>
-                {item.inspectors.map((inspector) => <button type="button" key={`${item.id}.${inspector.id}`} onClick={() => setSelected({ kind: "inspector", entity: item, inspector })} className="tools-item"><div className="tools-item-copy"><div className="tools-item-title"><span>{inspector.label}</span><CatalogBadge>{inspector.status}</CatalogBadge></div><p>{inspector.description}</p></div>{inspector.plannedTool && <code className="tools-item-code">{inspector.plannedTool}</code>}<ChevronRight size={16} aria-hidden="true" /></button>)}
+                {item.inspectors.map((inspector) => <button type="button" key={`${item.id}.${inspector.id}`} aria-current={group?.id === item.id && selected?.kind === "inspector" && selected.inspector.id === inspector.id ? "true" : undefined} onClick={() => update({ group: item.id, inspector: inspector.id })} className="tools-item"><div className="tools-item-copy"><div className="tools-item-title"><span>{inspector.label}</span><CatalogBadge>{inspector.status}</CatalogBadge></div><p>{inspector.description}</p></div>{inspector.plannedTool && <code className="tools-item-code">{inspector.plannedTool}</code>}<ChevronRight size={16} aria-hidden="true" /></button>)}
               </div>)}
               {!loading && !error && category !== "samplemanager" && grouped.map((group) => <div key={group.id} className="tools-group">
                 <div className="tools-group-heading"><h2>{categoryLabels[group.id] ?? group.id}</h2><span>{group.tools.length}</span></div>
-                {group.tools.map((tool) => <button type="button" key={tool.name} onClick={() => setSelected({ kind: "tool", tool })} className="tools-item"><div className="tools-item-copy"><div className="tools-item-title"><code>{tool.name}</code>{tool.lifecycle !== "standard" && <CatalogBadge>{tool.lifecycle}</CatalogBadge>}</div><p>{tool.description}</p></div><div className="tools-item-badges"><CatalogBadge>{tool.access}</CatalogBadge><CatalogBadge>{tool.execution}</CatalogBadge></div><ChevronRight size={16} aria-hidden="true" /></button>)}
+                {group.tools.map((tool) => <button type="button" key={tool.name} aria-current={selected?.kind === "tool" && selected.tool.name === tool.name ? "true" : undefined} onClick={() => update({ tool: tool.name })} className="tools-item"><div className="tools-item-copy"><div className="tools-item-title"><code>{tool.name}</code>{tool.lifecycle !== "standard" && <CatalogBadge>{tool.lifecycle}</CatalogBadge>}</div><p>{tool.description}</p></div><div className="tools-item-badges"><CatalogBadge>{tool.access}</CatalogBadge><CatalogBadge>{tool.execution}</CatalogBadge></div><ChevronRight size={16} aria-hidden="true" /></button>)}
               </div>)}
             </div>
           </div>
-        <Drawer presentation="responsive" open={Boolean(selected)} onClose={() => setSelected(null)} title={selected?.kind === "tool" ? selected.tool.name : selected?.kind === "inspector" ? selected.inspector.label : "Tool details"} description={selected?.kind === "tool" ? categoryLabels[selected.tool.category] : selected?.kind === "inspector" ? selected.entity.label : undefined}>
+        <Drawer presentation="responsive" open={Boolean(selected)} onClose={() => update()} title={selected?.kind === "tool" ? selected.tool.name : selected?.kind === "inspector" ? selected.inspector.label : "Tool details"} description={selected?.kind === "tool" ? categoryLabels[selected.tool.category] : selected?.kind === "inspector" ? selected.entity.label : undefined}>
           {selected?.kind === "tool" ? <div className="tools-detail"><div className="tools-detail-intro"><BookOpen size={18} aria-hidden="true" /><p>{selected.tool.description}</p></div><dl className="tools-detail-facts">{selected.tool.entity && <div><dt>Entity</dt><dd>{sampleManagerEntities.find((item) => item.id === selected.tool.entity)?.label ?? selected.tool.entity}</dd></div>}{selected.tool.capability && <div><dt>Capability</dt><dd>{selected.tool.capability.replace(/_/g, " ")}</dd></div>}<div><dt>Access</dt><dd><CatalogBadge>{selected.tool.access}</CatalogBadge></dd></div><div><dt>Execution</dt><dd><CatalogBadge>{selected.tool.execution}</CatalogBadge></dd></div><div><dt>Lifecycle</dt><dd><CatalogBadge>{selected.tool.lifecycle}</CatalogBadge></dd></div></dl><p className="tools-detail-note">{selected.tool.access === "mutation" ? <><CircleAlert size={16} aria-hidden="true" />This command can change data or trigger an operation. Review its requirements before use.</> : <><CheckCircle2 size={16} aria-hidden="true" />This command is read-only in the Relay catalog.</>}</p></div> : selected?.kind === "inspector" ? <div className="tools-detail"><div className="tools-detail-intro"><BookOpen size={18} aria-hidden="true" /><p>{selected.inspector.description}</p></div><dl className="tools-detail-facts"><div><dt>Status</dt><dd><CatalogBadge>{selected.inspector.status}</CatalogBadge></dd></div><div><dt>Access</dt><dd><CatalogBadge>{selected.inspector.readOnly ? "read-only" : "mutation"}</CatalogBadge></dd></div>{selected.inspector.plannedTool && <div><dt>MCP tool</dt><dd><code>{selected.inspector.plannedTool}</code></dd></div>}</dl>{selected.inspector.relatedEntities && selected.inspector.relatedEntities.length > 0 && <div className="tools-detail-tags"><span>Related entities</span><div>{selected.inspector.relatedEntities.map((value) => <span key={value}>{sampleManagerEntities.find((item) => item.id === value)?.label ?? value}</span>)}</div></div>}<div className="tools-detail-tags"><span>Evidence</span><div>{selected.inspector.evidenceKinds.map((value) => <span key={value}>{value}</span>)}</div></div><p className="tools-detail-note">{selected.inspector.status === "ready" ? <><CheckCircle2 size={16} aria-hidden="true" />This inspector is available through the listed MCP tool.</> : <><CircleAlert size={16} aria-hidden="true" />This inspector is part of the Capability Pack roadmap and is not yet callable.</>}</p></div> : null}
         </Drawer>
         </div>

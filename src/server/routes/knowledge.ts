@@ -46,7 +46,7 @@ import { previewProductImage } from "../../knowledge/product-image-delivery.js";
 import { describeProductImage } from "../../knowledge/product-image-vision.js";
 import { BackfillUnavailable, enqueueImageBackfill, latestImageBackfill } from "../../knowledge/product-image-backfill.js";
 import { orphanImages, StaleImageScan } from "../../knowledge/product-image-maintenance.js";
-import { publicSourceLocation } from "../../knowledge/source-display.js";
+import { matchesCatalogText, publicSourceLocation } from "../../knowledge/source-display.js";
 import { enqueueCandidateInsight, getCandidateInsightJob } from "../../knowledge/candidate-worker.js";
 import { WikiService, WIKI_PAGE_STATUSES } from "../../knowledge/wiki.js";
 import { visibleWikiPageIds, wikiPageVisible, wikiRevisionVisible, wikiSourcesVisible } from "../../knowledge/wiki-access.js";
@@ -1368,9 +1368,10 @@ export async function knowledgeRoutes(app: FastifyInstance) {
   // backwards-compatible alias for existing clients.
   app.get("/api/knowledge/product-documents", { onRequest: [app.authenticate] }, async (request, reply) => {
     const query = request.query as Record<string, unknown>; const store = getKnowledgeStore();
+    const search = queryValue(query, "q")?.trim();
     if(new MigrationController(store).activeProductProvider()==="weknora") {
       const value=(key:string)=>queryValue(query,key),limit=parseBoundedInt(query.limit,100,1,500),offset=parseBoundedInt(query.offset,0,0,1_000_000);
-      return reply.send(await listEngineProductBackend(store,{userId:request.user.id,isAdmin:false,sampleManagerVersion:value("sampleManagerVersion"),product:value("product"),solution:value("solution"),module:value("module"),documentType:value("documentType"),language:value("language"),authority:value("authority"),status:value("status"),limit,offset}));
+      return reply.send(await listEngineProductBackend(store,{userId:request.user.id,isAdmin:false,query:search,sampleManagerVersion:value("sampleManagerVersion"),product:value("product"),solution:value("solution"),module:value("module"),documentType:value("documentType"),language:value("language"),authority:value("authority"),status:value("status"),limit,offset}));
     }
     const limit = parseBoundedInt(query.limit, 100, 1, 500); const offset = parseBoundedInt(query.offset, 0, 0, 1_000_000); const params: unknown[] = []; const where = ["d.kind='product_document'", "d.lifecycle IN ('approved','verified')"];
     const filters: Array<[string, string]> = [["d.project_name_snapshot", "product"], ["d.samplemanager_version", "sampleManagerVersion"], ["d.solution", "solution"], ["d.module", "module"], ["p.document_type", "documentType"], ["p.language", "language"], ["p.authority", "authority"], ["p.document_family_id", "documentFamilyId"]];
@@ -1380,6 +1381,19 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     const sortColumn = ({ updatedAt: "d.updated_at", title: "d.title", version: "p.version", sourcePath: "p.source_path" } as Record<string, string>)[queryValue(query, "sort") ?? "updatedAt"] ?? "d.updated_at";
     const order = String(queryValue(query, "order") ?? "desc").toLowerCase() === "asc" ? "ASC" : "DESC";
     const countOnly = parseBoolean(query.countOnly);
+    if (search) {
+      // Only read metadata until after filtering. Search the same sanitized source
+      // shown in the UI and apply the same IDs to the total and the selected page.
+      const [catalog] = await knowledgeRead(reply, store, [{
+        sql: `SELECT d.id, d.title, p.source_path, d.source_locator FROM knowledge_documents d
+              JOIN knowledge_product_documents p ON p.id=d.id WHERE ${where.join(" AND ")}`,
+        params, mode: "all",
+      }]) as [KnowledgeRow[]];
+      const needle = search.toLowerCase();
+      const ids = catalog.filter(row => matchesCatalogText(row, needle)).map(row => row.id);
+      where.push("d.id IN (SELECT value FROM json_each(?))");
+      params.push(JSON.stringify(ids));
+    }
     const statements: KnowledgeReadStatement[] = [
       { sql: `SELECT COUNT(*) AS count FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id WHERE ${where.join(" AND ")}`, params, mode: "get" },
     ];

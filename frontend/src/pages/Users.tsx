@@ -156,7 +156,7 @@ export default function UsersPage({ embedded: embeddedProp = false }: { embedded
     { key: "username", header: "Username", render: (account: UserRecord) => <strong className="break-all">{account.username}{account.id === me?.id && <span className="ml-2 text-xs font-normal text-muted">(you)</span>}</strong> },
     { key: "status", header: "Status", render: (account: UserRecord) => <StatusPill status={account.accountStatus ?? "active"} /> },
     { key: "role", header: "Role", className: "users-secondary-field", render: (account: UserRecord) => account.isAdmin ? "Administrator" : "User" },
-    { key: "knowledge", header: "Knowledge", className: "users-secondary-field", render: (account: UserRecord) => account.isAdmin ? "Enabled (administrator)" : account.knowledgeEnabled ? "Enabled" : "Disabled" },
+    { key: "knowledge", header: "Knowledge", className: mode === "permissions" ? "" : "users-secondary-field", render: (account: UserRecord) => account.isAdmin ? "Enabled (administrator)" : account.knowledgeEnabled ? "Enabled" : "Disabled" },
     { key: "details", header: "", render: (account: UserRecord) => <Button type="button" variant="ghost" onClick={() => showDetails(account.id)} aria-label={"View details for " + account.username}>Details</Button> },
   ];
 

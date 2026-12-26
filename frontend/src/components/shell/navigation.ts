@@ -68,7 +68,7 @@ export const knowledgeNavigation = [
       "/knowledge/memory-submissions",
     ].some((path) => matchesPath(pathname, path)),
   },
-  { label: "Operations", path: "/knowledge/operations/capture", matches: (pathname: string) => matchesPath(pathname, "/knowledge/operations") },
+  { label: "Operations", adminOnly: true, path: "/knowledge/operations/capture", matches: (pathname: string) => matchesPath(pathname, "/knowledge/operations") },
 ];
 
 export const pageTabNavigation = {
@@ -95,3 +95,29 @@ export const pageTabNavigation = {
     { label: "Wiki generation", path: "/knowledge/operations/wiki-generation", end: true, adminOnly: true, matches: (pathname: string) => matchesPath(pathname, "/knowledge/operations/wiki-generation") },
   ],
 } as const;
+
+const otherPages: Record<string, string> = {
+  "/account": "Account", "/knowledge/candidates": "Historical candidates",
+  "/knowledge/cases": "Cases", "/knowledge/patterns": "Patterns",
+  "/knowledge/integrated/providers": "Providers", "/knowledge/integrated/gates": "Release gates",
+};
+
+export function routeLabel(path: string, search: string) {
+  const query = new URLSearchParams(search);
+  if (path === "/admin") {
+    const section = query.get("section");
+    if (query.get("view") === "users") {
+      if (section === "requests") return "Access requests";
+      if (section === "permissions") return "Knowledge permissions";
+      return "Users & access";
+    }
+    if (query.get("view") === "tokens") return section === "agents" ? "Agent tokens" : "Token management";
+    return "Admin";
+  }
+  if (path === "/activity" && (query.get("view") === "jobs" || query.has("job"))) return "Jobs · Activity";
+  if (path === "/tokens/agents") return "Agent tokens";
+  const section = knowledgeNavigation.find(item => item.matches(path));
+  const label = otherPages[path] ?? Object.values(pageTabNavigation).flat().find(item => item.path === path)?.label;
+  if (section && path !== "/knowledge") return label ? label + " · " + section.label : section.label;
+  return label ?? primaryNavigation.find(item => item.path === path)?.label ?? "Workspace";
+}

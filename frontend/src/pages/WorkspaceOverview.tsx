@@ -64,7 +64,7 @@ export default function WorkspaceOverview() {
         <div><dt>Relay API</dt><dd data-health={health}><i aria-hidden="true" />{healthLabels[health]}</dd></div>
         <div><dt>Projects</dt><dd>{loading ? "Loading…" : error ? "Unavailable" : projects.length}</dd></div>
         <div><dt>Configured servers</dt><dd>{serverCount === undefined ? "Loading…" : serverCount === "unavailable" ?
-          <button className="workspace-text-action" type="button" onClick={() => { setServerCount(undefined); setServerAttempt((attempt) => attempt + 1); }}>Unavailable · Retry</button> : serverCount}</dd></div>
+          <button className="workspace-text-action" type="button" onClick={() => { setServerCount(undefined); setServerAttempt((attempt) => attempt + 1); }}>Unavailable · Retry</button> : serverCount === 0 ? <Link className="workspace-text-action" to="/servers">Connect a server</Link> : serverCount}</dd></div>
       </dl>
       {(health === "offline" || health === "degraded") && <p className="workspace-notice" role="status">
         {health === "offline" ? "Relay could not be reached. Check your connection." : "Relay reported an issue. Some operations may fail."} Status is checked automatically.

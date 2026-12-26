@@ -5,7 +5,7 @@ import { useAuth } from "../../App";
 import type { KnowledgeScope } from "../../knowledge/integrated-search";
 import { Button, Select } from "../ui";
 
-interface Figure {
+export interface Figure {
   imageId: string;
   width: number;
   height: number;
@@ -15,7 +15,7 @@ interface Figure {
   vision?: { summary: string; controls: string[]; keywords: string[] };
 }
 
-function ImagePreview({ id, image, admin, onDescribed }: {
+export function ImagePreview({ id, image, admin, onDescribed }: {
   id: string; image: Figure; admin: boolean; onDescribed: (vision: NonNullable<Figure["vision"]>) => void;
 }) {
   const [url, setUrl] = useState("");

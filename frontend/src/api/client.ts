@@ -209,6 +209,9 @@ export const api = {
   describeProductImage: (id: string, imageId: string, providerId: string) =>
     request<{ vision: { summary: string; controls: string[]; keywords: string[] } }>("POST", `/knowledge/product-documents/${encodeURIComponent(id)}/images/${encodeURIComponent(imageId)}/describe`, { providerId }),
   productDocumentImports: (limit = 50) => request<{ runs: unknown[] }>("GET", `/knowledge/product-documents/imports?limit=${limit}`),
+  productImageCleanup: (scan?: string) =>
+    request<{ files: number; bytes: number; scan: string }>("POST", "/knowledge/product-documents/imports/image-cleanup",
+      scan ? { action: "apply", scan } : { action: "scan" }, scan ? { "Idempotency-Key": crypto.getRandomValues(new Uint32Array(4)).join("-") } : undefined),
   productDocumentImportDetail: (id: string) => request<unknown>("GET", `/knowledge/product-documents/imports/${encodeURIComponent(id)}`),
   productImageBackfillStatus: (id: string) => request<{ job: ImageBackfillJob | null }>(
     "GET", `/knowledge/product-documents/imports/${encodeURIComponent(id)}/backfill-images`),

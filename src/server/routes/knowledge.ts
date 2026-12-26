@@ -45,6 +45,7 @@ import { readPublicProduct, searchPublicProductChunks } from "../../knowledge/pr
 import { previewProductImage } from "../../knowledge/product-image-delivery.js";
 import { describeProductImage } from "../../knowledge/product-image-vision.js";
 import { BackfillUnavailable, enqueueImageBackfill, latestImageBackfill } from "../../knowledge/product-image-backfill.js";
+import { orphanImages, StaleImageScan } from "../../knowledge/product-image-maintenance.js";
 import { publicSourceLocation } from "../../knowledge/source-display.js";
 import { enqueueCandidateInsight, getCandidateInsightJob } from "../../knowledge/candidate-worker.js";
 import { WikiService, WIKI_PAGE_STATUSES } from "../../knowledge/wiki.js";
@@ -289,7 +290,8 @@ async function listVisibleImportRuns(reply:FastifyReply,store:ReturnType<typeof 
   const runs = visible.slice(offset,offset+limit).map(({batch_metadata_json,has_source,...row}) => {
     if (!withImageActions) return row;
     const kind = safeRows(() => JSON.parse(String(batch_metadata_json ?? "{}")).classification, "unknown");
-    return { ...row, canBackfillImages: !!has_source && (!kind || kind === "product") && ["succeeded", "partial"].includes(String(row.status)) };
+    const imageUsage = safeRows(() => JSON.parse(String(batch_metadata_json)).imageUsage, undefined);
+    return { ...row, imageUsage, canBackfillImages: !!has_source && (!kind || kind === "product") && ["succeeded", "partial"].includes(String(row.status)) };
   });
   return {runs,page:{limit,offset,total:visible.length}};
 }
@@ -1440,6 +1442,31 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     } catch (error) { return sendError(reply, error, 400); }
   });
 
+  app.post("/api/knowledge/product-documents/imports/image-cleanup", { onRequest: [app.authenticate] }, async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    const actorId = request.user.id;
+    const actor = db.select({ active: users.accountStatus, admin: users.isAdmin }).from(users).where(eq(users.id, actorId)).get();
+    if (!request.user.isAdmin || !actor?.admin || actor.active !== "active") return reply.status(403).send({ error: "Administrator access is required" });
+    const body = z.discriminatedUnion("action", [
+      z.object({ action: z.literal("scan") }).strict(),
+      z.object({ action: z.literal("apply"), scan: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
+    ]).safeParse(request.body);
+    if (!body.success) return reply.status(400).send({ error: "Scan unused images before cleanup." });
+    const store = getKnowledgeStore(), input = body.data;
+    if (input.action === "scan") return reply.send(orphanImages(store));
+    try {
+      const result = store.db.transaction(() => replayOrRun(store, actorId, "product-images:cleanup", idempotencyKey(request), () => {
+        const removed = orphanImages(store, input.scan);
+        store.audit({ actorId, action: "product.images.cleanup", entityType: "product_images", entityId: input.scan,
+          details: { files: removed.files, bytes: removed.bytes } });
+        return removed;
+      }, input)).immediate();
+      return reply.send(result);
+    } catch (error) {
+      if (error instanceof StaleImageScan) return reply.status(409).send({ error: error.message });
+      throw error;
+    }
+  });
   app.get("/api/knowledge/product-documents/imports", { onRequest: [app.authenticate] }, async (request, reply) => {
     const store = getKnowledgeStore(); const query = request.query as Record<string, unknown>; const limit = parseBoundedInt(query.limit, 100, 1, 500); const offset = parseBoundedInt(query.offset, 0, 0, 1_000_000);
     return reply.send(await listVisibleImportRuns(reply,store,request.user.id,limit,offset,true));
@@ -1450,6 +1477,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     const found = store.db.prepare("SELECT id,status,imported,skipped,failed,started_at,finished_at,source_commit,source_sha256,batch_metadata_json FROM knowledge_ingest_runs WHERE id=?").get(id) as KnowledgeRow | undefined;
     if (!found || !await canReadImportRun(reply,store,request.user.id,found)) return reply.status(404).send({ error: "Ingest run not found" });
     const {batch_metadata_json:_metadata,...run}=found;
+    run.imageUsage = safeRows(() => JSON.parse(String(_metadata)).imageUsage, undefined);
     const items = safeRows(() => store.db.prepare("SELECT id,relative_path,document_id,status,source_sha256,warning,error,created_at,updated_at FROM knowledge_product_document_items WHERE run_id=? ORDER BY relative_path").all(id), []);
     return reply.send({ run, items });
   });

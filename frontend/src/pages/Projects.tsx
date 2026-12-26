@@ -1,14 +1,16 @@
 import { useEffect, useLayoutEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Archive, ChevronRight, Eye, Ellipsis, File, FileImage, FileText, Folder, Plus, Server as ServerIcon, Link2, Unlink, Settings, Pencil, Trash2 } from "lucide-react";
+import { ArrowUp, Boxes, FileArchive, FileCode2, FileJson, FileSpreadsheet, LayoutGrid, List, Archive, ChevronRight, Eye, Ellipsis, File, FileImage, FileText, Folder, Plus, Server as ServerIcon, Link2, Unlink, Pencil, Trash2 } from "lucide-react";
 import { api } from "../api/client";
-import { useProjectScope } from "../context/ProjectScope";
+import { useProjectScope, type Project } from "../context/ProjectScope";
 import { Button, Combobox, ConfirmDialog, Dialog, Drawer, EmptyState, Field, Input, Select, useToast } from "../components/ui";
 import { CompactName } from "../components/shell/ProjectPicker";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
 import { AgentSetupDialog } from "../components/AgentSetupDialog";
 
-type Project = { id: number; name: string; description?: string };
+import { DirectorySearch } from "../components/DirectorySearch";
+import "./project-files.css";
+
 type FileTarget = { linkId: number; path?: string; server: string; instance?: string; environment?: string };
 type FileEntry = { name: string; type?: string; size?: number; modifiedAt?: string; target?: FileTarget; targetInherited?: boolean };
 type FilePreview = { path: string; name?: string; content: string; size: number; modifiedAt: string; truncated: boolean };
@@ -190,8 +192,27 @@ type FileActions = {
   remove: (file: FileEntry, path: string) => void;
 };
 
-function FileTreeRow({ file, path, projectId, actions, depth = 0 }: {
-  file: FileEntry; path: string; projectId: number; actions: FileActions; depth?: number;
+const modifiedDate = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
+
+function FileGlyph({ file, grid }: { file: FileEntry; grid: boolean }) {
+  if (file.type === "directory") return <span className="file-folder" data-linked={Boolean(file.target)} aria-hidden="true">
+    {file.target && grid && <Link2 size={21} />}
+  </span>;
+  const extension = fileExtension(file.name);
+  const kind = previewKindFor(file.name);
+  const Icon = kind === "image" ? FileImage : kind === "archive" ? FileArchive :
+    ["csv", "tsv", "xls", "xlsx"].includes(extension) ? FileSpreadsheet :
+    ["json", "jsonl"].includes(extension) ? FileJson :
+    ["ts", "tsx", "js", "jsx", "py", "sql", "ps1", "cs", "xml", "sh", "html", "yml", "yaml"].includes(extension) ? FileCode2 : FileText;
+  if (grid) return <span className="file-paper" aria-hidden="true">
+    <Icon size={19} />
+    <span>{/^[a-z0-9]{1,5}$/.test(extension) ? extension.toUpperCase() : "FILE"}</span>
+  </span>;
+  return <Icon className="file-glyph" size={22} strokeWidth={1.7} aria-hidden="true" />;
+}
+
+function FileTreeRow({ file, path, projectId, actions, depth = 0, grid = false }: {
+  file: FileEntry; path: string; projectId: number; actions: FileActions; depth?: number; grid?: boolean;
 }) {
   const id = useId();
   const menu = useRef<HTMLButtonElement>(null);
@@ -201,6 +222,12 @@ function FileTreeRow({ file, path, projectId, actions, depth = 0 }: {
   const [loadError, setLoadError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const isDirectory = file.type === "directory";
+  const target = file.target;
+  const targetInfo = target
+    ? [target.server, target.instance ?? "No instance", target.environment, file.targetInherited ? "Inherited" : ""].filter(Boolean).join(" · ")
+    : "No target assigned";
+  const modified = formatDate(file.modifiedAt);
+  const dateLabel = modified && file.modifiedAt && modifiedDate.format(new Date(file.modifiedAt));
   useEffect(() => {
     if (!expanded) return;
     const controller = new AbortController();
@@ -218,43 +245,50 @@ function FileTreeRow({ file, path, projectId, actions, depth = 0 }: {
     actions[action](file, path);
   }
 
-  return <li className={depth ? "border-l border-line pl-1 sm:pl-3" : ""}>
-    <div className="flex min-w-0 items-center gap-1" onContextMenu={(event) => {
-      event.preventDefault();
-      menu.current?.focus();
-      setMenuOpen(true);
-    }}>
-      {isDirectory && <button type="button" className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-ctl text-muted hover:bg-[var(--hover)]"
-        aria-label={(expanded ? "Collapse " : "Expand ") + file.name} aria-expanded={expanded} aria-controls={id + "-children"}
+  return <li className="file-entry">
+    <div className="file-row" data-open={isDirectory && expanded && !grid} data-menu={menuOpen}
+      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMenuOpen(false); }}
+      onKeyDown={event => {
+        if (event.key === "Escape" && menuOpen) {
+          event.preventDefault();
+          setMenuOpen(false);
+          menu.current?.focus();
+        }
+      }}
+      onContextMenu={event => {
+        event.preventDefault();
+        menu.current?.focus();
+        setMenuOpen(true);
+      }}>
+      {!grid && (isDirectory ? <button type="button" className="file-toggle"
+        aria-label={(expanded ? "Collapse " : "Expand ") + file.name} aria-expanded={expanded} aria-controls={expanded ? id + "-children" : undefined}
         onClick={() => setExpanded(!expanded)}>
-        <ChevronRight size={16} className={expanded ? "rotate-90" : ""} aria-hidden="true" />
-      </button>}
-      <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-ctl px-2 py-1.5 text-left text-sm hover:bg-[var(--hover)]"
+        <ChevronRight size={15} aria-hidden="true" />
+      </button> : <span className="file-spacer" />)}
+      <button type="button" className="file-open" aria-describedby={id + "-info"}
         aria-label={(isDirectory ? "Open folder " : "Preview ") + file.name} onClick={() => actions.open(file, path)}>
-        {isDirectory ? <Folder size={14} className="shrink-0 text-mint" /> : <File size={14} className="shrink-0" />}
-        <span className="min-w-0 flex-1">
-          <CompactName name={file.name} tail={isDirectory ? 6 : 9} />
-          <span className="block break-words text-xs text-muted">{file.target
-            ? [file.target.server, file.target.instance ?? "No instance", file.target.environment, file.targetInherited ? "Inherited" : ""].filter(Boolean).join(" · ")
-            : "No target assigned"}</span>
+        <span className="file-identity"><FileGlyph file={file} grid={grid} /><CompactName name={file.name} tail={isDirectory ? 6 : 9} /></span>
+        <span className="file-target" data-linked={Boolean(target)} title={targetInfo}>
+          {target ? <><Link2 size={14} aria-hidden="true" /><span>{grid ? target.server : targetInfo}</span></> : "—"}
         </span>
-        {!isDirectory && <span className="shrink-0 text-xs text-muted">{formatBytes(file.size)}</span>}
+        <span className="file-modified" title={modified}>{dateLabel || "—"}</span>
+        <span className="file-size">{isDirectory ? (grid ? target ? "" : "Folder" : "—") : formatBytes(file.size)}</span>
       </button>
-      <button type="button" ref={menu} className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-ctl text-muted hover:bg-[var(--hover)]"
-        aria-label={"More actions for " + file.name} aria-expanded={menuOpen} aria-controls={id + "-actions"}
-        onClick={() => setMenuOpen(!menuOpen)} onKeyDown={(event) => { if (event.key === "Escape") setMenuOpen(false); }}>
+      <span id={id + "-info"} className="sr-only">{[targetInfo, modified, !isDirectory && formatBytes(file.size)].filter(Boolean).join(", ")}</span>
+      <button type="button" ref={menu} className="directory-action file-actions-trigger"
+        aria-label={"More actions for " + file.name} aria-expanded={menuOpen} aria-controls={menuOpen ? id + "-actions" : undefined}
+        onClick={() => setMenuOpen(!menuOpen)}>
         <Ellipsis size={18} aria-hidden="true" />
       </button>
+      {menuOpen && <div id={id + "-actions"} role="group" aria-label={"Actions for " + file.name} className="file-actions">
+        <span title={targetInfo}>{targetInfo}</span>
+        <button type="button" onClick={() => run("assign")} aria-label={"Assign target for " + file.name}><Link2 size={15} />Assign target</button>
+        {!isDirectory && <button type="button" onClick={() => run("open")}><Eye size={15} />Preview</button>}
+        <button type="button" onClick={() => run("rename")} aria-label={"Rename " + file.name}><Pencil size={15} />Rename</button>
+        <button type="button" onClick={() => run("remove")} aria-label={"Delete " + file.name}><Trash2 size={15} />Delete</button>
+      </div>}
     </div>
-    {menuOpen && <div id={id + "-actions"} role="group" aria-label={"Actions for " + file.name} className="flex flex-wrap justify-end gap-1 border-b border-line pb-1"
-      onBlur={(event) => { if (event.relatedTarget !== menu.current && !event.currentTarget.contains(event.relatedTarget)) setMenuOpen(false); }}
-      onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); menu.current?.focus(); setMenuOpen(false); } }}>
-      <Button type="button" variant="ghost" onClick={() => run("assign")} aria-label={"Assign target for " + file.name}><Link2 size={14} />Assign target</Button>
-      {!isDirectory && <Button type="button" variant="ghost" onClick={() => run("open")}><Eye size={14} />Preview</Button>}
-      <Button type="button" variant="ghost" onClick={() => run("rename")} aria-label={"Rename " + file.name}><Pencil size={14} />Rename</Button>
-      <Button type="button" variant="ghost" onClick={() => run("remove")} aria-label={"Delete " + file.name}><Trash2 size={14} />Delete</Button>
-    </div>}
-    {expanded && <div id={id + "-children"} className={depth < 5 ? "ml-3 sm:ml-5" : undefined}>
+    {!grid && expanded && <div id={id + "-children"} className={depth < 5 ? "file-children" : undefined}>
       {loadError ? <div className="px-3 text-sm text-coral" role="alert">{loadError} <Button variant="ghost" type="button" onClick={() => setAttempt((value) => value + 1)}>Retry</Button></div>
         : !children ? <p className="px-3 text-sm text-muted" role="status">Loading folder…</p>
           : children.length === 0 ? <p className="px-3 text-sm text-muted">Empty directory</p>
@@ -275,6 +309,10 @@ export default function ProjectsPage() {
   const showServers = params.get("view") === "servers";
   const [confirm, setConfirm] = useState<ConfirmState>(null);
   const [files, setFiles] = useState<FileEntry[]>([]);
+  const [projectQuery, setProjectQuery] = useState("");
+  const activeProject = useRef<HTMLDivElement>(null);
+  const [fileQuery, setFileQuery] = useState("");
+  const [grid, setGrid] = useState(false);
   const [filesLoading, setFilesLoading] = useState(false);
   const [projectSize, setProjectSize] = useState<number>();
   const [projectSizeLoading, setProjectSizeLoading] = useState(false);
@@ -382,6 +420,7 @@ export default function ProjectsPage() {
     setRenameTarget(null);
     setDeleteFileTarget(null);
     setConfirm(null);
+    setFileQuery("");
     if (selected && !showServers) void refreshFiles(selected.id, currentPath);
     return () => { filesRequest.current += 1; previewRequest.current += 1; targetRequest.current += 1; };
   }, [selected?.id, currentPath, showServers]);
@@ -676,6 +715,57 @@ export default function ProjectsPage() {
     setAvailableInstances([]);
   };
 
+  useLayoutEffect(() => {
+    // Clearing a filter can move the selection far down the list. Keep the file pane still.
+    const row = activeProject.current;
+    const list = row?.parentElement;
+    if (projectQuery || !row || !list?.clientHeight) return;
+    if (row.offsetTop < list.scrollTop || row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight) {
+      list.scrollTop = row.offsetTop - (list.clientHeight - row.offsetHeight) / 2;
+    }
+  }, [selected?.id, projectQuery, projects]);
+
+  const nameCounts = new Map<string, number>();
+  for (const project of projects) nameCounts.set(project.name, (nameCounts.get(project.name) ?? 0) + 1);
+  const projectOwner = (project: Project) => (nameCounts.get(project.name) ?? 0) > 1
+    ? project.ownerUsername ?? `#${project.id}` : "";
+  const projectNeedle = projectQuery.trim().toLowerCase();
+  const showProjectSearch = projects.length >= 8;
+  const visibleProjects = showProjectSearch && projectNeedle
+    ? projects.filter(project => [project.name, project.ownerUsername, project.id].join(" ").toLowerCase().includes(projectNeedle))
+    : projects;
+  const needle = fileQuery.trim().toLowerCase();
+  const visibleFiles = needle ? files.filter(file => file.name.toLowerCase().includes(needle)) : files;
+  const folders = visibleFiles.filter(file => file.type === "directory").length;
+  const documents = visibleFiles.length - folders;
+  function projectActions(project: Project, compact = false) {
+    const owner = projectOwner(project);
+    const label = owner ? `${project.name} · ${owner}` : project.name;
+    return <details key={project.id} className="project-actions"
+      onToggle={event => {
+        if (event.currentTarget.open) event.currentTarget.querySelector("div")?.scrollIntoView({ block: "nearest" });
+      }}
+      onKeyDown={event => {
+        if (event.key !== "Escape") return;
+        event.currentTarget.open = false;
+        event.currentTarget.querySelector("summary")?.focus();
+      }}
+      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}>
+      <summary aria-label={compact ? "Project actions" : "Project actions for " + label}><Ellipsis size={17} /></summary>
+      <div>
+        <strong title={label}>{label}</strong>
+        <button type="button" onClick={event => {
+          event.currentTarget.closest("details")?.removeAttribute("open");
+          openServerPanel(project);
+        }}><ServerIcon size={15} />Manage servers</button>
+        <button type="button" className="text-coral" onClick={event => {
+          event.currentTarget.closest("details")?.removeAttribute("open");
+          deleteProject(project.id);
+        }}><Trash2 size={15} />Delete project</button>
+      </div>
+    </details>;
+  }
+
   const linkTarget = allServers.find(s => String(s.id) === linkForm.serverId);
   function chooseServer(server?: Server) {
     setLinkForm(current => ({ ...current, serverId: server ? String(server.id) : "",
@@ -688,55 +778,44 @@ export default function ProjectsPage() {
 
 
   return (
-    <AppPageFrame variant="wide" className="app-page-frame-workspace">
+    <AppPageFrame variant="wide" className="app-page-frame-workspace project-workbench">
       {(workspaceError || projectsError) && <p className="mb-3 rounded-[10px] border border-coral/40 bg-coral/10 px-4 py-3 text-sm text-coral" role="alert">{workspaceError || projectsError}</p>}
-      <div className="app-workspace-panel flex min-h-0 flex-1">
+      <div className="app-workspace-panel directory-surface flex min-h-0 flex-1">
       <aside className="app-project-sidebar flex flex-col border-r border-line">
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
-          <h1 className="font-display text-sm font-medium text-fg">Your projects</h1>
-          {selected && <details key={selected.id} className="project-actions"
-            onKeyDown={e => { if (e.key === "Escape") { e.currentTarget.open = false; e.currentTarget.querySelector("summary")?.focus(); } }}
-            onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}>
-            <summary aria-label="Project actions"><Ellipsis size={18} /></summary>
-            <div>
-              <strong>{selected.name}</strong>
-              <button type="button" onClick={e => { e.currentTarget.closest("details")?.removeAttribute("open"); openServerPanel(selected); }}>Manage servers</button>
-              <button type="button" className="text-coral" onClick={e => { e.currentTarget.closest("details")?.removeAttribute("open"); deleteProject(selected.id); }}>Delete project</button>
-            </div>
-          </details>}
+          <h1 className="project-heading"><Boxes size={18} aria-hidden="true" />Projects</h1>
+          {selected && projectActions(selected, true)}
           <button type="button" onClick={() => { setError(""); setShowCreate(true); }} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded text-muted transition-colors hover:text-mint" aria-label="Create project">
             <Plus size={16} />
           </button>
         </div>
 
-        <div className="project-list flex-1 space-y-1 overflow-y-auto p-2">
-          {projects.map((p) => (
-            <div
-              key={p.id}
-              className={`group flex items-center justify-between rounded-ctl px-2 py-1 text-sm transition-colors ${
-                selected?.id === p.id && !showServers ? "bg-white/10 text-fg" : "text-muted hover:bg-white/5 hover:text-fg"
-              }`}
-            >
-              <button type="button" onClick={() => openProject(p)} aria-current={selected?.id === p.id && !showServers ? "page" : undefined} className="flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded px-1 text-left">
-                <Folder size={14} className="shrink-0" />
-                <span className="project-list-name"><CompactName name={p.name} />{projects.filter((other) => other.name === p.name).length > 1 ? ` · ${p.ownerUsername ?? `#${p.id}`}` : ""}</span>
-              </button>
-              <div className="hidden items-center gap-1 group-hover:flex group-focus-within:flex max-sm:flex">
-                <button type="button" onClick={() => openServerPanel(p)} className="inline-flex min-h-9 min-w-9 items-center justify-center rounded text-muted hover:text-mint" title="Manage servers" aria-label={`Manage servers for ${p.name}`}>
-                  <Settings size={13} />
+        <div className="project-list">
+          {showProjectSearch && <div className="project-search">
+            <DirectorySearch label="Filter projects" value={projectQuery} onChange={setProjectQuery} />
+          </div>}
+          <div className="project-rows">
+            {visibleProjects.map(p => (
+              <div className="project-row" key={p.id} ref={selected?.id === p.id ? activeProject : undefined}>
+                <button type="button" onClick={() => { setProjectQuery(""); openProject(p); }}
+                  aria-current={selected?.id === p.id ? "page" : undefined} className="project-select">
+                  <span className="project-initial" aria-hidden="true">{Array.from(p.name)[0]?.toUpperCase()}</span>
+                  <span className="project-list-name">
+                    <span title={p.name}>{p.name}</span>
+                    {projectOwner(p) && <small>{projectOwner(p)}</small>}
+                  </span>
                 </button>
-                <button type="button" onClick={() => deleteProject(p.id)} className="inline-flex min-h-9 min-w-9 items-center justify-center rounded text-muted hover:text-coral" aria-label={`Delete ${p.name}`}>
-                  <Trash2 size={13} />
-                </button>
+                {projectActions(p)}
               </div>
-            </div>
-          ))}
-          {projectsLoading ? <p className="px-3 py-2 text-xs text-muted" role="status">Loading projects…</p> : projects.length === 0 && !workspaceError && <p className="px-3 py-2 text-xs text-muted">No projects yet.</p>}
+            ))}
+            {projects.length > 0 && !visibleProjects.length && <p role="status" className="text-sm text-muted p-2">No matching projects.</p>}
+            {projectsLoading ? <p className="px-3 py-2 text-xs text-muted" role="status">Loading projects…</p> : projects.length === 0 && !workspaceError && <p className="px-3 py-2 text-xs text-muted">No projects yet.</p>}
+          </div>
         </div>
       </aside>
 
       {/* Main panel */}
-      <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="file-panel flex min-w-0 flex-1 flex-col">
         {!selected ? (
           <div className="project-start"><div className="project-start-icon"><Folder size={28} /></div><h2>{projects.length ? "Select a project" : "No projects yet"}</h2><p>{projects.length ? "Open a project to browse files and manage its runtime links." : "Create a project to start organizing files and runtime links."}</p>{!projectsLoading && !workspaceError && <Button variant="ghost" onClick={() => { if (projects.length) openProject(projects[0]); else { setError(""); setShowCreate(true); } }}>{projects.length ? "Open a project" : "Create a project"}<ChevronRight size={15} /></Button>}</div>
         ) : showServers ? (
@@ -801,6 +880,7 @@ export default function ProjectsPage() {
           /* File browser */
           <>
             <div className="project-file-header flex min-w-0 flex-wrap items-center gap-1 border-b border-line px-4 py-3 text-sm text-muted">
+              {currentPath && <button type="button" onClick={goUp} className="directory-action" aria-label="Parent folder" title="Parent folder"><ArrowUp size={17} /></button>}
               <nav aria-label="Workspace path" className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                 <button
                   type="button"
@@ -809,7 +889,7 @@ export default function ProjectsPage() {
                   className={`max-w-full min-w-0 rounded px-1 py-0.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sun ${currentPath ? "hover:text-fg" : "cursor-default text-fg"}`}
                   aria-current={currentPath ? undefined : "page"}
                 >
-                  <CompactName name={selected.name} />
+                  <span className="file-folder" aria-hidden="true" /><CompactName name={selected.name} />
                 </button>
                 {currentPath.split("/").filter(Boolean).map((part, i, arr) => (
                   <span key={`${part}-${i}`} className="flex min-w-0 max-w-full items-center gap-1">
@@ -825,29 +905,36 @@ export default function ProjectsPage() {
                 ))}
               </nav>
               <Button type="button" variant="ghost" size="sm" onClick={() => openServerPanel(selected)} className="ml-auto">
-                <ServerIcon size={12} /> Servers
+                <ServerIcon size={15} /> Servers
               </Button>
-              <span className="shrink-0 rounded border border-line px-2 py-1 text-xs text-muted" title="Total size of this project folder">
-                {projectSizeLoading ? "Calculating…" : <><span className="project-size-label">Project size · </span>{formatBytes(projectSize ?? 0)}</>}
-              </span>
             </div>
 
             <div className="ui-detail-layout flex-1">
-            <div className="flex-1 overflow-y-auto p-4">
-              {currentPath && (
-                <button type="button" onClick={goUp} className="mb-1 flex w-full items-center gap-2 rounded px-3 py-1.5 text-left text-xs text-muted hover:bg-white/5 hover:text-fg">
-                  ..
-                </button>
-              )}
-              <ul aria-label="Project files">{files.map((file) => (
-                <FileTreeRow key={pathFor(file.name)} file={file} path={pathFor(file.name)} projectId={selected.id} actions={{
+            <div className="file-browser">
+              <div className="file-toolbar">
+                <DirectorySearch label="Filter this folder" value={fileQuery} onChange={setFileQuery} />
+                <div className="directory-choice" role="group" aria-label="File layout">
+                  <button type="button" aria-label="List view" title="List view" aria-pressed={!grid} onClick={() => setGrid(false)}><List size={18} /></button>
+                  <button type="button" aria-label="Grid view" title="Grid view" aria-pressed={grid} onClick={() => setGrid(true)}><LayoutGrid size={17} /></button>
+                </div>
+              </div>
+              {!grid && <div className="file-columns" aria-hidden="true">
+                <span>Name</span><span className="file-target">Server target</span><span className="file-modified">Modified</span><span className="file-size">Size</span>
+              </div>}
+              <ul aria-label="Project files" className={grid ? "file-grid" : "file-list"}>{visibleFiles.map((file) => (
+                <FileTreeRow key={pathFor(file.name)} grid={grid} file={file} path={pathFor(file.name)} projectId={selected.id} actions={{
                   open: (item, path) => item.type === "directory" ? openLocation(selected.id, path) : void openPreview(path, item),
                   assign: (item, path) => void editFileTarget(item, path),
                   rename: (item, path) => { setRenameTarget({ path, name: item.name }); setRenameName(item.name); },
                   remove: (item, path) => setDeleteFileTarget({ path, name: item.name, type: item.type }),
                 }} />
               ))}</ul>
-              {filesLoading ? <p className="px-3 text-xs text-muted" role="status">Loading files…</p> : files.length === 0 && !workspaceError && <p className="px-3 text-xs text-muted">Empty directory</p>}
+              {filesLoading ? <p className="file-message" role="status">Loading files…</p> : visibleFiles.length === 0 && !workspaceError &&
+                <p className="file-message">{needle ? "No matching names in this folder." : "This folder is empty."}</p>}
+              <footer className="file-summary">
+                <span role="status">{!filesLoading && !workspaceError && <>{folders} {folders === 1 ? "folder" : "folders"} · {documents} {documents === 1 ? "file" : "files"}</>}</span>
+                <span title="Total size of this project folder">Project size · {projectSizeLoading ? "Calculating…" : formatBytes(projectSize) || "Unavailable"}</span>
+              </footer>
             </div>
               <Drawer presentation="responsive" open={!!targetEditor} onClose={closeTargetEditor} busy={targetSaving}
                 title="Assign server target" description={selected ? selected.name + " / " + targetEditor?.path : undefined}>

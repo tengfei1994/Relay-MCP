@@ -1,4 +1,5 @@
 import { CircleCheck, CircleAlert, CircleDashed, WifiOff, Menu } from "lucide-react";
+import { useMatch } from "react-router-dom";
 import { useRelayHealth, healthLabels } from "../../context/RelayHealth";
 import { useProjectScope } from "../../context/ProjectScope";
 import { Combobox } from "../ui";
@@ -8,19 +9,20 @@ import { UserMenu } from "./UserMenu";
 
 export function TopBar({ openNavigation }: { openNavigation: () => void }) {
   const { projects, projectId, setProjectId, loading, error } = useProjectScope();
+  const projectsPage = useMatch("/projects");
   const health = useRelayHealth();
   const HealthIcon = { healthy: CircleCheck, degraded: CircleAlert, offline: WifiOff, checking: CircleDashed }[health];
   const projectLabel = (project: typeof projects[number]) => projects.filter((other) => other.name === project.name).length > 1
     ? `${project.name} · ${project.ownerUsername ?? `#${project.id}`}` : project.name;
 
   return (
-    <header className="shell-topbar">
+    <header className="shell-topbar" data-projects={Boolean(projectsPage)}>
       <button className="shell-icon-button shell-menu-button" type="button" onClick={openNavigation}
         aria-label="Open navigation" title="Open navigation" aria-haspopup="dialog" aria-controls="shell-mobile-navigation">
         <Menu size={20} aria-hidden="true" />
       </button>
       <ProjectPicker />
-      {projects.length >= 8 ? <div className="shell-project-field shell-project-search">
+      {!projectsPage && (projects.length >= 8 ? <div className="shell-project-field shell-project-search">
         <Combobox label="Project" value={String(projectId ?? "")}
           options={projects.map((project) => ({ value: String(project.id), label: projectLabel(project) }))}
           onChange={(value) => setProjectId(Number(value))} />
@@ -31,7 +33,7 @@ export function TopBar({ openNavigation }: { openNavigation: () => void }) {
           {!projects.length && <option value="">{loading ? "Loading…" : error ? "Unavailable" : "No projects"}</option>}
           {projects.map((project) => <option key={project.id} value={project.id}>{projectLabel(project)}</option>)}
         </select>
-      </label>}
+      </label>)}
       <div className="shell-topbar-right">
         <CommandPalette />
         <span className="shell-connection-state" data-health={health} role="status" title={"Relay API · " + healthLabels[health]}>

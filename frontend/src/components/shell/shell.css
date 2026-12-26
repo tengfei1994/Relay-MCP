@@ -10,7 +10,13 @@
 .shell-primary-link,.shell-context-link{display:flex;align-items:center;gap:11px;min-height:42px;padding:6px 10px;border-radius:9px;color:rgb(var(--muted));font-size:14px;font-weight:500}
 .shell-primary-link svg{flex:none}
 .shell-primary-link:hover,.shell-context-link:hover,.shell-popover-item:hover{background:var(--hover);color:rgb(var(--fg))}
-.shell-primary-link[aria-current=page],.shell-context-link[aria-current=page]{color:rgb(var(--brand-blue-deep));background:#eaf2ff;box-shadow:inset 2px 0 rgb(var(--brand-blue)) }
+.shell-primary-link[aria-current=page],.shell-context-link[aria-current=page]{
+  color:var(--surface);background:rgb(var(--fg));font-weight:600;
+}
+.shell-primary-link[aria-current=page] svg,.shell-context-link[aria-current=page] svg{stroke-width:2.2}
+@media(prefers-reduced-motion:no-preference){
+  .shell-primary-link,.shell-context-link{transition:background-color .16s var(--ease-out),color .16s var(--ease-out)}
+}
 .shell-context-nav{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
 .shell-context-link{padding-inline-start:14px;font-size:13px}
 .shell-section-label{padding:0 10px 3px;color:rgb(var(--muted));font-size:12px;font-weight:600}
@@ -149,7 +155,7 @@ body:has(.shell-mobile-panel[open]){overflow:hidden}
 }
 
 /* Compact navigation keeps the selected section visible on narrow screens. */
-.compact-nav,.mobile-project,.shell-connection-state svg,.project-actions{display:none}
+.compact-nav,.mobile-project,.shell-connection-state svg{display:none}
 .compact-name{display:flex;white-space:nowrap;min-width:0;max-width:100%;overflow:hidden}
 .compact-name>span:first-child{overflow:hidden;text-overflow:ellipsis}
 .compact-name>span:last-child{flex:none}
@@ -157,12 +163,25 @@ body:has(.shell-mobile-panel[open]){overflow:hidden}
 .project-file-header:has(nav>span) nav{flex-basis:100%}
 .shell-project-field select{font-size:14px}
 .shell-topbar .ui-combobox-menu li{white-space:normal;overflow-wrap:anywhere}
-.project-list-name{min-width:0;overflow-wrap:anywhere;line-height:1.35}
-.project-list>div:has([aria-current=page]){background:#eaf2ff;color:rgb(var(--brand-blue-deep))}
+/* Projects has its own switcher whenever the project list is visible. */
+@media(width > 640px){
+  .shell-topbar[data-projects=true] .mobile-project{display:none}
+  .shell-topbar[data-projects=true] .shell-topbar-right{flex:1}
+  .shell-topbar[data-projects=true] .command-trigger{
+    width:min(320px,42%);margin-right:auto;justify-content:flex-start;gap:9px;
+    background:var(--bg-0);border:1px solid var(--line);padding:0 12px;
+  }
+  .shell-topbar[data-projects=true] .command-trigger:hover{background:var(--surface-raised)}
+  .shell-topbar[data-projects=true] .command-trigger span{display:inline}
+  .shell-topbar[data-projects=true] .command-trigger kbd{
+    display:inline;margin-left:auto;border:1px solid var(--line);border-radius:5px;
+    padding:1px 6px;background:var(--surface);
+  }
+}
 .project-options,.command-options{margin:12px 0;max-height:min(48dvh,400px);overflow:auto;overscroll-behavior:contain}
 .project-options button,.command-options [role=option]{display:grid;grid-template-columns:18px minmax(0,1fr) 20px;align-items:center;gap:10px;width:100%;padding:12px;text-align:left;border-radius:9px;cursor:pointer;overflow-wrap:anywhere}
 .project-options button small,.command-options p{display:block;color:rgb(var(--muted));font-size:13px}
-.project-options [aria-current],.command-options [aria-selected=true]{color:rgb(var(--brand-blue-deep));background:#eaf2ff}
+.project-options [aria-current],.command-options [aria-selected=true]{color:rgb(var(--fg));background:var(--selected-row);font-weight:500}
 .command-trigger{display:flex;gap:8px;align-items:center;justify-content:center;height:40px;min-width:40px;padding:0 10px;border-radius:9px;border:1px solid var(--line-strong);color:rgb(var(--muted));font-size:14px}
 .command-trigger:hover,.project-options button:hover,.command-options [role=option]:hover{background:var(--surface-raised)}
 .command-trigger kbd{font:13px var(--font-sans);border-left:1px solid var(--line);padding-left:8px}
@@ -191,12 +210,6 @@ body:has(.shell-mobile-panel[open]){overflow:hidden}
 @media(max-width:640px){
   .project-list{display:none}
   .app-project-sidebar{overflow:visible}
-  .project-actions{display:block;position:relative;margin-left:auto}
-  .project-actions summary{display:grid;place-items:center;cursor:pointer;list-style:none;width:44px;height:44px}
-  .project-actions div{position:absolute;right:0;top:100%;z-index:15;width:min(224px,64vw);padding:10px;background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow);border-radius:10px}
-  .project-actions strong,.project-actions button{display:block;width:100%;padding:8px;text-align:left;overflow-wrap:anywhere;font-size:14px}
-  .project-actions button{min-height:44px}
-  .project-actions button:hover{background:var(--hover)}
   .command-search{grid-template-columns:1fr}
   .command-options [role=option]{grid-template-columns:minmax(0,1fr) auto;padding:10px 5px}
   .command-options svg{display:none}
@@ -214,13 +227,15 @@ body:has(.shell-mobile-panel[open]){overflow:hidden}
   .app-page-toolbar:has(.compact-nav){flex-wrap:wrap;justify-content:flex-start}
   .app-page-toolbar .shell-page-tabs:has(.compact-nav){flex:1 0 100%}
 }
+@media(max-width:420px){
+  .shell-connection-state span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .shell-connection-state i{display:none}
+  .shell-connection-state svg{display:block}
+}
 @media(max-width:375px){
   .admin-section-nav-label{display:none}
   .admin-section-nav-links{display:grid;grid-template-columns:auto 1fr 1fr;width:100%}
   .admin-section-nav a{white-space:normal;justify-content:center;text-align:center;padding-inline:5px}
   .tokens-mobile-tabs .shell-page-tab{white-space:normal;text-align:center;justify-content:center;padding-inline:8px}
-  .shell-connection-state span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-  .shell-connection-state i{display:none}
-  .shell-connection-state svg{display:block}
   .landing-header .landing-action{padding-inline:6px}
 }

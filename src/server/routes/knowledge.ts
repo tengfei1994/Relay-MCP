@@ -34,6 +34,7 @@ import { ProviderRegistry } from "../../knowledge/provider-registry.js";
 import { createManagedProviderRegistry, ProviderIdConflict, ProviderInUseError, ProviderSetupService } from "../../knowledge/provider-setup.js";
 import { ConnectionError, ProviderConnections } from "../../knowledge/provider-connections.js";
 import { ManagedProviderError } from "../../knowledge/provider-probe.js";
+import { providerFailureReasons } from "../../knowledge/provider-error-summary.js";
 import { MigrationController } from "../../knowledge/migration-control.js";
 import { runReleaseGates } from "../../knowledge/release-gates.js";
 import { CandidateInsightCompiler } from "../../knowledge/candidate-insight.js";
@@ -1918,7 +1919,11 @@ export async function knowledgeRoutes(app: FastifyInstance) {
   });
   app.post("/api/knowledge/providers/managed/:id/test", { onRequest: [app.authenticate] }, async (request, reply) => {
     if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
-    try { return reply.send({ report: await managedProviderRegistry().probe(String((request.params as { id: string }).id), request.user.id) }); } catch (error) { return sendError(reply, error, 404); }
+    try {
+      const report = await managedProviderRegistry().probe(String((request.params as { id: string }).id), request.user.id);
+      const failureMessage = report.reason && providerFailureReasons[report.reason];
+      return reply.send({ report: { ...report, failureMessage } });
+    } catch (error) { return sendError(reply, error, 404); }
   });
   app.post("/api/knowledge/providers/managed/:id/rotate", { onRequest: [app.authenticate] }, async (request, reply) => { if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" }); const body = z.object({ secretRef: z.string().min(1).max(500) }).safeParse(request.body ?? {}); if (!body.success) return reply.status(400).send({ error: "Invalid provider secret reference" }); try { return reply.send({ provider: managedProviderRegistry().rotateSecret(String((request.params as { id: string }).id), body.data.secretRef, request.user.id) }); } catch (error) { return sendError(reply, error, 400); } });
   app.post("/api/knowledge/providers/managed/:id/disable", { onRequest: [app.authenticate] }, async (request, reply) => { if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" }); try { return reply.send({ provider: managedProviderRegistry().disable(String((request.params as { id: string }).id), request.user.id) }); } catch (error) { return sendError(reply, error, 404); } });

@@ -325,7 +325,7 @@ export const api = {
     request<{ providerId: string }>("POST", `/knowledge/providers/connections/${encodeURIComponent(id)}/prepare`, { kind, modelId, enableId }),
   knowledgeManagedProvidersReindex: () => request<{ jobs: PendingReindex[] }>("GET", "/knowledge/providers/managed/reindex"),
   knowledgeManagedProviderUpsert: (id: string, body: Record<string, unknown>) => request<{ provider: unknown }>("PUT", `/knowledge/providers/managed/${encodeURIComponent(id)}`, body),
-  knowledgeManagedProviderTest: (id: string) => request<{ report: { ok: boolean; errorCode?: string; httpStatus?: number } }>("POST", `/knowledge/providers/managed/${encodeURIComponent(id)}/test`, {}),
+  knowledgeManagedProviderTest: (id: string) => request<{ report: { ok: boolean; errorCode?: string; httpStatus?: number; failureMessage?: string } }>("POST", `/knowledge/providers/managed/${encodeURIComponent(id)}/test`, {}),
   knowledgeManagedProviderRotate: (id: string, secretRef: string) => request<{ provider: unknown }>("POST", `/knowledge/providers/managed/${encodeURIComponent(id)}/rotate`, { secretRef }),
   knowledgeManagedProviderDisable: (id: string) => request<{ provider: unknown }>("POST", `/knowledge/providers/managed/${encodeURIComponent(id)}/disable`, {}),
   knowledgeManagedProviderDelete: (id: string) => request<{ id: string; deleted: boolean }>("DELETE", `/knowledge/providers/managed/${encodeURIComponent(id)}`),

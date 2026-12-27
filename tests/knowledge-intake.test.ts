@@ -33,8 +33,8 @@ test("Memory connection test requires structured synthetic evidence and rejects 
       assert.match(body.messages[0].content,/synthetic evidence probe-1/);
       return Response.json({choices:[{message:{content}}]});
     }});
-  await assert.rejects(probe("ok"),/valid JSON fact/);
-  await assert.rejects(probe(JSON.stringify({kind:"fact",statement:"ok",whyProposed:"probe",evidenceRefs:["wrong"]})),/valid JSON fact/);
+  await assert.rejects(probe("ok"),/Memory test requires one JSON object/);
+  await assert.rejects(probe(JSON.stringify({kind:"fact",statement:"ok",whyProposed:"probe",evidenceRefs:["wrong"]})),/supplied evidence ID/);
   await probe(JSON.stringify({kind:"fact",statement:"ok",whyProposed:"probe",evidenceRefs:["probe-1"]}));
 });
 const fixture = (t: test.TestContext) => {

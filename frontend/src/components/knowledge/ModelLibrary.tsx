@@ -153,7 +153,8 @@ function ModelDetails({model, bound, close, onRemove, reload}: {
         const { report } = await api.knowledgeManagedProviderTest(record.id);
         if (!report.ok) {
           const purpose = engines.find(e => e.kind === record.kind)?.label ?? record.kind;
-          const reason = report.httpStatus ? "provider returned HTTP " + report.httpStatus : report.errorCode || "request failed";
+          const status = report.httpStatus && report.httpStatus >= 400 ? "provider returned HTTP " + report.httpStatus : "";
+          const reason = [status, report.failureMessage].filter(Boolean).join(". ") || report.errorCode || "request failed";
           setError(purpose + " test failed — " + reason + ". Provider credentials are unchanged.");
         }
       }

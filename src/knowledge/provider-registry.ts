@@ -7,7 +7,7 @@ import type { SecretResolver } from "./provider-secret.js";
 import {
   ManagedProviderError, providerErrorAuditDetails, callOpenAiChat, callOpenAiEmbedding, callOpenAiRerank,
   callOpenAiVision, probeOpenAiMemory, probeOpenAiVision, validateChatGenerationOptions, type ManagedChatGenerationOptions,
-  type ManagedHttpOptions, type ManagedChatMessage, type ProviderTokenUsage, type VisionPreview,
+  type ManagedHttpOptions, type ManagedChatMessage, type ProviderTokenUsage, type VisionPreview, type ManagedProviderDiagnostics,
 } from "./provider-probe.js";
 
 export type ManagedProviderKind = "embedding" | "rerank" | "wiki_llm" | "candidate_llm" | "vision_llm";
@@ -19,8 +19,8 @@ export type ProviderReindexJobStatus = "pending" | "running" | "completed" | "fa
 export interface ProviderReindexJob { id: string; providerId: string; indexVersion: number; fromModelId?: string; fromDimensions?: number; toModelId: string; toDimensions?: number; status: ProviderReindexJobStatus; errorCode?: string; createdAt: string; updatedAt: string; completedAt?: string; }
 export interface PendingReindexEntry { job: ProviderReindexJob; provider: ProviderConfigMetadata; }
 export interface ExpectedProviderBinding { kind: ManagedProviderKind; modelId: string; dimensions?: number; indexVersion: number; }
-/** Numeric, credential-free probe outcome; safe for DTOs and audit. */
-export interface ProviderProbeReport { ok: boolean; errorCode?: string; latencyMs?: number; httpStatus?: number; observedDimensions?: number; tokenUsage?: ProviderTokenUsage; }
+/** Only fixed classifications and numeric metrics are safe for DTOs and audit. */
+export interface ProviderProbeReport { ok: boolean; errorCode?: string; reason?: ManagedProviderDiagnostics["reason"]; latencyMs?: number; httpStatus?: number; observedDimensions?: number; tokenUsage?: ProviderTokenUsage; }
 export interface ProviderRegistryRuntimeOptions { secrets?: SecretResolver; fetchImpl?: typeof fetch; policy?: ProviderPolicyOptions; }
 
 const EMBEDDING_PROBE_TEXT = "relay managed provider connectivity probe";
@@ -213,8 +213,8 @@ export class ProviderRegistry {
     try {
       report = { ok: true, ...await handle.probe() };
     } catch (error) {
-      const { httpStatus } = providerErrorAuditDetails(error);
-      report = { ok: false, errorCode: classifyProviderError(error), ...(httpStatus && { httpStatus }) };
+      const { httpStatus, reason } = providerErrorAuditDetails(error);
+      report = { ok: false, errorCode: classifyProviderError(error), ...(httpStatus && { httpStatus }), ...(reason && { reason }) };
     }
     return this.store.db.transaction(() => {
       const current = this.row(id);

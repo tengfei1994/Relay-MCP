@@ -1,6 +1,9 @@
-export type MemoryItem = {
+type BusinessContext = {
+  objective?: string; rationale?: string; applicability?: string; recommendation?: string;
+};
+export type MemoryItem = BusinessContext & {
   id:string; title:string; statement:string; version?:string; stage?:string; environment?:string;
-  recommendation?:string; unknowns:string[]; sourceIds:string[];
+  unknowns:string[]; sourceIds:string[];
 };
 export type MemoryTopic = {
   id:string; name:string; module:string; summary:string; revision:number; updatedAt:string;
@@ -14,11 +17,12 @@ export type TopicSource = {
 export type TopicChange = {
   topicId:string; name:string; module:string; revision:number; state:"proposed"|"failed"|"queued"|"running";
   sources:TopicSource[]; restricted:boolean; error?:string; changeId?:string;
-  proposal?:{summary:string;ignored:string[];updates:{
-    statement:string; recommendation?:string; sources:string[]; replaces:string[]; conflict?:string;
-  }[]};
+  proposal?:{summary:string;ignored:string[];updates:(BusinessContext & {
+    statement:string; sources:string[]; replaces:string[]; conflict?:string;
+  })[]};
 };
 export type ProjectMemory = {
+  progress?:{total:number;pending:number;processing:boolean};
   topics:MemoryTopic[]; changes?:TopicChange[]; enabled?:boolean; ready?:boolean; stale?:boolean; model?:string;
 };
 export type TopicHistory = {
@@ -26,5 +30,6 @@ export type TopicHistory = {
 };
 export type ChangeReview = {
   changeId:string; baseRevision:number; action:"approve"|"reject"; reason:string;
-  summary?:string; aliases?:string[]; edits?:{statement:string;recommendation?:string;resolveConflict?:boolean}[];
+  summary?:string; aliases?:string[];
+  edits?:(BusinessContext & {statement:string;unknowns?:string[];resolveConflict?:boolean})[];
 };

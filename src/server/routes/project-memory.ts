@@ -15,8 +15,12 @@ export function projectMemoryRoutes(app:FastifyInstance,getStore:()=>KnowledgeSt
     return getStore().db.prepare(`SELECT count(*) AS pending FROM knowledge_memory_changes c
       JOIN knowledge_memory_topics t ON t.id=c.topic_id WHERE t.project_id=?`).get(project);
   });
-  app.get<{Params:Params}>(root,auth,async(request,reply)=>{
-    try {return projectMemoryView(getStore(),access,request.user.id,request.params.project);}
+  app.get<{Params:Params;Querystring:{view?:string}}>(root,auth,async(request,reply)=>{
+    try {
+      const store=getStore();
+      return store.db.transaction(()=>projectMemoryView(store,access,request.user.id,
+        request.params.project,request.query.view!=="topics"))();
+    }
     catch{return reply.status(403).send({error:"Project unavailable"});}
   });
   app.get<{Params:Params}>(root+"/topics/:topic/history",auth,async(request,reply)=>{

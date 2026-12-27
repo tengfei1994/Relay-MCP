@@ -55,8 +55,8 @@ Workspace 指 Relay 侧的 Project 工作区，不是 AI 助手本机路径；�
 ### Knowledge
 
 - `knowledge_search` / `knowledge_get` 检索和读取获授权的产品与解决方案文档和 Chunk，不依赖 Project。
-- `memory_search` / `knowledge_confirmed_memory_get` 检索和读取管理员确认的项目或通用 Memory。
-- `memory_capture` 接收本地 Agent 筛选整理的候选或查询审核状态。它不会自动发布；只有管理员确认后才进入正式搜索。
+- `memory_search` / `knowledge_confirmed_memory_get` 检索和读取管理员确认的项目或通用 Memory。可按模块、环境和版本过滤。接手时核对 `topic.stage` 与 `topic.unknowns`。
+- `memory_capture` 接收本地 Agent 整理的项目目标、决策、限制与进展，也可查询审核状态或记录实际复用。启用[项目归纳](project-memory-agent.md)后，同主题的增量一起审阅。确认后进入正式搜索。
 
 产品知识和通用 Memory 由用户级开关控制，项目 Memory 由用户和令牌的 Project 范围控制。Wiki、历史 Candidate、Work Session、Evidence、导入和运维继续通过网页及受控后台处理，不再暴露旧 Knowledge MCP 工具或 Resource。旧 `context_*` 工具已移除。完整权限矩阵、提交参数和迁移步骤见 [knowledge-access.md](knowledge-access.md)。
 

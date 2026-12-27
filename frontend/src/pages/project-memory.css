@@ -16,6 +16,9 @@
 .pm-link, .pm-row, .pm-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .pm-row { justify-content: space-between; }
 .pm-note, .pm-meta, .pm-footer { font-size: 13px; color: rgb(var(--muted)); }
+.pm-brief { border-left: 3px solid rgb(var(--brand-blue-deep)); padding-left: 14px; }
+.pm-brief strong { font-size: 13px; font-weight: 600; }
+.pm-brief p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .pm-banner { border-left: 3px solid var(--line); margin: 0 0 20px; padding: 8px 14px; color: rgb(var(--muted)); }
 .pm-filters, .pm-compare, .pm-fields { display: grid; gap: 16px; grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
 .pm-filters { grid-template-columns: minmax(0, 1fr) minmax(140px, 22%); margin: 18px 0; }

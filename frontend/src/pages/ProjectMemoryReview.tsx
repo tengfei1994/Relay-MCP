@@ -14,7 +14,10 @@ function Scope({ stage, version, environment }: Pick<MemoryItem, "stage" | "vers
 export function Conclusions({ items }: { items: MemoryItem[] }) {
   return <>{items.map(item => <div key={item.id} className="pm-section">
     <Scope {...item}/>
+    {item.objective && <p><strong>Goal</strong> · {item.objective}</p>}
     <p>{item.statement}</p>
+    {item.rationale && <p><strong>Reason</strong> · {item.rationale}</p>}
+    {item.applicability && <p><strong>Applies to</strong> · {item.applicability}</p>}
     {item.recommendation && <p><strong>Next step</strong> · {item.recommendation}</p>}
     {item.unknowns.map(question => <p key={question}><strong>Open question</strong> · {question}</p>)}
   </div>)}</>;
@@ -61,8 +64,8 @@ export function ChangePanel({ project, change, current, enabled, refresh }: Prop
   const [busy, setBusy] = useState(false);
   const [edits, setEdits] = useState<NonNullable<ChangeReview["edits"]>>(() =>
     (proposal?.updates ?? []).map(update => ({
-      statement: update.statement,
-      recommendation: update.recommendation ?? sources.filter(s => update.sources.includes(s.id)).at(-1)?.context.recommendation ?? "",
+      statement: update.statement, objective: update.objective ?? "", rationale: update.rationale ?? "",
+      applicability: update.applicability ?? "", recommendation: update.recommendation ?? "",
     })));
   function edit(index: number, value: Partial<(typeof edits)[number]>) {
     setEdits(previous => previous.map((row, i) => i === index ? { ...row, ...value } : row));
@@ -120,13 +123,21 @@ export function ChangePanel({ project, change, current, enabled, refresh }: Prop
             {proposal.updates.map((update, i) => {
               const related = sources.filter(s => update.sources.includes(s.id));
               const previous = current?.items.filter(item => update.replaces.includes(item.id)) ?? [];
+              const questions = [...new Set([...related.flatMap(s => s.context.unknowns ?? []), ...previous.flatMap(i => i.unknowns)])];
+              const open = edits[i].unknowns ?? questions;
               return <div className="pm-section" key={i}>
                 <Scope {...related[0]?.context}/>
                 <p className="pm-note">{previous.length ? "Replaces " + previous.map(item => item.statement).join(" · ") : "Adds a conclusion"}
                   {" · Sources " + related.map(s => sources.indexOf(s) + 1).join(", ")}</p>
+                <label>Goal<Input maxLength={4000} value={edits[i].objective} onChange={e => edit(i, { objective: e.target.value })}/></label>
                 <label>Conclusion<Textarea maxLength={3000} value={edits[i].statement} onChange={e => edit(i, { statement: e.target.value })}/></label>
+                {update.rationale && <label>Reason<Input maxLength={2000} value={edits[i].rationale} onChange={e => edit(i, { rationale: e.target.value })}/></label>}
+                {update.applicability && <label>Applies to<Input maxLength={2000} value={edits[i].applicability} onChange={e => edit(i, { applicability: e.target.value })}/></label>}
                 <label>Next step<Input maxLength={2000} value={edits[i].recommendation} onChange={e => edit(i, { recommendation: e.target.value })}/></label>
-                {[...new Set(related.flatMap(s => s.context.unknowns ?? []))].map(q => <p key={q}>Open question · {q}</p>)}
+                {!!questions.length && <fieldset><legend>Keep open questions</legend>
+                  {questions.map(q => <label key={q}><input type="checkbox" checked={open.includes(q)}
+                    onChange={e => edit(i, { unknowns: e.target.checked ? [...open, q] : open.filter(value => value !== q) })}/> {q}</label>)}
+                </fieldset>}
                 {update.conflict && <div className="pm-conflict">
                   <p>{update.conflict}</p>
                   <label><input type="checkbox" checked={!!edits[i].resolveConflict} onChange={e => edit(i, { resolveConflict: e.target.checked })}/> I resolved this conflict</label>

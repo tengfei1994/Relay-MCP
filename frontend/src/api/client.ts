@@ -148,7 +148,7 @@ export interface IntakePreview {
 
 const topicUrl=(project:number,topic:string)=>`/knowledge/project-memory/${project}/topics/${encodeURIComponent(topic)}`;
 export const api = {
-  projectMemory: (project:number, signal?:AbortSignal) => request<ProjectMemory>("GET",`/knowledge/project-memory/${project}`,undefined,undefined,{signal}),
+  projectMemory: (project:number, review:boolean, signal?:AbortSignal) => request<ProjectMemory>("GET",`/knowledge/project-memory/${project}?view=${review ? "review" : "topics"}`,undefined,undefined,{signal}),
   projectReviewCount: (project:number, options?:{signal?:AbortSignal}) => request<{pending:number}>("GET",`/knowledge/project-memory/${project}/counts`,undefined,undefined,options),
   projectConsolidation: (project:number,enabled:boolean) => request<{ok:true}>("POST",`/knowledge/project-memory/${project}/settings`,{enabled}),
   topicHistory: (project:number,topic:string) => request<TopicHistory>("GET",topicUrl(project,topic)+"/history"),

@@ -17,6 +17,7 @@ import { configureProjectMemory, processProjectMemory, type Complete } from "../
 import { projectMemoryView, retryTopic, reviewTopic, topicHistory } from "../src/knowledge/memory-topic-review.js";
 import { submitMemory, reviewMemorySubmission, searchConfirmedMemories, getConfirmedMemory, type MemorySubmissionInput } from "../src/knowledge/memory-v2.js";
 import { searchKnowledge } from "../src/knowledge/retriever.js";
+import { ConfirmedMemoryService } from "../src/knowledge/confirmed-memory.js";
 
 const answer=(sources:string[],statement:string,replaces:string[]=[])=>JSON.stringify({summary:statement,updates:[{sources,statement,replaces}],ignored:[]});
 const probe:Complete=async (prompt,check)=>{check();assert.match(prompt,/probe-1/);return answer(["probe-1"],"decided");};
@@ -96,6 +97,10 @@ test("Web per-project consent, managed model, background dispatcher and scoped r
     }finally{await dispatcher.stop();}
     assert.deepEqual(calls,["probe-1",id]);
     assert.deepEqual((await http(1,"/1/counts")).json(),{pending:1});
+    const preview=(await http(1,"/1?view=topics")).json();
+    assert.equal(preview.progress.pending,1);
+    assert.equal(preview.changes,undefined);
+    assert.ok(!JSON.stringify(preview).includes(id));
     assert.deepEqual((await http(2,"/1")).json(),{topics:[]});
     const [change]=(await http(1,"/1")).json().changes;
     const review={action:"approve",changeId:change.changeId,baseRevision:0,reason:"reviewed",
@@ -115,6 +120,36 @@ test("Web per-project consent, managed model, background dispatcher and scoped r
     globalThis.fetch=previous;
     await app.close();
   }
+});
+
+test("a binding change needs new consent and a matching topic in another project never enters the prompt",async t=>{
+  const {store,access,registry,run,submit,view,change,approve}=await fixture(t);
+  await configureProjectMemory(store,access,1,"2",true,probe);
+  const other=submit("other",{projectId:"2",statement:"unrelated project detail"});
+  await run(async()=>answer([other],"unrelated project detail"));
+  assert.deepEqual(view().changes,[]);
+  const local=submit("local");
+  registry.upsert({id:"next",kind:"candidate_llm",modelId:"example",actorId:1,provider:"next"});
+  registry.markTest("next",{ok:true});
+  configureIntake(store,1,{purpose:"candidate_llm",providerId:"next",automatic:false});
+  let calls=0;
+  await run(async()=>{calls++;return answer([local],"unauthorized");});
+  assert.equal(calls,0);
+  assert.equal(view().stale,true);
+  assert.equal(change().error,"access_or_binding");
+  await configureProjectMemory(store,access,1,"1",true,probe);
+  retryTopic(store,access,1,"1",change().topicId);
+  await run(async(prompt,guard,provider)=>{
+    guard();
+    calls++;
+    assert.equal(provider,"next");
+    assert.ok(!prompt.includes(other) && !prompt.includes("unrelated project detail"));
+    return answer([local],base.statement);
+  });
+  assert.equal(calls,1);
+  approve();
+  assert.ok(!JSON.stringify(view()).includes("unrelated project detail"));
+  assert.equal(projectMemoryView(store,access,1,"2").stale,true);
 });
 
 test("four reports produce one version-aware proposal and one review with traceable sources",async t=>{
@@ -199,6 +234,12 @@ test("queued, in-flight and reviewed edits are isolated and stale proposals cann
   assert.equal(search().length,1);
   assert.equal(search()[0].statement,"after");
   assert.throws(()=>getConfirmedMemory(store,admin,old),/not found/);
+  const legacy=new ConfirmedMemoryService(store);
+  assert.throws(()=>legacy.get({actorId:1,id:old}),/not found/);
+  assert.deepEqual(legacy.list({actorId:4}),[]);
+  const [active]=legacy.list({actorId:1,projectId:"1"});
+  assert.equal(active.topic?.id,approved.topicId);
+  assert.throws(()=>legacy.save({...active,evidenceRefs:["example"],statement:"unreviewed"}),/topic review/);
   const versions=topicHistory(store,access,1,"1",approved.topicId).versions;
   assert.deepEqual(versions.map(r=>r.revision),[2,1]);
   assert.equal(versions[1].items[0].statement,"merged");
@@ -224,7 +265,61 @@ test("failures, lost permissions and uncertain billed work never publish a fallb
   await run(async()=>{calls++;return answer([id],"unsafe");});
   assert.equal(calls,0);
   assert.equal(change().error,"interrupted");
+  submit("follow-up",{statement:"补充验收信息"});
+  assert.equal(await run(async()=>{calls++;return answer([id],"unsafe");}),false);
+  assert.equal(calls,0);
+  assert.equal(change().error,"interrupted");
+  retry();
+  assert.equal(change().state,"queued");
   assert.equal(search().length,0);
+});
+
+test("large batches retain every source and keep the last reviewed summary for the next call",async t=>{
+  const {store,access,submit,run,change,approve,view}=await fixture(t);
+  const expected=Array.from({length:12},(_,i)=>submit("long-"+i,{statement:String(i)+"样".repeat(7600)}));
+  const seen:string[]=[];
+  let version=0;
+  while(view().changes?.length && version<12) {
+    const before=version++;
+    await run(async prompt=>{
+      const {data}=JSON.parse(prompt);
+      assert.ok(prompt.length<=80_000);
+      assert.equal(data.currentSummary,before?"summary "+before:undefined);
+      const ids=data.submissions.map((s:{id:string})=>s.id);
+      seen.push(...ids);
+      return answer(ids,"summary "+version,data.current.map((m:{id:string})=>m.id));
+    });
+    const pending=change();
+    assert.equal(pending.state,"proposed");
+    approve();
+  }
+  assert.ok(version>1);
+  assert.deepEqual(seen,expected);
+  assert.equal(view().topics[0].revision,version);
+  assert.equal(view().topics[0].items.length,1);
+  assert.equal(topicHistory(store,access,1,"1",view().topics[0].id).sources.length,expected.length);
+});
+
+test("business reasons and questions survive review, revision and both search paths until explicitly resolved",async t=>{
+  const {submit,run,approve,change,search,store}=await fixture(t);
+  const first=submit("business",{rationale:"业务角色没有菜单权限",applicability:"仅限旧表",unknowns:["历史表如何迁移？"]});
+  await run(async()=>answer([first],base.statement));
+  approve(change(),{edits:[{statement:base.statement,recommendation:"核对历史表授权清单"}]});
+  const [item]=search("菜单权限");
+  assert.equal(item.topic?.rationale,"业务角色没有菜单权限");
+  const generic=await searchKnowledge(store,{userId:1,projectId:"1",query:"历史表授权清单",kinds:["confirmed_memory"]});
+  assert.deepEqual(generic.results[0].topic,item.topic);
+  assert.equal(generic.results[0].summary,base.statement);
+  assert.equal(item.topic?.objective,base.objective);
+  const second=submit("follow",{statement:"旧表仍需手动补充角色"});
+  await run(async()=>answer([second],"更新范围",[item.id]));
+  assert.throws(()=>approve(),/conflict/);
+  approve(change(),{edits:[{statement:"旧表仍需手动补充角色",resolveConflict:true}]});
+  assert.deepEqual(search()[0].topic?.unknowns,["历史表如何迁移？"]);
+  const third=submit("resolve",{statement:"迁移已验收"});
+  await run(async()=>answer([third],"迁移已验收",[search()[0].id]));
+  approve(change(),{edits:[{statement:"迁移已验收",unknowns:[]}]});
+  assert.deepEqual(search()[0].topic?.unknowns,[]);
 });
 
 test("ignore routine work, require conflict resolution, attach identical sources without recharging",async t=>{

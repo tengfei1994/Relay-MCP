@@ -18,6 +18,7 @@ export type Context = ProjectContext & Pick<MemorySubmissionInput,
 export type Item = {
   id: string; title: string; statement: string; memory_type: ConfirmedMemoryType;
   environment: string | null; version: string | null; stage: string | null;
+  objective: string | null; rationale: string | null; applicability: string | null;
   recommendation: string | null; unknowns_json: string; source_ids_json: string;
 };
 export type Setting = { project_id:string; enabled:number; generation:string; actor_id:number };
@@ -37,20 +38,42 @@ export function getTopic(store:KnowledgeStore, projectId:string, id:string):Topi
   return row;
 }
 
-export function currentItems(store:KnowledgeStore, topic:Topic) {
-  return store.db.prepare(`SELECT m.id,m.title,m.statement,m.memory_type,m.environment,i.version,i.stage,
-    i.recommendation,i.unknowns_json,i.source_ids_json FROM knowledge_memory_topic_items i
+function readItems(store:KnowledgeStore, project:string, topicId?:string) {
+  return store.db.prepare(`SELECT i.topic_id,m.id,m.title,m.statement,m.memory_type,m.environment,i.version,i.stage,
+    i.objective,i.rationale,i.applicability,i.recommendation,i.unknowns_json,i.source_ids_json FROM knowledge_memory_topic_items i
     JOIN knowledge_confirmed_memories m ON m.id=i.memory_id
-    WHERE i.topic_id=? AND m.project_id=? AND m.memory_scope='project' AND m.status='confirmed'
-    ORDER BY m.confirmed_at DESC,m.id`).all(topic.id,topic.project_id) as Item[];
+    WHERE m.project_id=? AND m.memory_scope='project' AND m.status='confirmed' ${topicId?"AND i.topic_id=?":""}
+    ORDER BY m.confirmed_at DESC,m.id`).all(project,...(topicId?[topicId]:[])) as (Item & {topic_id:string})[];
+}
+
+export function currentItems(store:KnowledgeStore, topic:Topic) {
+  return readItems(store,topic.project_id,topic.id);
+}
+
+export function projectItems(store:KnowledgeStore,project:string) {
+  const grouped=new Map<string,Item[]>();
+  for(const item of readItems(store,project)){
+    const group=grouped.get(item.topic_id)??[];
+    group.push(item);
+    grouped.set(item.topic_id,group);
+  }
+  return grouped;
 }
 
 export function pendingSources(store:KnowledgeStore,topic:Topic) {
-  return store.db.prepare(`SELECT s.id,s.actor_id,s.title,s.statement,s.memory_type,s.context_json,
+  const rows=store.db.prepare(`SELECT s.id,s.actor_id,s.title,s.statement,s.memory_type,s.context_json,
     s.evidence_refs_json,s.created_at,l.duplicate_of FROM knowledge_memory_topic_sources l
     JOIN knowledge_memory_submissions s ON s.id=l.submission_id WHERE l.topic_id=? AND s.project_id=?
     AND s.requested_scope='project' AND s.status='pending' ORDER BY s.rowid LIMIT 32`)
     .all(topic.id,topic.project_id) as Source[];
+  // Select the same prefix for processing, inspection and review. Always make
+  // progress for a single large submission, without dropping the rest.
+  let size=0;
+  const end=rows.findIndex((row,index)=>{
+    size+=row.context_json.length+JSON.stringify([row.title,row.statement]).length+200;
+    return index>0 && size>40_000;
+  });
+  return end<0 ? rows : rows.slice(0,end);
 }
 
 export function assertSources(store:KnowledgeStore, access:IntakeAccess, topic:Topic, sources:Source[]) {
@@ -86,11 +109,12 @@ function resolveTopic(store:KnowledgeStore, projectId:string, input:MemorySubmis
   return getTopic(store,projectId,id);
 }
 
-export function queueTopic(store:KnowledgeStore, topicId:string) {
+export function queueTopic(store:KnowledgeStore, topicId:string, retry=false) {
   store.db.prepare(`INSERT INTO knowledge_memory_consolidation_jobs(topic_id,input_version,state,available_at)
     VALUES(?,1,'queued',?) ON CONFLICT(topic_id) DO UPDATE SET input_version=input_version+1,
-    state=CASE WHEN state='running' THEN 'running' ELSE 'queued' END,error=NULL,available_at=excluded.available_at`)
-    .run(topicId,new Date().toISOString());
+    state=CASE WHEN state='running' THEN 'running' WHEN state='failed' AND ?=0 THEN 'failed' ELSE 'queued' END,
+    error=CASE WHEN state='failed' AND ?=0 THEN error ELSE NULL END,available_at=excluded.available_at`)
+    .run(topicId,new Date().toISOString(),+retry,+retry);
   store.db.prepare("DELETE FROM knowledge_memory_changes WHERE topic_id=?").run(topicId);
 }
 
@@ -106,8 +130,12 @@ export function attachSubmission(store:KnowledgeStore, access:MemoryAccess, id:s
   const duplicate=store.db.prepare(`SELECT s.id,s.memory_id FROM knowledge_memory_topic_sources l
     JOIN knowledge_memory_submissions s ON s.id=l.submission_id
     JOIN knowledge_confirmed_memories m ON m.id=s.memory_id
+    JOIN knowledge_memory_topic_items i ON i.memory_id=m.id AND i.topic_id=l.topic_id
     WHERE l.topic_id=? AND l.content_hash=? AND s.status='approved' AND m.status='confirmed'
-    AND m.project_id=? AND m.statement=? LIMIT 1`).get(topic.id,hash,project,input.statement.trim()) as {id:string;memory_id:string}|undefined;
+    AND m.project_id=? AND m.statement=? AND m.memory_type=? AND i.objective IS ? AND i.rationale IS ?
+    AND i.applicability IS ? AND i.recommendation IS ? AND i.unknowns_json=? LIMIT 1`)
+    .get(topic.id,hash,project,input.statement.trim(),input.memoryType,context.objective||null,context.rationale||null,
+      context.applicability||null,context.recommendation||null,JSON.stringify(context.unknowns??[])) as {id:string;memory_id:string}|undefined;
   store.db.prepare("INSERT INTO knowledge_memory_topic_sources(submission_id,topic_id,content_hash,duplicate_of) VALUES(?,?,?,?)")
     .run(id,topic.id,hash,duplicate?.id??null);
   if(duplicate) {

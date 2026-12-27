@@ -9,13 +9,19 @@ import { assertSources, currentItems, getTopic, pendingSources, projectBinding, 
 
 const text = z.string().trim().min(1);
 const ids = z.array(text.max(200)).max(32);
+export const narrative = {
+  objective: z.string().trim().max(4000).optional(),
+  rationale: z.string().trim().max(2000).optional(),
+  applicability: z.string().trim().max(2000).optional(),
+  recommendation: z.string().trim().max(2000).optional(),
+};
 export const proposalSchema = z.object({
   summary: text.max(1600),
   updates: z.array(z.object({
     sources: ids.min(1),
     statement: text.max(3000),
     replaces: ids,
-    recommendation: text.max(1500).optional(),
+    ...narrative,
     conflict: text.max(1200).optional(),
   }).strict()).max(32),
   ignored: ids,
@@ -48,11 +54,24 @@ function inputs(sources:Source[]):Input[]{
   });
 }
 
-function buildPrompt(topic:string, module:string, current:Item[], entries:Input[]) {
-  const payload={topic,module, current:current.map(m=>({
-    id:m.id,statement:m.statement,stage:m.stage,version:m.version,environment:m.environment,
-    recommendation:m.recommendation,unknowns:JSON.parse(m.unknowns_json),
-  })), submissions:entries};
+function buildPrompt(topic:string, module:string, current:Item[], entries:Input[], currentSummary?:string) {
+  // Long-lived topics can outgrow the context budget. Prefer complete current
+  // conclusions in the submitted scope. Unsent IDs cannot be superseded.
+  const relevant=(m:Item)=>entries.some(s=>s.context.version===(m.version??undefined) &&
+    s.context.environment===(m.environment??undefined));
+  const visible:Item[]=[];
+  const payload={topic,module,currentSummary,current:[] as object[],submissions:entries,omittedConclusions:0};
+  let remaining=76_000-JSON.stringify(payload).length;
+  for(const m of [...current].sort((a,b)=>Number(relevant(b))-Number(relevant(a)))){
+    const item={id:m.id,statement:m.statement,stage:m.stage,version:m.version,environment:m.environment,
+      objective:m.objective,rationale:m.rationale,applicability:m.applicability,
+      recommendation:m.recommendation,unknowns:JSON.parse(m.unknowns_json)};
+    const size=JSON.stringify(item).length+1;
+    if(size>remaining){payload.omittedConclusions++;continue;}
+    payload.current.push(item);
+    visible.push(m);
+    remaining-=size;
+  }
   if(scanCandidateContent(payload))throw Error("Unsafe project input");
   const prompt=JSON.stringify({
     task:"Consolidate one project topic for the next agent. Write in the language of the submissions. Return one raw JSON object.",
@@ -61,15 +80,16 @@ function buildPrompt(topic:string, module:string, current:Item[], entries:Input[
       "Summarize the current business objective and state. Preserve decisions, limitations, rationale, unfinished work and open questions. Commands and job outcomes alone are not lessons.",
       "Use each submission ID exactly once in updates[].sources or ignored. Ignore only routine operations with no project value. Merge overlapping submissions, never combine different environments, versions or stages.",
       "Every update gives a standalone grounded statement and an optional next action in recommendation. A plan, decision or suggestion is not a verified result.",
+      "Preserve the user's goal in objective, explicit business reasons in rationale and known conditions in applicability. Omit unknown values. Keep each field concise.",
       "Unmentioned current IDs stay active. Only use replaces for current IDs fully superseded in the same scope. Preserve still valid conditions. On conflicts include both accounts in conflict for human resolution. Never choose a winner based on recency.",
       "Omit absent optional keys. Use empty arrays for absent lists. Do not include extra keys or Markdown.",
     ],
     format:{summary:"short topic summary",updates:[{sources:["submission id"],statement:"finding",replaces:[],
-      recommendation:"optional",conflict:"optional"}],ignored:[]},
+      objective:"optional",rationale:"optional",applicability:"optional",recommendation:"optional",conflict:"optional"}],ignored:[]},
     data:payload
   });
   if(prompt.length>80000)throw Error("Project input too large");
-  return prompt;
+  return {prompt,visible};
 }
 
 export function validateProposal(value:unknown,sources:Source[],current:Item[]) {
@@ -86,6 +106,11 @@ export function validateProposal(value:unknown,sources:Source[],current:Item[]) 
   for(const update of data.updates) {
     const submitted=update.sources.map(use);
     const scope=submitted[0].context;
+    // Fill optional fields before showing the proposal so an approval always
+    // publishes precisely the business context displayed to the reviewer.
+    for(const key of Object.keys(narrative) as (keyof typeof narrative)[]){
+      if(!update[key])update[key]=submitted.map(s=>s.context[key]?.trim()).filter(Boolean).at(-1);
+    }
     if(submitted.some(s=>s.context.version!==scope.version || s.context.environment!==scope.environment ||
       s.context.stage!==scope.stage))throw Error("Mixed applicability or verification stages");
     for(const id of update.replaces){
@@ -93,13 +118,15 @@ export function validateProposal(value:unknown,sources:Source[],current:Item[]) 
       if(!old || (old.version??undefined)!==scope.version || (old.environment??undefined)!==scope.environment)
         throw Error("Invalid replacement scope");
       active.delete(id);
+      if(old.applicability && old.applicability!==update.applicability)
+        update.conflict ??= "Check whether the new conditions fully cover the earlier conclusion.";
       if(scope.stage==="open"||scope.stage==="proposed"||old.stage==="verified"&&scope.stage!=="verified")
         update.conflict ??= "Check whether this proposed update can supersede the current conclusion.";
     }
   }
   for(const id of data.ignored) {
     const row=use(id);
-    if(row.type==="Decision" || row.context.stage || row.context.rationale || row.context.recommendation)
+    if(row.type==="Decision" || row.context.stage || row.context.rationale || row.context.recommendation || row.context.unknowns?.length)
       throw Error("A project decision or milestone cannot be silently discarded");
   }
   if(refs.size)throw Error("Missing submission");
@@ -129,7 +156,7 @@ export async function configureProjectMemory(store:KnowledgeStore,access:IntakeA
     const source:Source={id:"probe-1",title:"Approval design",statement:"Each retest requires a separate review. Not yet implemented.",
       created_at:"",actor_id:actor,memory_type:"Decision",context_json:'{"stage":"decided"}',evidence_refs_json:"[]",duplicate_of:null};
     try {
-      const raw=await complete(buildPrompt("Synthetic retest project","",[],inputs([source])),check,binding.providerId!);
+      const raw=await complete(buildPrompt("Synthetic retest project","",[],inputs([source])).prompt,check,binding.providerId!);
       parse(raw,[source],[]);
     } catch { throw Error("Memory consolidation test failed. Check model availability and structured output."); }
   }
@@ -190,11 +217,13 @@ export async function processProjectMemory(store:KnowledgeStore,access:IntakeAcc
   try {
     const binding=check();
     error="invalid_input";
-    const prompt=buildPrompt(topic.name,topic.module,current,inputs(original));
+    const summary=store.db.prepare("SELECT summary FROM knowledge_memory_revisions WHERE topic_id=? AND revision=?")
+      .pluck().get(topic.id,topic.revision) as string|undefined;
+    const {prompt,visible}=buildPrompt(topic.name,topic.module,current,inputs(original),summary);
     error="provider_error";
     const raw=await complete(prompt,check,binding.providerId);
     error="invalid_output";
-    const proposal=parse(raw,original,current);
+    const proposal=parse(raw,original,visible);
     error="access_or_binding";
     store.db.transaction(()=>{
       check();

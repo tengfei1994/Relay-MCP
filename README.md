@@ -260,6 +260,8 @@ SQL 查询默认只读。mutation 要求显式参数，并支持 dry run、备�
 
 ### Knowledge Plane
 
+**项目记忆**按业务主题保留用户目标、设计决定、适用条件、下一步和未决问题。管理员可在 **Knowledge → Memory → Settings** 为选定项目启用归纳。Agent 经 `memory_capture` 提交，管理员在 **Review** 对照并确认修改，新会话即可经 `memory_search` 接手。详见[项目记忆试点和 Agent 约定](docs/project-memory-agent.md)。
+
 Knowledge Plane 是 Relay 内独立的知识层（独立 `knowledge.db`），把运维过程和产品文档沉淀为可检索、可审核的知识。Product Document 是唯一的产品文档领域对象：
 
 | 层 | 职责 |

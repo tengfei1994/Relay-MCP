@@ -3,7 +3,7 @@ import type { IntentEnvelope } from "./work-session.js";
 import { MigrationController } from "./migration-control.js";
 import { CANDIDATE_CASE_SCOPE_GUARD_SQL } from "./candidate-scope.js";
 import { searchProductBackend } from "./product-backend.js";
-import { confirmedRows, memoryConstraints, memoryMatch } from "./memory-find.js";
+import { confirmedRows, memoryConstraints, memoryMatch, topicMetadata } from "./memory-find.js";
 import type { ConfirmedMemoryType } from "./confirmed-memory.js";
 import { createHash, randomUUID } from "crypto";
 import type { KnowledgeStore } from "./store.js";
@@ -47,6 +47,7 @@ export interface KnowledgeSearchResult {
     evidenceRefs: string[];
     scope: { scopeType?: string; scopeKey?: string; visibility?: string; sourceProjectId?: string; redactionStatus?: string; specificity: number };
     memoryType?: ConfirmedMemoryType;
+    topic?: ReturnType<typeof topicMetadata>["topic"];
   }>;
 }
 
@@ -184,7 +185,7 @@ function readConfirmedMemoryRows(store: KnowledgeStore, request: KnowledgeSearch
     try { const parsed = JSON.parse(String(row.evidence_refs_json ?? "[]")); refs = Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === "string") : []; } catch { return false; }
     return refs.every((evidenceId) => Boolean(store.db.prepare("SELECT 1 FROM knowledge_evidence_acl WHERE evidence_id = ? AND project_id = ?").get(evidenceId, request.projectId)));
   }).map((row) => ({
-    ...row, id: row.id, kind: "confirmed_memory", title: row.title, body: [row.statement,row.recommendation].filter(Boolean).join(" · "), lifecycle: "confirmed", memory_type: row.memory_type,
+    ...row, id: row.id, kind: "confirmed_memory", title: row.title, body: row.statement, lifecycle: "confirmed", memory_type: row.memory_type,
     source_locator: `confirmed-memory:${String(row.id)}`, project_id: row.project_id, samplemanager_version: row.topic_version, solution: null, module: row.topic_module, environment: row.environment,
   }));
 }
@@ -251,6 +252,7 @@ export async function searchKnowledge(store: KnowledgeStore, request: KnowledgeS
       evidenceRefs: visibleEvidenceRefs(store, row, request, scope),
       scope,
       ...(row.memory_type ? { memoryType: String(row.memory_type) as ConfirmedMemoryType } : {}),
+      ...(row.kind==="confirmed_memory" ? topicMetadata(row) : {}),
     };
   });
   if (providers.rerank && resultRows.length > 1) {

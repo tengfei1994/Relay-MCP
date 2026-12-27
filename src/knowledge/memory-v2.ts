@@ -4,7 +4,7 @@ import { confirmedMemoryFromRow, CONFIRMED_MEMORY_TYPES, validateConfirmedMemory
 import { scanCandidateContent } from "./candidate-insight.js";
 import { publicSourceLocation } from "./source-display.js";
 import { projectContext, type ProjectContext } from "./memory-context.js";
-import { confirmedRows, memoryConstraints, memoryMatch, topicMetadata } from "./memory-find.js";
+import { confirmedRows, memoryConstraints, memoryMatch } from "./memory-find.js";
 import { attachSubmission } from "./memory-topics.js";
 
 export type MemoryScope = "project" | "general" | "both";
@@ -29,7 +29,7 @@ function publicMemory(row: Row, access: MemoryAccess) {
     // The approved general statement is shared; its private source and Evidence are not.
     return { ...memory, scope: { scopeType: "global", scopeKey: "global", visibility: "global" }, evidenceRefs: [], source: { kind: memory.source.kind, locator: "reviewed submission" }, audit: { action:memory.audit.action, reason:"Source details are restricted" }, memoryScope: scope };
   }
-  return { ...memory, ...topicMetadata(row), memoryScope: scope, ...(sourceProjectId ? { sourceProjectId } : {}) };
+  return { ...memory, memoryScope: scope, ...(sourceProjectId ? { sourceProjectId } : {}) };
 }
 
 export function searchConfirmedMemories(store: KnowledgeStore, access: MemoryAccess, input: { query?: string; scope?: MemoryScope; projectId?: string; type?: ConfirmedMemoryType; environment?: string; version?:string; module?:string; limit?: number; offset?: number }) {

@@ -40,7 +40,8 @@ CREATE TABLE knowledge_memory_revisions (
 CREATE TABLE knowledge_memory_topic_items (
   memory_id TEXT PRIMARY KEY REFERENCES knowledge_confirmed_memories(id),
   topic_id TEXT NOT NULL REFERENCES knowledge_memory_topics(id), version TEXT, stage TEXT,
-  recommendation TEXT, unknowns_json TEXT NOT NULL, source_ids_json TEXT NOT NULL
+  objective TEXT, rationale TEXT, applicability TEXT, recommendation TEXT,
+  unknowns_json TEXT NOT NULL, source_ids_json TEXT NOT NULL
 );
 CREATE INDEX idx_memory_topic_items ON knowledge_memory_topic_items(topic_id);
 `,

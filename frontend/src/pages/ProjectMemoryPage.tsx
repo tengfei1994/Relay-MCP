@@ -39,7 +39,8 @@ function HistoryDrawer({ project, topic, onClose }: { project: number; topic: Me
 }
 
 function matchesItem(item: MemoryItem, query: string) {
-  return [item.title, item.statement, item.stage, item.environment, item.version, item.recommendation, ...item.unknowns]
+  return [item.title, item.statement, item.stage, item.environment, item.version, item.objective,
+    item.rationale, item.applicability, item.recommendation, ...item.unknowns]
     .some(value => value?.toLowerCase().includes(query));
 }
 
@@ -136,20 +137,20 @@ function Workspace({ project, name, review }: { project: number; name: string; r
   const refresh = useCallback(() => {
     active.current?.abort();
     const request = active.current = new AbortController();
-    api.projectMemory(project, request.signal).then(value => {
+    api.projectMemory(project, review, request.signal).then(value => {
       if (!request.signal.aborted) { setData(value); setError(""); }
     }).catch(reason => {
       if (!request.signal.aborted) { setData(undefined); setError(reason.message); }
     });
-  }, [project]);
+  }, [project, review]);
   useEffect(() => {
     refresh();
     return () => active.current?.abort();
-  }, [refresh, review]);
+  }, [refresh]);
   const changes = data?.changes ?? [];
   const enabled = !!(data?.enabled && data.ready && !data.stale);
-  const pending = changes.filter(c => c.state === "proposed").length;
-  const processing = enabled && changes.some(c => c.state === "queued" || c.state === "running");
+  const pending = data?.progress?.pending ?? 0;
+  const processing = enabled && data?.progress?.processing;
   useEffect(() => {
     if (!processing) return;
     const timer = window.setTimeout(refresh, 5000);
@@ -158,11 +159,12 @@ function Workspace({ project, name, review }: { project: number; name: string; r
   if (error) return <ErrorState message={error} onRetry={refresh}/>;
   if (!data) return <Skeleton height={160}/>;
   const questions = new Set(data.topics.flatMap(t => t.items.flatMap(i => i.unknowns))).size;
+  const goals = [...new Set(data.topics.flatMap(t => t.items.map(i => i.objective)).filter(Boolean))].slice(0, 3);
   return <>
     <PageHeader title={name} description={review ? "Check proposed changes against the current project decisions." :
       <>{data.topics.length} confirmed {data.topics.length === 1 ? "topic" : "topics"} · {questions} open {questions === 1 ? "question" : "questions"}</>}
       actions={<>
-        {!review && changes.length > 0 && <Link to={reviewPath} className="pm-link">{pending ? pending + " to review" : "View progress"} <ArrowRight size={15}/></Link>}
+        {!review && !!data.progress?.total && <Link to={reviewPath} className="pm-link">{pending ? pending + " to review" : "View progress"} <ArrowRight size={15}/></Link>}
         <Button size="sm" variant="ghost" onClick={refresh} aria-label="Refresh memory"><RefreshCw size={15}/></Button>
         {user?.isAdmin && <Button size="sm" variant="ghost" onClick={() => showSettings(true)}><Settings2 size={15}/>Settings</Button>}
       </>}/>
@@ -171,6 +173,10 @@ function Workspace({ project, name, review }: { project: number; name: string; r
         "Topic consolidation is off. New submissions go to individual review."}</span>
       <button onClick={() => showSettings(true)}>Configure</button>
     </div>}
+    {!review && !!goals.length && <section className="pm-brief" aria-label="Recent project goals">
+      <strong>Recent project goals</strong>
+      {goals.map(goal => <p key={goal}>{goal}</p>)}
+    </section>}
     {!review ? <Topics project={project} topics={data.topics}/> : !changes.length ?
       <EmptyState title={user?.isAdmin ? "No topic changes to review" : "An administrator reviews topic changes"}
         description={user?.isAdmin ? "New suggestions appear here, grouped by topic." : "You can browse confirmed topics and check your individual submissions."}/> :
@@ -186,7 +192,7 @@ export default function ProjectMemoryPage({ review }: { review: boolean }) {
   return <StandardPage className="pm-content">
     <PageTabs section="memory" className="knowledge-local-tabs mb-6"/>
     {loading ? <Skeleton height={140}/> : error ? <ErrorState message={error} onRetry={refresh}/> :
-      selectedProject ? <Workspace key={selectedProject.id} project={selectedProject.id} name={selectedProject.name} review={review}/> :
+      selectedProject ? <Workspace key={selectedProject.id + "-" + review} project={selectedProject.id} name={selectedProject.name} review={review}/> :
       <EmptyState title="No project selected" description="Choose a project to see its memory."/>}
     <footer className="pm-meta pm-footer">
       <Link to={"/knowledge/confirmed-memory" + (selectedProject ? "?projectId=" + selectedProject.id : "")}>All confirmed memories</Link>

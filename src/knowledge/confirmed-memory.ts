@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { KnowledgeStore } from "./store.js";
+import { confirmedRows, memoryConstraints, topicMetadata } from "./memory-find.js";
 
 export const CONFIRMED_MEMORY_TYPES = ["Fact", "Decision", "Case", "Pattern"] as const;
 export type ConfirmedMemoryType = typeof CONFIRMED_MEMORY_TYPES[number];
@@ -55,6 +56,7 @@ export interface ConfirmedMemoryInput {
 }
 
 export interface ConfirmedMemory extends ConfirmedMemoryInput {
+  topic?: ReturnType<typeof topicMetadata>["topic"];
   status: ConfirmedMemoryStatus;
   createdAt: string;
   updatedAt: string;
@@ -87,6 +89,7 @@ function parse<T>(value: unknown, fallback: T): T { try { return JSON.parse(Stri
 export function confirmedMemoryFromRow(row: Record<string, unknown>): ConfirmedMemory {
   const scope = parse<ConfirmedMemoryScope>(row.scope_json, { projectId: String(row.project_id ?? ""), scopeType: "project", scopeKey: String(row.project_id ?? ""), visibility: "project" });
   return {
+    ...topicMetadata(row),
     id: String(row.id), type: String(row.memory_type) as ConfirmedMemoryType, title: String(row.title), statement: String(row.statement),
     details: parse<ConfirmedMemoryDetails>(row.details_json, {} as ConfirmedMemoryDetails), scope,
     evidenceRefs: parse<string[]>(row.evidence_refs_json, []), source: parse<ConfirmedMemorySource>(row.source_json, { kind: "legacy", locator: "unknown" }),
@@ -102,6 +105,8 @@ export class ConfirmedMemoryService {
     assertConfirmedMemoryInput(input);
     const existing = this.store.db.prepare("SELECT memory_type FROM knowledge_confirmed_memories WHERE id = ?").get(input.id) as { memory_type?: string } | undefined;
     if (existing && existing.memory_type !== input.type) throw new Error("Confirmed Memory type is immutable");
+    if (existing && this.store.db.prepare("SELECT 1 FROM knowledge_memory_topic_items WHERE memory_id=?").get(input.id))
+      throw new Error("Update this conclusion through project topic review");
     if (!this.administratorReview && !this.store.canRead(input.confirmedBy, input.scope.projectId)) throw new Error("Confirmed Memory access denied for project");
     const reviewer = this.store.db.prepare("SELECT can_review FROM knowledge_acl WHERE project_id = ? AND user_id = ?").get(input.scope.projectId, input.confirmedBy) as { can_review?: number } | undefined;
     if (!this.administratorReview && reviewer?.can_review !== 1) throw new Error("Confirmed Memory requires a reviewer");
@@ -126,20 +131,21 @@ export class ConfirmedMemoryService {
   }
 
   get(input: { actorId: number; id: string }): ConfirmedMemory {
-    const row = this.store.db.prepare("SELECT * FROM knowledge_confirmed_memories WHERE id = ?").get(input.id) as Record<string, unknown> | undefined;
+    const row = this.store.db.prepare(`SELECT * FROM ${confirmedRows} WHERE id = ?`).get(input.id) as Record<string, unknown> | undefined;
     if (!row || !this.store.canRead(input.actorId, String(row.project_id))) throw new Error("Confirmed Memory not found");
     return confirmedMemoryFromRow(row);
   }
 
-  list(input: { actorId: number; projectId?: string; type?: ConfirmedMemoryType; environment?: string; limit?: number }): ConfirmedMemory[] {
+  list(input: { actorId: number; projectId?: string; type?: ConfirmedMemoryType; environment?: string; version?: string; module?: string; limit?: number }): ConfirmedMemory[] {
     if (input.projectId && !this.store.canRead(input.actorId, input.projectId)) throw new Error("Confirmed Memory access denied for project");
     const conditions = ["status = 'confirmed'"], params: unknown[] = [];
-    if (input.projectId) { conditions.unshift("(project_id = ? OR json_extract(scope_json, '$.visibility') IN ('global','organization'))"); params.push(input.projectId); }
+    if (input.projectId) { conditions.unshift("(project_id = ? OR (topic_id IS NULL AND json_extract(scope_json, '$.visibility') IN ('global','organization')))"); params.push(input.projectId); }
     if (input.type) { conditions.push("memory_type = ?"); params.push(input.type); }
-    if (input.environment) { conditions.push("(environment IS NULL OR environment = ?)"); params.push(input.environment); }
-    const rows = this.store.db.prepare(`SELECT * FROM knowledge_confirmed_memories WHERE ${conditions.join(" AND ")} ORDER BY confirmed_at DESC LIMIT ?`).all(...params, Math.max(1, Math.min(input.limit ?? 50, 100))) as Array<Record<string, unknown>>;
+    memoryConstraints(input, conditions, params);
+    const rows = this.store.db.prepare(`SELECT * FROM ${confirmedRows} WHERE ${conditions.join(" AND ")} ORDER BY confirmed_at DESC LIMIT ?`).all(...params, Math.max(1, Math.min(input.limit ?? 50, 100))) as Array<Record<string, unknown>>;
     return rows.map(confirmedMemoryFromRow).filter((memory) => {
-      if (!input.projectId || memory.scope.projectId === input.projectId) return true;
+      if (!input.projectId) return this.store.canRead(input.actorId, memory.scope.projectId);
+      if (memory.scope.projectId === input.projectId) return true;
       return memory.evidenceRefs.every((evidenceId) => Boolean(this.store.db.prepare("SELECT 1 FROM knowledge_evidence_acl WHERE evidence_id = ? AND project_id = ?").get(evidenceId, input.projectId)));
     });
   }

@@ -23,7 +23,7 @@ Web 会话、MCP Access Token 与 Relay Agent Token 分别用于对应入口，�
 |---|---|
 | `knowledge_search` | `query` 必填，可选 `productVersion`、`solution`、`module`、`language`、`limit`。返回已发布产品文档的片段、来源及引用。传 `imageMode="refs"` 可获取每个片段的候选图片。 |
 | `knowledge_get` | 用 `documentId` 读取文档，传 `chunkId` 可限定片段。用 `imageMode` 选择 `refs`、`preview` 或 `download`，配合 `imageIds` 获取选定的预览或原图。 |
-| `memory_search` | 搜索管理员确认的 Memory；`query` 可为空。`scope` 为 `project`、`general` 或 `both`，支持 `projectId`、`type`、`limit`、`offset`。有默认 Project 时默认搜索该项目和通用 Memory，否则默认通用。 |
+| `memory_search` | 搜索管理员确认的 Memory；`query` 可为空。`scope` 为 `project`、`general` 或 `both`，支持 `projectId`、`type`、`module`、`version`、`environment`、`limit`、`offset`。有默认 Project 时默认搜索该项目和通用 Memory，否则默认通用。 |
 | `knowledge_confirmed_memory_get` | 按 `memoryId` 读取一条有权访问的已确认 Memory。 |
 | `memory_capture` | 用 `submit` 提交候选、`status` 查状态、`reuse` 登记已实际采用的经验。该工具需要写权限，不能审核或发布。 |
 
@@ -33,7 +33,9 @@ Web 会话、MCP Access Token 与 Relay Agent Token 分别用于对应入口，�
 
 省略 `imageMode` 或传 `none` 保持原有文本结果。配图跟随已发布产品文档的读取权限，支持没有 Project 范围的只读 MCP 令牌。接入时先查候选图，再用相同的文档和片段 ID 预览并下载。管理员可以单独启用识图说明。详见[产品知识配图与标书引用](knowledge-images.md)。
 
-## 本地 Agent 提交候选
+## 本地 Agent 提交项目记忆
+
+项目记忆以业务目标、决定、工具限制和后续计划为主。可在没有 Job 和 Work Session 的情况下提交。项目归纳默认关闭，管理员在 **Memory → Settings** 逐个项目测试并启用。启用后，同一主题的连续提交由后台归纳，管理员在 **Review** 核对并确认。在 **Project memory** 阅读已确认的主题，展开后查看历史。详见[项目记忆试点和 Agent 约定](project-memory-agent.md)。
 
 投标和 URS 可使用 MCP 提示模板 `samplemanager-bid-urs`。客户端只支持工具时按[版本核对、截图和经验复用流程](samplemanager-bid-urs.md)操作。检索、提交和查看状态都不依赖记忆提炼模型。
 
@@ -45,7 +47,7 @@ Web 会话、MCP Access Token 与 Relay Agent Token 分别用于对应入口，�
 | --- | --- |
 | **Providers** | 点击 **Add provider**，输入名称、OpenAI 兼容的 Base URL 和 API token，点击 **Connect**。每个供应商只需录入一次密钥。 |
 | **Models** | 点击 **Add models**，选择供应商，搜索并勾选所需的模型，再点击 **Add selected**。每次可添加最多 250 个。**Refresh catalog** 只更新目录，不会更改已选清单或引擎绑定。 |
-| **Engine assignments** | 分别为 Embedding、Wiki generation、Rerank、Memory extraction 和 Image descriptions (Vision) 选择模型，点击 **Save changes**。 |
+| **Engine assignments** | 分别为 Embedding、Wiki generation、Rerank、Memory consolidation 和 Image descriptions (Vision) 选择模型，点击 **Save changes**。 |
 
 绑定框支持搜索供应商名、模型名或完整选项。例如，搜索 `qwen3.7` 可以同时看到 `botcf-qwen3.7` 和 `test-Qwen3.7`。选择一整项即可。调用按连接 ID 和原始模型 ID 定位，保留大小写及连字符。同一个模型可以供多个引擎共用，在 **Models** 中只列一次，**Assigned to** 显示它的全部用途。
 
@@ -59,13 +61,15 @@ Web 会话、MCP Access Token 与 Relay Agent Token 分别用于对应入口，�
 
 在 **Models → Manage** 中可重新测试或移除模型。移除前需切换相关引擎并完成待处理的重建索引任务。移除会清理该模型的用途配置和缓存的图片说明，保留供应商密钥。移除全部模型后可在 **Providers** 中删除连接和密钥。
 
-## 管理员配置与补录
+## 旧版 Job 提取与历史补录
 
-1. 在 **Engine assignments → Memory extraction** 选择供应商与模型的组合，点击 **Save changes**。若选 **Local review drafts**，系统按规则整理证据摘要供审核，模型调用数为零。Wiki 和向量连接不会自动用于记忆提炼。
-2. **Automatically extract new work across projects** 默认关闭。开启后，仅处理启用时间之后的新记录。选择模型时应先确认允许将各项目摘要和经过过滤的证据节选发送给它。每分钟最多新增 5 个提炼任务。修改模型、地址、凭据或停用连接会撤销原绑定，已排队任务不会改投新连接。
+以下开关只控制旧版事件提取。启用项目归纳无需开启自动提取。
+
+1. 在 **Engine assignments → Memory consolidation** 选择供应商与模型的组合，点击 **Save changes**。若选 **No consolidation model**，旧版提取可按本地规则整理证据摘要供审核，项目主题归纳暂停。Wiki 和向量连接不会自动用于记忆提炼。
+2. **Automatically extract job drafts across all projects (legacy)** 默认关闭。开启后，仅处理启用时间之后的新记录。选择模型时应先确认允许将各项目摘要和经过过滤的证据节选发送给它。每分钟最多新增 5 个提炼任务。修改模型、地址、凭据或停用连接会撤销原绑定，已排队任务不会改投新连接。
 3. Relay 优先关联已完成且允许采集的工作会话。没有会话时，按操作者、项目、环境、版本和任务链关联故障与重试，为它们建会话。单次失败等待 15 分钟，留出重试时间。跳过例行成功、无有效证据、重复和无权访问的记录。输入先按上述范围隔离，同范围按规范化文字和三字符片段相似度去重。源记录保留。缺少操作者的历史资料只允许管理员手动处理。
-4. 在 **Memory → Workspace → Process a batch** 选择工作观察、历史草稿或产品截图。可以限定项目或产品版本。建议先用 1 条验证质量，再逐批增加到 25 条。预览只读，确认后进入后台队列。来源或绑定变化时必须重新预览。绑定模型后，服务端会发送摘要、项目标识、部分环境信息以及经过敏感信息过滤的文本证据节选。自动过滤不能保证消除客户隐私。模型返回无效时保留本地待审稿，任务执行失败时可勾选 **Retry failed only**，重新核对并确认。
-5. 在 **Memory → Submissions** 核对 Agent 提交、提炼候选和未处理的历史草稿。旧草稿提炼后只保留一个审核入口。提炼候选须先确认，再晋升为项目记忆。Case 要核对根因和验证事实。在项目记忆详情中用 **Propose a general lesson** 重写并脱敏，另行送审。原始项目记忆及证据不会复制到公开内容。
+4. 在 **Memory → Processing & records → Process a batch** 选择工作观察、历史草稿或产品截图。可以限定项目或产品版本。建议先用 1 条验证质量，再逐批增加到 25 条。预览只读，确认后进入后台队列。来源或绑定变化时必须重新预览。绑定模型后，服务端会发送摘要、项目标识、部分环境信息以及经过敏感信息过滤的文本证据节选。自动过滤不能保证消除客户隐私。模型返回无效时保留本地待审稿，任务执行失败时可勾选 **Retry failed only**，重新核对并确认。
+5. 在 **Memory → Individual review** 核对单独提交，在 **Processing & records → Historical review** 查看提炼候选和历史草稿。旧草稿提炼后只保留一个审核入口。提炼候选须先确认，再晋升为项目记忆。Case 要核对根因和验证事实。在项目记忆详情中用 **Propose a general lesson** 重写并脱敏，另行送审。原始项目记忆及证据不会复制到公开内容。
 6. **Processing activity** 显示采集量、任务状态、待审来源、已确认范围和 MCP 使用量。检索命中表示该页有结果，实际复用只统计 Agent 主动上报的 `{"action":"reuse","id":"<已确认记忆 ID>","idempotencyKey":"<本次使用的稳定标识>"}`。相同用户和标识重试只记一次。未上报的复用无法统计。
 
 批处理使用管理员接口 `/api/knowledge/operations/intake`。GET 返回统计和默认用途，PUT 保存确认后的用途设置。先向 `/preview` POST `{"selection":{"source":"observations","projectId":"1","limit":5}}`，再向 `/queue` POST 同一份 `selection`、预览返回的 `token` 和 `confirm: true`。可选来源为 `observations`、`legacy`、`images`。图片批次可指定 `version`，失败重试使用 `retryFailed: true`。
@@ -94,7 +98,7 @@ Agent 应先完成必要的调查和调试、与用户沟通，并自行判断�
 
 项目候选必须关联可访问的 Project；也可建议通用范围并保留来源 Project。没有外部证据也能提交，审核页面会明确标注，Agent 的陈述不等于独立验证。相同提交重试应复用同一个幂等标识；内容改变时必须使用新标识。提交返回候选 ID 和状态；`status` 使用该 ID，只允许提交者或管理员查看。要求补充后，使用新幂等标识提交修订内容。
 
-管理员在 Memory → Submissions 查看新候选、历史 Candidate 和 Candidate Insight，编辑、确认范围并填写原因后才能将经验发布为正式 Memory，也可拒绝或要求补充。历史全局／组织 Memory 先进入范围复核，不会因迁移自动扩大可见范围。来源于项目的通用 Memory 应删除项目私有内容；其来源和 Evidence 仍按来源项目权限控制。服务器保留运行审计和必要观察记录，不因普通工具事件自动生成候选或调用模型。
+未启用项目归纳时，管理员在 **Memory → Individual review** 审核单独提交，可编辑、确认范围并填写原因，也可拒绝或要求补充。历史全局／组织 Memory 先进入范围复核，不会因迁移自动扩大可见范围。来源于项目的通用 Memory 应删除项目私有内容；其来源和 Evidence 仍按来源项目权限控制。服务器保留运行审计和必要观察记录。项目归纳只处理主动提交的项目记忆。
 
 ## 文档分类与 Wiki
 

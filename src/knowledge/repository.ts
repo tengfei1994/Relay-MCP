@@ -15,7 +15,7 @@ export class KnowledgeRepository {
     return new ConfirmedMemoryService(this.store).get({ actorId, id });
   }
 
-  listConfirmedMemories(input: { actorId: number; projectId: string; type?: ConfirmedMemoryType; environment?: string; limit?: number }): ConfirmedMemory[] {
+  listConfirmedMemories(input: { actorId: number; projectId: string; type?: ConfirmedMemoryType; environment?: string; version?: string; module?: string; limit?: number }): ConfirmedMemory[] {
     return new ConfirmedMemoryService(this.store).list(input);
   }
 

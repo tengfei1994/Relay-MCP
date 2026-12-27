@@ -1,3 +1,4 @@
+import type { ProjectMemory, TopicHistory, ChangeReview } from "./project-memory";
 import { buildKnowledgeScope, withKnowledgeScope, type KnowledgeScope } from "../knowledge/integrated-search";
 
 export interface ImageBackfillJob {
@@ -145,7 +146,15 @@ export interface IntakePreview {
     evidence?:number;sources?:number;width?:number;height?:number;documentId?:string;imageId?:string}>;
 }
 
+const topicUrl=(project:number,topic:string)=>`/knowledge/project-memory/${project}/topics/${encodeURIComponent(topic)}`;
 export const api = {
+  projectMemory: (project:number, review:boolean, signal?:AbortSignal) => request<ProjectMemory>("GET",`/knowledge/project-memory/${project}?view=${review ? "review" : "topics"}`,undefined,undefined,{signal}),
+  projectReviewCount: (project:number, options?:{signal?:AbortSignal}) => request<{pending:number}>("GET",`/knowledge/project-memory/${project}/counts`,undefined,undefined,options),
+  projectConsolidation: (project:number,enabled:boolean) => request<{ok:true}>("POST",`/knowledge/project-memory/${project}/settings`,{enabled}),
+  topicHistory: (project:number,topic:string) => request<TopicHistory>("GET",topicUrl(project,topic)+"/history"),
+  topicReview: (project:number,topic:string,body:ChangeReview) => request<{revision:number}>("POST",topicUrl(project,topic)+"/review",body),
+  topicRetry: (project:number,topic:string) => request<{ok:true}>("POST",topicUrl(project,topic)+"/retry"),
+
   intakeStats: () => request<IntakeStats>("GET","/knowledge/operations/intake"),
   intakeConfigure: (changes: Array<{purpose:IntakeBinding["purpose"]; providerId:string|null; automatic:boolean; generation:string}>) =>
     request<{bindings:IntakeBinding[]}>("PUT","/knowledge/operations/intake",{changes,confirm:true}),
@@ -341,7 +350,7 @@ export const api = {
   knowledgeCandidateInsightPromote: (id: string, body: { target: "fact" | "decision" | "case" | "pattern"; reason: string; title?: string }) => request<{ promotion: unknown }>("POST", `/knowledge/candidate-insights/${encodeURIComponent(id)}/promote`, body),
   knowledgeConfirmedMemories: (projectId?: string | number, params: Record<string, string | number | undefined> = {}) => { const query = new URLSearchParams(); if (projectId !== undefined && projectId !== "") query.set("projectId", String(projectId)); Object.entries(params).forEach(([key, value]) => { if (value !== undefined && value !== "") query.set(key, String(value)); }); return request<{ memories: unknown[]; page: { limit: number; offset: number; total: number }; generalAccess: string }>("GET", `/knowledge/confirmed-memories?${query.toString()}`); },
   knowledgeConfirmedMemory: (id: string) => request<{ memory: unknown }>("GET", `/knowledge/confirmed-memories/${encodeURIComponent(id)}`),
-  memorySubmissions: (offset = 0, status?: string, limit = 50, options?: { signal?: AbortSignal }) => request<{ submissions: unknown[]; page?: { total: number } }>("GET", "/knowledge/memory-submissions?" + new URLSearchParams({ limit: String(limit), offset: String(offset), ...(status ? { status } : {}) }), undefined, undefined, options),
+  memorySubmissions: (offset = 0, status?: string, limit = 50, options?: { signal?: AbortSignal }) => request<{ submissions: unknown[]; page?: { total: number } }>("GET", "/knowledge/memory-submissions?" + new URLSearchParams({ standalone:"true", limit: String(limit), offset: String(offset), ...(status ? { status } : {}) }), undefined, undefined, options),
   legacyCandidatesForReview: (offset = 0) => request<{ candidates: unknown[] }>("GET", `/knowledge/legacy-candidates/review?limit=50&offset=${offset}`),
   legacyCandidateReview: (id:string, body:{action:"approve"|"reject"|"needs_info";reason:string;scope?:"project"|"general";title?:string;statement?:string;memoryType?:"Fact"|"Decision"|"Case"|"Pattern";evidenceRefs?:string[]}) => request<unknown>("POST", `/knowledge/legacy-candidates/${encodeURIComponent(id)}/review`,body),
   memorySubmissionReview: (id: string, body: { action: "approve" | "reject" | "needs_info"; reason: string; scope?: "project" | "general"; title?: string; statement?: string }) => request<{ submission: unknown }>("POST", `/knowledge/memory-submissions/${encodeURIComponent(id)}/review`, body),

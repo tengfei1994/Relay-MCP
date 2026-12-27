@@ -103,7 +103,7 @@ export function EngineAssignments({ engine, intake, connections, providers, relo
     <div className="settings-list">
       {rows.map(({kind, label, hint, choices, value, current, core, changed, selected}) => {
         const memory = kind === "candidate_llm";
-        const empty = memory ? "Local review drafts" : kind === "embedding" ? "Choose an embedding model" : "Off";
+        const empty = memory ? "No consolidation model" : kind === "embedding" ? "Choose an embedding model" : "Off";
         const disabled = busy || (core && coreUnavailable);
         return <div className="settings-row engine-row" key={kind}>
           <div><strong>{label}</strong><p className="settings-meta">{hint}</p></div>
@@ -120,7 +120,7 @@ export function EngineAssignments({ engine, intake, connections, providers, relo
             {memory && <label className="settings-check">
               <input type="checkbox" checked={automatic} disabled={busy}
                 onChange={event => {setAutomatic(event.target.checked); setConsent(false);}}/>
-              Automatically extract new work across projects
+              Automatically extract job drafts across all projects (legacy)
             </label>}
             {memory && confirm && <label className="settings-check">
               <input type="checkbox" checked={consent} disabled={busy} onChange={event => setConsent(event.target.checked)}/>
@@ -135,7 +135,7 @@ export function EngineAssignments({ engine, intake, connections, providers, relo
     <footer className="settings-footer">
       <p className="settings-meta">{changes.some(r => r.value && (!r.selected?.providerId || r.selected.needsTest))
         ? "New assignments are tested with synthetic data. Vision uses a color swatch. Provider charges may apply."
-        : <Link to="/knowledge/memory">View processing activity</Link>}</p>
+        : <Link to="/knowledge/memory?view=activity">View processing activity</Link>}</p>
       <div className="settings-actions">
         {!!changes.length && <Button size="sm" variant="ghost" disabled={busy} onClick={reset}>Discard</Button>}
         <Button size="sm" variant="primary" loading={busy} disabled={!valid || busy} onClick={() => void save()}>

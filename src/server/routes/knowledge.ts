@@ -41,6 +41,8 @@ import { CandidateInsightCompiler } from "../../knowledge/candidate-insight.js";
 import { createCandidateInsightProvider } from "../../knowledge/candidate-provider.js";
 import { CandidateInsightReviewService } from "../../knowledge/candidate-review.js";
 import { CONFIRMED_MEMORY_TYPES } from "../../knowledge/confirmed-memory.js";
+import { projectContext } from "../../knowledge/memory-context.js";
+import { projectMemoryRoutes } from "./project-memory.js";
 import { getConfirmedMemory, getMemorySubmission, legacyMemoryReviewQueue, listMemorySubmissions, reviewLegacyMemoryScope, reviewMemorySubmission, searchConfirmedMemories, submitMemory, type MemoryAccess } from "../../knowledge/memory-v2.js";
 import { listLegacyCandidatesForReview, reviewLegacyCandidate } from "../../knowledge/legacy-candidate-review.js";
 import { readPublicProduct, searchPublicProductChunks } from "../../knowledge/product-search-v2.js";
@@ -618,7 +620,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     try {
       const scope = z.enum(["project", "general", "both"]).optional().parse(queryValue(query, "scope"));
       const type = z.enum(CONFIRMED_MEMORY_TYPES).optional().parse(queryValue(query, "type"));
-      const result = searchConfirmedMemories(getKnowledgeStore(), webMemoryAccess(request.user), { query: queryValue(query, "q") ?? queryValue(query, "query"), scope, projectId: queryValue(query, "projectId"), type, environment: queryValue(query, "environment"), limit: parseBoundedInt(query.limit, 20, 1, 100), offset: parseBoundedInt(query.offset, 0, 0, 1000000) });
+      const result = searchConfirmedMemories(getKnowledgeStore(), webMemoryAccess(request.user), { query: queryValue(query, "q") ?? queryValue(query, "query"), scope, projectId: queryValue(query, "projectId"), type, environment: queryValue(query, "environment"),version:queryValue(query,"version"),module:queryValue(query,"module"), limit: parseBoundedInt(query.limit, 20, 1, 100), offset: parseBoundedInt(query.offset, 0, 0, 1000000) });
       return reply.send(result);
     } catch (error) { return sendError(reply, error, error instanceof Error && /access denied|Project not found/i.test(error.message) ? 403 : 400); }
   });
@@ -2050,9 +2052,11 @@ export async function knowledgeRoutes(app: FastifyInstance) {
   });
   app.post("/api/knowledge/candidate-insights/:id/promote", { onRequest: [app.authenticate] }, async (request, reply) => { const body = z.object({ target: z.enum(["fact", "decision", "case", "pattern"]), reason: z.string().trim().min(1).max(2_000), title: z.string().max(300).optional() }).safeParse(request.body ?? {}); if (!body.success) return reply.status(400).send({ error: "Invalid promotion request" }); try { return reply.send({ promotion: new CandidateInsightReviewService(getKnowledgeStore(), undefined, Boolean(request.user.isAdmin)).promote({ actorId: request.user.id, id: String((request.params as { id: string }).id), ...body.data }) }); } catch (error) { return sendError(reply, error, 403); } });
 
+  projectMemoryRoutes(app,getKnowledgeStore,intakeAccess);
+
   app.get("/api/knowledge/confirmed-memories", { onRequest: [app.authenticate] }, async (request, reply) => {
     const query = request.query as Record<string, unknown>;
-    const body = z.object({ projectId: z.string().min(1).optional(), scope: z.enum(["project", "general", "both"]).optional(), q: z.string().optional(), type: z.enum(CONFIRMED_MEMORY_TYPES).optional(), environment: z.string().optional(), limit: z.coerce.number().int().min(1).max(100).optional(), offset: z.coerce.number().int().min(0).optional() }).safeParse(query);
+    const body = z.object({ projectId: z.string().min(1).optional(), scope: z.enum(["project", "general", "both"]).optional(), q: z.string().optional(), type: z.enum(CONFIRMED_MEMORY_TYPES).optional(), version:projectContext.shape.version, module:projectContext.shape.module, environment: z.string().optional(), limit: z.coerce.number().int().min(1).max(100).optional(), offset: z.coerce.number().int().min(0).optional() }).safeParse(query);
     if (!body.success) return reply.status(400).send({ error: "Invalid confirmed Memory query" });
     try { const { q, ...input } = body.data; const found = searchConfirmedMemories(getKnowledgeStore(), webMemoryAccess(request.user), { ...input, query: q }); return reply.send({ memories: found.results, page: found.page, scope: found.scope, generalAccess: found.generalAccess }); } catch (error) { return sendError(reply, error, 403); }
   });
@@ -2072,7 +2076,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
 
   app.get("/api/knowledge/memory-submissions", { onRequest: [app.authenticate] }, async (request, reply) => {
     const query = request.query as Record<string, unknown>;
-    try { return reply.send(listMemorySubmissions(getKnowledgeStore(), webMemoryAccess(request.user), { status: queryValue(query, "status"), limit: parseBoundedInt(query.limit, 50, 1, 200), offset: parseBoundedInt(query.offset, 0, 0, 1000000) })); }
+    try { return reply.send(listMemorySubmissions(getKnowledgeStore(), webMemoryAccess(request.user), { standalone:query.standalone==="true", status: queryValue(query, "status"), limit: parseBoundedInt(query.limit, 50, 1, 200), offset: parseBoundedInt(query.offset, 0, 0, 1000000) })); }
     catch (error) { return sendError(reply, error, 403); }
   });
   app.get("/api/knowledge/legacy-candidates/review", { onRequest: [app.authenticate] }, async (request, reply) => {
@@ -2099,7 +2103,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     try { const store=getKnowledgeStore(), params=request.params as {id:string;evidenceId:string}; const content=new EvidenceStore(store,store.evidenceRoot ?? "./data/evidence").readForSubmissionReview(request.user.id,true,params.id,params.evidenceId); return reply.type("application/octet-stream").header("Content-Disposition","attachment").send(content); } catch(error) { return sendError(reply,error,404); }
   });
   app.post("/api/knowledge/memory-submissions", { onRequest: [app.authenticate] }, async (request, reply) => {
-    const schema = z.object({ idempotencyKey: z.string().min(1).max(300), requestedScope: z.enum(["project", "general"]), projectId: z.string().optional(), title: z.string().min(1).max(300), memoryType: z.enum(CONFIRMED_MEMORY_TYPES), statement: z.string().min(1).max(8000), objective: z.string().max(4000).optional(), outcome: z.string().max(4000).optional(), applicability: z.string().max(2000).optional(), unknowns: z.array(z.string().max(1000)).max(50).optional(), evidenceRefs: z.array(z.string()).max(100).optional(),sourceRefs:z.array(z.string().trim().min(1).max(2000)).max(25).optional(),workSessionId: z.string().optional() }).strict();
+    const schema = projectContext.extend({ idempotencyKey: z.string().min(1).max(300), requestedScope: z.enum(["project", "general"]), projectId: z.string().optional(), title: z.string().min(1).max(300), memoryType: z.enum(CONFIRMED_MEMORY_TYPES), statement: z.string().min(1).max(8000), objective: z.string().max(4000).optional(), outcome: z.string().max(4000).optional(), applicability: z.string().max(2000).optional(), unknowns: z.array(z.string().max(1000)).max(50).optional(), evidenceRefs: z.array(z.string()).max(100).optional(),sourceRefs:z.array(z.string().trim().min(1).max(2000)).max(25).optional(),workSessionId: z.string().optional() }).strict();
     const body = schema.safeParse(request.body); if (!body.success) return reply.status(400).send({ error: "Invalid Memory submission" });
     try { return reply.status(201).send({ submission: submitMemory(getKnowledgeStore(), webMemoryAccess(request.user), body.data) }); }
     catch (error) { return sendError(reply, error, 403); }

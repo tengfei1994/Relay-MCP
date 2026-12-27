@@ -101,15 +101,10 @@ export default function KnowledgeOverview() {
     const controller = new AbortController();
     requestRef.current = controller;
     setLoading(true);
-    const candidateQueue = (status: "draft" | "edited") => ({
-      label: (status === "draft" ? "Draft candidate insights" : "Edited candidate insights") + (projectId ? " (current project)" : " (all projects)"),
-      to: "/knowledge/memory-submissions?" + new URLSearchParams({ source: "insights", status, ...(projectId ? { projectId: String(projectId) } : {}) }),
-      value: undefined as number | string | undefined,
-    });
     setSnapshot({ projectId, index: indexData(undefined), indexState: "loading", capture: undefined, runs: undefined, runsState: "loading", productDocumentCount: undefined, unlinkedEvidence: undefined,
       reviewQueues: [
-        { label: isAdmin ? "Pending Memory submissions (all projects)" : "My pending Memory submissions", to: "/knowledge/memory-submissions?source=submissions&status=pending", value: undefined },
-        ...(isAdmin ? [candidateQueue("draft"), candidateQueue("edited")] : []),
+        { label: isAdmin ? "Individual review (all projects)" : "My pending Memory submissions", to: "/knowledge/memory-submissions?source=submissions&status=pending", value: undefined },
+        ...(isAdmin && projectId !== undefined ? [{ label: "Topic changes (current project)", to: "/knowledge/memory-submissions", value: undefined }] : []),
       ],
     });
     const update = (change: (current: OverviewSnapshot) => OverviewSnapshot) => {
@@ -133,9 +128,9 @@ export default function KnowledgeOverview() {
         update(current => ({ ...current, runs, runsState: runs ? "ready" : "error" }));
       }).catch(() => update(current => ({ ...current, runsState: "error" }))),
     );
-    if (isAdmin) for (const [index, status] of ([ [1, "draft"], [2, "edited"] ] as const)) {
-      work.push(api.knowledgeCandidateInsights(projectId, { status, limit: 101 }, options).then(result => setQueue(index, result.insights.length === 101 ? "100+" : result.insights.length)));
-    }
+    if (isAdmin && projectId !== undefined) work.push(
+      api.projectReviewCount(projectId, options).then(result => setQueue(1, result.pending)),
+    );
     if (projectId !== undefined) work.push(api.knowledgeEvidenceList(projectId, { unlinked: "true", limit: 1 }, options)
       .then(result => update(current => ({ ...current, unlinkedEvidence: pageTotal(result) }))));
     await Promise.allSettled(work);

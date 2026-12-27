@@ -80,13 +80,8 @@ export const pageTabNavigation = {
     { label: "Search", path: "/knowledge/product-docs/search", end: true, matches: (pathname: string) => matchesProductDocsTab(pathname, "/knowledge/product-docs/search") },
   ],
   memory: [
-    { label: "Workspace", path: "/knowledge/memory", end: true, matches: (pathname: string) => matchesPath(pathname, "/knowledge/memory") },
-    { label: "Sessions", path: "/knowledge/sessions", end: true, matches: (pathname: string) => matchesPath(pathname, "/knowledge/sessions") },
-    { label: "Evidence", path: "/knowledge/evidence", end: true, matches: (pathname: string) => matchesPath(pathname, "/knowledge/evidence") },
-    { label: "Observations", path: "/knowledge/observations", end: true, matches: (pathname: string) => matchesPath(pathname, "/knowledge/observations") },
-    { label: "Candidate insights", path: "/knowledge/candidate-insights", end: true, matches: (pathname: string) => matchesPath(pathname, "/knowledge/candidate-insights") },
-    { label: "Confirmed memory", path: "/knowledge/confirmed-memory", end: true, matches: (pathname: string) => matchesPath(pathname, "/knowledge/confirmed-memory") },
-    { label: "Submissions", path: "/knowledge/memory-submissions", end: true, matches: (pathname: string) => matchesPath(pathname, "/knowledge/memory-submissions") },
+    { label: "Project memory", path: "/knowledge/memory", end: true, matches: (pathname: string) => matchesPath(pathname, "/knowledge/memory", true) },
+    { label: "Review", path: "/knowledge/memory-submissions", end: true, matches: (pathname: string) => matchesPath(pathname, "/knowledge/memory-submissions", true) },
   ],
   operations: [
     { label: "Capture", path: "/knowledge/operations/capture", end: true, matches: (pathname: string) => matchesPath(pathname, "/knowledge/operations/capture") },
@@ -97,6 +92,8 @@ export const pageTabNavigation = {
 } as const;
 
 const otherPages: Record<string, string> = {
+  "/knowledge/sessions": "Sessions", "/knowledge/evidence": "Evidence", "/knowledge/observations": "Observations",
+  "/knowledge/candidate-insights": "Candidate insights", "/knowledge/confirmed-memory": "Confirmed memory",
   "/account": "Account", "/knowledge/candidates": "Historical candidates",
   "/knowledge/cases": "Cases", "/knowledge/patterns": "Patterns",
   "/knowledge/integrated/providers": "Providers", "/knowledge/integrated/gates": "Release gates",

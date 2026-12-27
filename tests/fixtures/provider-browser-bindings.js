@@ -65,7 +65,7 @@ export default async function providerBindings(page, capture) {
     await button("Dismiss notification").click();
   }
   await tab("Engine assignments");
-  const memory = "Memory extraction", vision = "Image descriptions (Vision)";
+  const memory = "Memory consolidation", vision = "Image descriptions (Vision)";
   const save = button("Save changes");
   await combo(memory).click();
   if (await page.getByRole("option",{name:"botcf-shared-llm"}).count()) throw Error("Unselected model appeared in choices");
@@ -90,7 +90,7 @@ export default async function providerBindings(page, capture) {
   await select(vision, "test-", "test-Qwen3.7");
   await page.getByLabel("Automatically extract").uncheck();
   await save.click();
-  const memoryError = page.getByRole("alert").filter({hasText:"Memory extraction"});
+  const memoryError = page.getByRole("alert").filter({hasText:"Memory consolidation"});
   await memoryError.filter({hasText:"requires one JSON object"}).waitFor();
   if (!(await memoryError.innerText()).includes("Relay request ID")) throw Error("Memory failure has no correlation ID");
   await shot("memory-probe");
@@ -106,7 +106,7 @@ export default async function providerBindings(page, capture) {
   if (await combo(vision).inputValue() !== "botcf-qwen3.7") throw Error("A failed test changed the existing Vision selection");
   await tab("Models");
   const shared = page.locator(".model-row").filter({hasText:"Qwen3.7",has:page.getByText("test",{exact:true})});
-  await shared.getByText("Wiki generation, Memory extraction").waitFor();
+  await shared.getByText("Wiki generation, Memory consolidation").waitFor();
   if (await shared.count() !== 1) throw Error("One model used twice should have just one row");
   await shot("models");
   await button("Manage",shared).click();

@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "generatedFrom": "McpServer tools/list",
   "sourceVersion": {
-    "gitCommit": "21c9156bba48e7ab90b793e7fe686a9e6c594326",
+    "gitCommit": "1e09b975a97c05bc5ee6ea22d3e73e698de03be4",
     "mcpSdkVersion": "1.32.2",
     "generationCommand": "npm run generate:mcp-baseline",
-    "generatedAt": "2026-12-25T05:11:17.498Z",
+    "generatedAt": "2026-12-27T16:45:00.910Z",
     "worktreeDirty": true
   },
   "tools": [
@@ -780,10 +780,60 @@
     },
     {
       "name": "memory_capture",
-      "description": "After verification submit one reusable project lesson for administrator review. Include scope, outcome, limitations, safe citations and a stable key. Avoid routine calls, hidden reasoning and credentials. Use status with the submission id, or reuse with an applied Memory id and a stable key per actual use.",
+      "description": "Submit one reusable project update at a milestone, correction, decision or verified finding. Supply the user's objective, stable topic, stage, scope, outcome, limitations, next action and safe citations. Keep plans and unknowns explicit. Skip routine commands and results, transcripts, private reasoning and secrets. Use a stable key. Use status with the submission id, or reuse only for an applied confirmed Memory.",
       "inputSchema": {
         "type": "object",
         "properties": {
+          "topic": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160,
+            "description": "Stable business subject, independent of the command or job."
+          },
+          "module": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "environment": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "Exact applicable product or tool version, if known."
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "proposed",
+              "decided",
+              "implemented",
+              "verified",
+              "open"
+            ],
+            "description": "Distinguish decisions, proposals and open questions from implementation or verification."
+          },
+          "recommendation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "rationale": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "Explicit business justification only."
+          },
+          "relatedMemoryId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "A confirmed Memory in this project. A link never authorizes replacement."
+          },
           "action": {
             "type": "string",
             "enum": [
@@ -889,10 +939,21 @@
     },
     {
       "name": "memory_search",
-      "description": "Search human-confirmed Project or general Memory. General Memory requires Product Knowledge access.",
+      "description": "Search confirmed Memory by project, business topic, alias or module before design and handoff. Supply exact applicable version and environment when known. Check stage, scope and open questions.",
       "inputSchema": {
         "type": "object",
         "properties": {
+          "module": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "Exact applicable product or tool version, if known."
+          },
           "query": {
             "type": "string",
             "maxLength": 4000

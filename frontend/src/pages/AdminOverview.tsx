@@ -41,7 +41,7 @@ export default function AdminOverview() {
     void api.listUsers().then(result => { if (current()) setUsers(usersFrom(result.users)); })
       .catch(() => { if (current()) setError("Account data is unavailable. Try again."); })
       .finally(() => { if (current()) setLoading(false); });
-    void api.knowledgeManagedProviders().then(result => { if (current()) setProviderCount(Array.isArray(result.providers) ? result.providers.length : 0); }).catch(() => undefined);
+    void api.knowledgeProviderSummaries().then(result => { if (current()) setProviderCount(result.connections.length); }).catch(() => undefined);
     const reviews = user?.knowledgeEnabled ? [
       api.legacyCandidatesForReview(0).then(result => { if (current()) setPendingCandidates(Array.isArray(result.candidates) ? result.candidates.length : 0); }),
       api.memorySubmissions(0, "pending", 1, { signal: controller.signal }).then(result => { if (current()) setPendingSubmissions(result.page?.total ?? 0); }),

@@ -147,12 +147,13 @@ export class WikiGenerationService {
       if (bindings.length > 1 || control.phase === "initializing" || control.phase === "failed")
         throw new Error("Wiki model binding is not ready");
       if (bindings.length === 1) return bindings[0];
+      if (control.disabledKinds?.includes("wiki_llm")) throw new Error("Wiki generation is turned off in Engine assignments");
       // Preserve legacy single-model installations. A newly prepared model
       // is not an assignment, and registry ordering is never a routing policy.
       const candidates = registry.list().filter(row => row.kind === "wiki_llm" && row.status !== "disabled");
       if (!candidates.length) throw new Error("Wiki generation provider is not configured");
-      if (candidates.length !== 1 || candidates[0].connectionId)
-        throw new Error("Choose a Wiki generation model in Model connections");
+      if (candidates.length !== 1 || (candidates[0].connectionId && !candidates[0].inheritedBinding))
+        throw new Error("Choose a Wiki generation model in Engine assignments");
       const p = candidates[0];
       return { providerId: p.id, kind: p.kind, modelId: p.modelId, dimensions: p.dimensions, indexVersion: p.indexVersion };
     };

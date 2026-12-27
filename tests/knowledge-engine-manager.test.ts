@@ -57,6 +57,15 @@ test("bootstrap owns upstream models and KB, survives restart, and exposes no cr
     const withWiki=await manager.initialize({actorId:1});
     assert.equal(withWiki.wikiReady,true);
     assert.equal(bases[0].indexing_strategy.wiki_enabled,true,"existing KB must actually enable Wiki");
+    registry.upsert({id:"rank",kind:"rerank",provider:"test",modelId:"rank-model",actorId:1});
+    const off=await manager.initialize({actorId:1,wikiProviderId:null,rerankProviderId:null});
+    assert.equal(off.wikiReady,false);
+    assert.equal(bases[0].indexing_strategy.wiki_enabled,false);
+    manager=new KnowledgeEngineManager({home,registry,fetchImpl});
+    await manager.initialize({actorId:1});
+    assert.deepEqual(manager.bindings().map(b=>b.providerId),["embed"]);
+    await manager.initialize({actorId:1,wikiProviderId:"chat",rerankProviderId:"rank"});
+    assert.deepEqual(manager.bindings().map(b=>b.providerId),["embed","chat","rank"]);
     writeFileSync(join(home,"initialize.lock"),JSON.stringify({pid:999999999}));
     await manager.initialize({actorId:1});
     writeFileSync(join(home,"initialize.lock"),JSON.stringify({pid:process.pid}));

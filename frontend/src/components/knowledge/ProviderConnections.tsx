@@ -1,104 +1,101 @@
 import { useState } from "react";
-import { Plus, RefreshCw } from "lucide-react";
-import { api, type ProviderConnection } from "../../api/client";
-import { modelLabel, type RuntimeModel } from "../../knowledge/provider-models";
-import { cardClass, formatDate } from "../KnowledgePrimitives";
-import { Button, ConfirmDialog, Dialog, Field, Input, Select, useToast } from "../ui";
+import { Plus, Trash2 } from "lucide-react";
+import { api, type ProviderSummary } from "../../api/client";
+import { providerName, type RuntimeModel } from "../../knowledge/provider-models";
+import { formatDate } from "../KnowledgePrimitives";
+import { Button, ConfirmDialog, Dialog, Field, Input, useToast } from "../ui";
 
-type Existing = RuntimeModel & { tokenConfigured: boolean; baseUrl?: string };
-
-export function ProviderConnections({ connections, providers, reload }: {
-  connections: ProviderConnection[]; providers: Existing[]; reload: () => void;
+export function ProviderConnections({ connections, providers, reload, isAdmin }: {
+  connections: ProviderSummary[]; providers: RuntimeModel[]; reload: () => void; isAdmin: boolean;
 }) {
-  const toast = useToast();
-  const [target, setTarget] = useState<ProviderConnection | "new">();
-  const [removing, setRemoving] = useState<ProviderConnection>();
-  const [name, setName] = useState("");
-  const [source, setSource] = useState("");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [token, setToken] = useState("");
-  const [busy, setBusy] = useState("");
-  const [error, setError] = useState("");
-  const reusable = providers.filter(p => !p.connectionId && p.status !== "disabled" && p.tokenConfigured && p.baseUrl);
-  const creating = target === "new";
-  function reset() {
-    setTarget(undefined); setSource(""); setToken(""); setName(""); setBaseUrl(""); setError("");
-  }
-  async function run(key: string, task: () => Promise<ProviderConnection>) {
-    setBusy(key); setError("");
-    try {
-      const saved = await task();
-      toast.success(`${saved.name} · ${saved.models.length} models available`);
-      reset(); reload();
-    } catch (e) { setError(e instanceof Error ? e.message : "Unable to load models."); }
-    finally { setBusy(""); }
-  }
-  const valid = creating ? name.trim() && (source || (baseUrl.trim() && token.trim())) : token.trim();
-  return <section className={cardClass} aria-label="Provider connections">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <h3 className="font-medium text-fg">Provider connections</h3>
-      <Button size="sm" variant="primary" disabled={!!busy} onClick={() => { reset(); setTarget("new"); }}>
-        <Plus size={15}/>Add provider
-      </Button>
+  const [target, setTarget] = useState<ProviderSummary | "new">();
+  const [removing, setRemoving] = useState<ProviderSummary>();
+  const external = [...new Map(providers.filter(p => !isAdmin || !p.connectionId)
+    .map(p => [p.connectionId ?? p.id, p])).values()];
+  return <section className="settings-section" aria-label="Providers">
+    <header className="settings-header">
+      <div><h2>Providers</h2><p>Manage the Base URL and encrypted API token for each provider.</p></div>
+      {isAdmin && <Button size="sm" variant="primary" onClick={() => setTarget("new")}><Plus size={15}/>Add provider</Button>}
+    </header>
+    <div className="settings-list">
+      <div className="settings-row provider-row settings-columns" aria-hidden="true">
+        <span>Provider</span><span>Base URL</span><span>API token</span><span/>
+      </div>
+      {!connections.length && !external.length && <p className="settings-empty">No providers connected.</p>}
+      {connections.map(c => <div className="settings-row provider-row" key={c.id}>
+        <strong>{c.name}</strong>
+        <span className="settings-url">{c.baseUrl}</span>
+        <span className="settings-meta">Encrypted</span>
+        <div className="settings-actions">
+          <Button size="sm" variant="ghost" onClick={() => setTarget(c)}>Edit</Button>
+          <Button size="sm" variant="ghost" aria-label={"Delete " + c.name} disabled={c.hasModels}
+            title={c.hasModels ? "Remove this provider’s models in Models first" : "Delete provider"}
+            onClick={() => setRemoving(c)}><Trash2 size={15}/></Button>
+        </div>
+      </div>)}
+      {external.map(p => <div className="settings-row provider-row" key={p.id}>
+        <strong>{providerName(p)}</strong><span>{p.baseUrl || "—"}</span>
+        <span className="settings-meta">{p.tokenConfigured ? "Configured" : "Missing"}</span><span className="settings-meta">Read only</span>
+      </div>)}
     </div>
-    <p className="mt-1 text-xs text-muted">Connect once, then search by provider or model in any assignment.</p>
-    {connections.map(c => {
-      const count = providers.filter(p => p.connectionId === c.id).length;
-      return <div key={c.id} className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
-        <div className="min-w-0 break-all">
-          <p className="text-sm font-medium">{c.name} <span className="ml-2 text-xs text-muted">{c.models.length} models</span></p>
-          <p className="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-xs text-muted"><span>{c.baseUrl}</span><span className="break-normal">Updated {formatDate(c.updatedAt)}</span></p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant="ghost" disabled={!!busy} loading={busy === c.id}
-            onClick={() => void run(c.id, () => api.knowledgeConnectionRefresh(c.id))}><RefreshCw size={14}/>Refresh models</Button>
-          <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => { reset(); setTarget(c); }}>Replace token</Button>
-          <Button size="sm" variant="danger" disabled={!!busy || !!count} title={count ? "Remove this provider’s configured models first" : undefined}
-            onClick={() => setRemoving(c)}>Delete</Button>
-        </div>
-      </div>;
-    })}
-    {!target && error && <p className="mt-2 text-sm text-coral" role="alert">{error}</p>}
-    <Dialog open={!!target} title={creating ? "Add provider" : "Replace token · " + target?.name}
-      description={creating ? "The model list is fetched once and can be refreshed at any time. Tokens stay encrypted on the server."
-        : "Tests every enabled model before replacing the shared token. Reconfirm Memory and Vision defaults afterwards."}
-      busy={!!busy} dirty={!!(name || token || source || baseUrl)} onClose={reset}
-      footer={<>
-        <Button variant="ghost" disabled={!!busy} onClick={reset}>Cancel</Button>
-        <Button variant="primary" type="submit" form="add-provider-connection" loading={!!busy} disabled={!!busy || !valid}>
-          {creating ? "Connect and fetch models" : "Test and replace"}
-        </Button>
-      </>}>
-      <form id="add-provider-connection" className="space-y-4" onSubmit={event => {
-        event.preventDefault();
-        if (!target || busy || !valid) return;
-        void run("save", () => target === "new"
-          ? api.knowledgeConnectionCreate(source ? { name: name.trim(), providerId: source }
-            : { name: name.trim(), baseUrl: baseUrl.trim(), token: token.trim() })
-          : api.knowledgeConnectionRefresh(target.id, token.trim()));
-      }}>
-        <fieldset disabled={!!busy} className="space-y-4">
-          {creating && <>
-            <Field label="Provider name"><Input value={name} maxLength={100} placeholder="botcf" onChange={e => setName(e.target.value)}/></Field>
-            {!!reusable.length && <Field label="Connection details">
-              <Select value={source} onChange={e => { setSource(e.target.value); setToken(""); setBaseUrl(""); }}>
-                <option value="">Enter new credentials</option>
-                {reusable.map(p => <option key={p.id} value={p.id}>Reuse {modelLabel(p)} · {p.baseUrl}</option>)}
-              </Select>
-            </Field>}
-            {!source && <Field label="Base URL"><Input type="url" value={baseUrl} placeholder="https://gateway.example/v1"
-              autoComplete="off" onChange={e => setBaseUrl(e.target.value)}/></Field>}
-          </>}
-          {!source && <Field label="API token"><Input type="password" autoComplete="new-password" spellCheck={false}
-            value={token} onChange={e => setToken(e.target.value)}/></Field>}
-        </fieldset>
-        {error && <p className="text-sm text-coral" role="alert">{error}</p>}
-      </form>
-    </Dialog>
+    {target && <ProviderEditor connection={target === "new" ? undefined : target} close={() => setTarget(undefined)} reload={reload}/>}
     <ConfirmDialog open={!!removing} title={"Delete " + removing?.name + "?"}
-      description="Removes the encrypted token and cached model list." tone="danger" confirmLabel="Delete provider"
+      description="Removes the connection and its encrypted API token." tone="danger" confirmLabel="Delete provider"
       onClose={() => setRemoving(undefined)} onConfirm={async () => {
         if (removing) { await api.knowledgeConnectionDelete(removing.id); reload(); }
       }}/>
   </section>;
+}
+
+function ProviderEditor({ connection, close, reload }: {
+  connection?: ProviderSummary; close: () => void; reload: () => void;
+}) {
+  const toast = useToast();
+  const [name, setName] = useState(connection?.name ?? "");
+  const [baseUrl, setBaseUrl] = useState(connection?.baseUrl ?? "");
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const endpointChanged = baseUrl.trim() !== connection?.baseUrl;
+  const dirty = !!token.trim() || name.trim() !== connection?.name || endpointChanged;
+  const valid = !!(name.trim() && baseUrl.trim() && (!endpointChanged || token.trim()));
+  const locked = !!connection?.hasModels;
+  async function save() {
+    if (busy || !valid) return;
+    setBusy(true); setError("");
+    const details = { name:name.trim(), baseUrl:baseUrl.trim() };
+    try {
+      if (connection) await api.knowledgeConnectionEdit(connection.id, {...details, token:token.trim() || undefined});
+      else await api.knowledgeConnectionCreate({...details, token:token.trim()});
+      toast.success(connection ? "Provider updated." : "Provider connected. Add models in Models.");
+      close(); reload();
+    } catch (err) { setError(err instanceof Error ? err.message : "Unable to save provider."); }
+    finally { setBusy(false); }
+  }
+  return <Dialog open title={connection ? "Edit provider" : "Add provider"}
+    description={connection ? "Last updated " + formatDate(connection.updatedAt) : "Use an OpenAI-compatible endpoint. Tokens stay encrypted on the server."}
+    dirty={connection ? dirty : !!(name || baseUrl || token)} busy={busy} onClose={close}
+    footer={<>
+      <Button variant="ghost" disabled={busy} onClick={close}>Cancel</Button>
+      <Button variant="primary" type="submit" form="provider-editor" loading={busy} disabled={!valid || !dirty || busy}>
+        {connection ? "Save changes" : "Connect"}
+      </Button>
+    </>}>
+    <form id="provider-editor" className="space-y-4" onSubmit={event => { event.preventDefault(); void save(); }}>
+      <fieldset disabled={busy} className="space-y-4">
+        <Field label="Provider name"><Input required value={name} maxLength={100} placeholder="botcf" onChange={e => setName(e.target.value)}/></Field>
+        <Field label="Base URL" hint={locked ? "Remove this provider’s models before changing its endpoint." : undefined}>
+          <Input required type="url" readOnly={locked} value={baseUrl} placeholder="https://gateway.example/v1"
+            autoComplete="off" onChange={e => setBaseUrl(e.target.value)}/>
+        </Field>
+        <Field label="API token" hint={connection && endpointChanged ? "A new URL requires a new token." : undefined}>
+          <Input required={endpointChanged} type="password" autoComplete="new-password" spellCheck={false}
+            placeholder={connection && !endpointChanged ? "Leave blank to keep the current token" : ""}
+            value={token} onChange={e => setToken(e.target.value)}/>
+        </Field>
+        {connection && token && <p className="text-sm text-sun">Replacing the token tests enabled models and resets Memory and Vision assignments for this provider. Reconfirm them in Engine assignments.</p>}
+      </fieldset>
+      {error && <p className="text-sm text-coral" role="alert">{error}</p>}
+    </form>
+  </Dialog>;
 }

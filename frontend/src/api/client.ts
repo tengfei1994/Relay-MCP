@@ -110,7 +110,19 @@ async function requestBlob(path: string): Promise<Blob> {
 }
 
 export interface ProviderConnection {
-  id: string; name: string; baseUrl: string; models: string[]; updatedAt: string;
+  id: string; name: string; baseUrl: string; models: string[]; includedModels: string[]; updatedAt: string;
+}
+
+export type ProviderSummary = Pick<ProviderConnection,"id" | "name" | "baseUrl" | "updatedAt"> & {hasModels:boolean};
+
+export interface EngineStatus {
+  phase: string; version?: string; ingestionProfile?: string; embeddingProviderId?: string;
+  wikiProviderId?: string; rerankProviderId?: string;
+}
+
+export interface PendingReindex {
+  provider: { id: string; provider: string; connectionName?: string };
+  job: {id:string; fromModelId?:string; toModelId:string; indexVersion:number; status:string; createdAt:string; errorCode?:string};
 }
 
 export interface IntakeBinding {
@@ -135,8 +147,8 @@ export interface IntakePreview {
 
 export const api = {
   intakeStats: () => request<IntakeStats>("GET","/knowledge/operations/intake"),
-  intakeConfigure: (purpose:IntakeBinding["purpose"],providerId:string|null,automatic:boolean) =>
-    request<IntakeBinding>("PUT","/knowledge/operations/intake",{purpose,providerId,automatic,confirm:true}),
+  intakeConfigure: (changes: Array<{purpose:IntakeBinding["purpose"]; providerId:string|null; automatic:boolean; generation:string}>) =>
+    request<{bindings:IntakeBinding[]}>("PUT","/knowledge/operations/intake",{changes,confirm:true}),
   intakePreview: (selection:IntakeSelection) => request<IntakePreview>("POST","/knowledge/operations/intake/preview",{selection}),
   intakeQueue: (selection:IntakeSelection,token:string) => request<{queued:number}>("POST","/knowledge/operations/intake/queue",{selection,token,confirm:true}),
   generalizeMemory: (id:string,title:string,statement:string) => request<{submission:{status:string}}>("POST",
@@ -291,24 +303,29 @@ export const api = {
   knowledgeSessions: (limit = 50) => request<{ sessions: unknown[] }>("GET", `/knowledge/sessions?limit=${limit}`),
   knowledgeSession: (id: string) => request<{ session: unknown }>("GET", `/knowledge/sessions/${encodeURIComponent(id)}`),
   knowledgeSessionEvents: (id: string) => request<{ events: unknown[] }>("GET", `/knowledge/sessions/${encodeURIComponent(id)}/events`),
-  knowledgeEngine: () => request<unknown>("GET", "/knowledge/engine"),
-  knowledgeEngineInitialize: (body: Record<string, string> = {}) => request<unknown>("POST", "/knowledge/engine/initialize", body),
-  knowledgeManagedProviders: () => request<{ providers: unknown[]; visionProviderId?: string }>("GET", "/knowledge/providers/managed"),
-  knowledgeConnections: () => request<{ connections: ProviderConnection[] }>("GET", "/knowledge/providers/connections"),
+  knowledgeEngine: () => request<EngineStatus>("GET", "/knowledge/engine"),
+  knowledgeEngineInitialize: (body: Record<string, string | null> = {}) => request<EngineStatus>("POST", "/knowledge/engine/initialize", body),
+  knowledgeManagedProviders: () => request<{ providers: unknown[]; visionProviderId?: string; intake?: Pick<IntakeStats, "memory" | "vision"> }>("GET", "/knowledge/providers/managed"),
+  knowledgeProviderSummaries: () => request<{ connections: ProviderSummary[] }>("GET", "/knowledge/providers/connections?view=summary"),
+  knowledgeConnections: (view: "catalog" | "selected") =>
+    request<{ connections: ProviderConnection[] }>("GET", "/knowledge/providers/connections?view=" + view),
   knowledgeConnectionCreate: (body: { name: string } & ({ baseUrl: string; token: string } | { providerId: string })) =>
     request<ProviderConnection>("POST", "/knowledge/providers/connections", body),
+  knowledgeConnectionEdit: (id: string, body: { name: string; baseUrl: string; token?: string }) =>
+    request<ProviderConnection>("PUT", `/knowledge/providers/connections/${encodeURIComponent(id)}`, body),
+  knowledgeAddModels: (id: string, modelIds: string[]) =>
+    request<ProviderConnection>("POST", `/knowledge/providers/connections/${encodeURIComponent(id)}/models`, { modelIds }),
+  knowledgeRemoveModel: (id: string, modelId: string) =>
+    request<{ deleted: boolean }>("DELETE", `/knowledge/providers/connections/${encodeURIComponent(id)}/models`, { modelId }),
   knowledgeConnectionRefresh: (id: string, token?: string) =>
     request<ProviderConnection>("POST", `/knowledge/providers/connections/${encodeURIComponent(id)}/refresh`, { token }),
   knowledgeConnectionDelete: (id: string) =>
     request<{ deleted: boolean }>("DELETE", `/knowledge/providers/connections/${encodeURIComponent(id)}`),
   knowledgePrepareModel: (id: string, kind: string, modelId: string, enableId?: string) =>
     request<{ providerId: string }>("POST", `/knowledge/providers/connections/${encodeURIComponent(id)}/prepare`, { kind, modelId, enableId }),
-  knowledgeProviderModels: (body: { baseUrl: string; token: string }) => request<{ models: Array<{ id: string }>; baseUrl: string }>("POST", "/knowledge/providers/managed/models", body),
-  knowledgeProviderConfigure: (id: string, body: Record<string, unknown>) => request<{ provider: unknown; report: unknown }>("POST", `/knowledge/providers/managed/${encodeURIComponent(id)}/configure`, body),
-  knowledgeProviderToken: (id: string, token: string | null) => request<{ provider: unknown }>("POST", `/knowledge/providers/managed/${encodeURIComponent(id)}/token`, { token }),
-  knowledgeManagedProvidersReindex: () => request<{ jobs: unknown[] }>("GET", "/knowledge/providers/managed/reindex"),
+  knowledgeManagedProvidersReindex: () => request<{ jobs: PendingReindex[] }>("GET", "/knowledge/providers/managed/reindex"),
   knowledgeManagedProviderUpsert: (id: string, body: Record<string, unknown>) => request<{ provider: unknown }>("PUT", `/knowledge/providers/managed/${encodeURIComponent(id)}`, body),
-  knowledgeManagedProviderTest: (id: string) => request<{ report: unknown }>("POST", `/knowledge/providers/managed/${encodeURIComponent(id)}/test`, {}),
+  knowledgeManagedProviderTest: (id: string) => request<{ report: { ok: boolean; errorCode?: string } }>("POST", `/knowledge/providers/managed/${encodeURIComponent(id)}/test`, {}),
   knowledgeManagedProviderRotate: (id: string, secretRef: string) => request<{ provider: unknown }>("POST", `/knowledge/providers/managed/${encodeURIComponent(id)}/rotate`, { secretRef }),
   knowledgeManagedProviderDisable: (id: string) => request<{ provider: unknown }>("POST", `/knowledge/providers/managed/${encodeURIComponent(id)}/disable`, {}),
   knowledgeManagedProviderDelete: (id: string) => request<{ id: string; deleted: boolean }>("DELETE", `/knowledge/providers/managed/${encodeURIComponent(id)}`),

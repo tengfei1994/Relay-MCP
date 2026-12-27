@@ -23,10 +23,19 @@ test("Knowledge navigation gives every capability one canonical visible owner", 
   const operations = read("pages", "KnowledgeOperations.tsx");
   assert.match(integrated, /legacyTabRedirects/);
   assert.match(integrated, /\[\"providers\", \"Providers\"/);
-  assert.match(integrated, /\[\"gates\", \"Release gates\"/);
+  assert.match(integrated, /\["models", "Models"/);
+  assert.match(integrated, /\["engines", "Engine assignments"/);
+  assert.match(integrated, /\["gates", "Release gates"/);
   assert.doesNotMatch(integrated, /\[\"sessions\", \"Sessions\"/);
   assert.doesNotMatch(integrated, /\[\"candidates\", \"Candidates\"/);
   assert.doesNotMatch(integrated, /\[\"wiki\", \"Wiki\"/);
+  const panes = ["ProviderSettings", "ProviderConnections", "ModelLibrary", "EngineAssignments", "Intake"]
+    .map(name => read("components", "knowledge", name + ".tsx"));
+  assert.doesNotMatch([integrated, ...panes].join("\n"), /Configured models|Configure standalone model|Model connections|Processing defaults|IntakeDefaults|ProviderSetupForm/);
+  assert.doesNotMatch(panes[1], /Combobox|Refresh catalog|knowledgePrepareModel|knowledgeEngineInitialize/);
+  assert.doesNotMatch(panes[2], /knowledgeConnectionCreate|knowledgeConnectionEdit|intakeConfigure|knowledgeEngineInitialize/);
+  assert.match(panes[3], /knowledgeEngineInitialize/);
+  assert.match(panes[3], /intakeConfigure/);
   assert.doesNotMatch(operations, /ProviderSetupForm/);
   assert.doesNotMatch(operations, /Modify<\/|Delete provider/);
   assert.match(operations, /Manage providers/);

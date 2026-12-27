@@ -161,6 +161,16 @@ test("vision is opt-in and admin only, with safe probes, bounded input, cache in
     const scan = () => app.inject({method:"POST",url:intake+"/preview",payload:{selection}});
     assert.equal((await app.inject({method:"GET",url:intake,headers:{"x-user":"8"}})).statusCode,403);
     assert.equal((await bind()).statusCode,200);
+    const configured = (await app.inject({method:"GET",url:intake})).json();
+    const memory = {purpose:"candidate_llm",providerId:null,automatic:true,generation:configured.memory.generation};
+    const vision = {purpose:"vision_llm",providerId:"vision",automatic:false,generation:configured.vision.generation};
+    const assign = (changes:object[]) => app.inject({method:"PUT",url:intake,payload:{changes,confirm:true}});
+    assert.equal((await assign([memory, memory])).statusCode,400);
+    assert.equal((await assign([memory, {...vision,generation:"stale"}])).statusCode,409);
+    assert.equal((await assign([memory, {...vision,providerId:"missing"}])).statusCode,400);
+    const unchanged = (await app.inject({method:"GET",url:intake})).json();
+    assert.deepEqual(unchanged.memory,configured.memory);
+    assert.deepEqual(unchanged.vision,configured.vision);
     assert.equal((await scan()).json().cached,1);
     assert.equal(enriched.caption, "private-caption");
     assert.equal((await app.inject({ method: "GET", url: base })).json().document.images, undefined);

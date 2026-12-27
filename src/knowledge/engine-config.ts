@@ -11,6 +11,7 @@ export interface EngineControlState {
   ingestionProfile?:"standard"|"bulk";
   schemaVersion:1;apiKey?:string;tenantId?:string|number;knowledgeBaseId?:string;
   bindings:EngineModelBinding[];updatedAt?:string;
+  disabledKinds?: ("wiki_llm" | "rerank")[];
 }
 export class EngineError extends Error {constructor(readonly code:string,readonly status=503){super(code);}}
 export function engineHome():string {return resolve(process.env.KNOWLEDGE_ENGINE_HOME??join(process.cwd(),"runtime","knowledge-engine"));}

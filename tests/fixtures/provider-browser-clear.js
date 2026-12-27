@@ -1,8 +1,17 @@
-async (page) => {
-  await page.getByText('Token cleared; provider disabled.', {exact:true}).waitFor();
-  if (!await page.getByRole('button', {name:'Clear token', exact:true}).isDisabled()) throw new Error('Clear did not clear token metadata');
-  if (!await page.getByRole('button', {name:'Disable', exact:true}).isDisabled()) throw new Error('Clear did not disable provider');
-  if (await page.getByText(/Probe ok/).count()) throw new Error('Cleared provider shows stale successful probe');
-  await page.screenshot({path:'output/playwright/provider-cleared.png',fullPage:true});
-  return { passed: true, checks: ['clear disables provider', 'no stale successful probe'] };
+export default async function remove(page, {button, form, tab, select}) {
+  await tab("Engine assignments");
+  await select("Embedding", "botcf", "botcf-embed-1");
+  await button("Save changes").click();
+  await page.getByText("Engine assignments saved.").waitFor();
+  await button("Dismiss notification").click();
+  await tab("Models");
+  const model = page.locator(".model-row").filter({hasText:"browser-gateway"});
+  await button("Manage",model).click();
+  await button("Remove model",form).click();
+  await button("Remove model",form).click();
+  await model.waitFor({state:"hidden"});
+  await tab("Providers");
+  await button("Delete browser-gateway").click();
+  await button("Delete provider",form).click();
+  await page.getByText("browser-gateway",{exact:true}).waitFor({state:"hidden"});
 }

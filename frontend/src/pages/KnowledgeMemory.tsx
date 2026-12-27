@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import ProjectMemoryPage from "./ProjectMemoryPage";
 import { Search } from "lucide-react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api, type IntakeStats } from "../api/client";
@@ -21,17 +22,6 @@ const listFromPayload = (value: unknown, key: MemoryPayloadKey): JsonRecord[] =>
   return listFrom(value[key]);
 };
 
-type WorkspaceStats = { sessions?: number | string; evidence?: number; candidates?: number; confirmed?: number };
-const countPayload = (value: unknown, key: MemoryPayloadKey): number | undefined => {
-  if (!isRecord(value)) return undefined;
-  const page = isRecord(value.page) ? value.page : undefined;
-  if (page?.total !== undefined) {
-    const total = Number(page.total);
-    return Number.isFinite(total) ? total : undefined;
-  }
-  return Array.isArray(value[key]) ? value[key].length : undefined;
-};
-
 const titleOf = (row: JsonRecord) => text(row.title ?? row.displayTitle ?? row.statement ?? row.summary ?? row.id, "Untitled record");
 const summaryOf = (row: JsonRecord) => text(row.statement ?? row.displaySummary ?? row.summary ?? row.objective, "No summary available");
 const labelOf = (tab: MemoryTab) => tab === "workspace" ? "Memory workspace" : tab === "candidate-insights" ? "Extracted candidate insights" : tab === "confirmed-memory" ? "Confirmed memory" : tab === "memory-submissions" ? "Memory submissions" : tab[0].toUpperCase() + tab.slice(1);
@@ -39,33 +29,6 @@ const dateOf = (value: unknown) => {
   const date = new Date(String(value ?? ""));
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
 };
-
-function MemoryWorkspace({ stats, loading, isAdmin }: { stats: WorkspaceStats; loading: boolean; isAdmin: boolean }) {
-  const statItems = [
-    ["Sessions", stats.sessions ?? "—", "/knowledge/sessions"],
-    ["Evidence", stats.evidence ?? "—", "/knowledge/evidence"],
-    ["Candidates waiting review", isAdmin ? stats.candidates ?? "—" : "—", "/knowledge/memory-submissions"],
-    ["Confirmed", stats.confirmed ?? "—", "/knowledge/confirmed-memory"],
-  ] as const;
-  return <div className="knowledge-memory-workspace" aria-busy={loading}>
-    <header className="knowledge-memory-hero">
-      <div>
-        <p className="knowledge-memory-kicker">Memory</p>
-        <h1>Keep what the work taught you.</h1>
-        <p>Memory separates captured sessions from evidence, candidate insights and confirmed experience. Project and general scope are kept explicit.</p>
-      </div>
-      <Link className="ui-button ui-button-primary" to="/knowledge/sessions">Open sessions</Link>
-    </header>
-    <div className="knowledge-memory-stats" aria-label="Memory totals">
-      {statItems.map(([label, value, to]) => <Link key={label} to={to} className="knowledge-memory-stat"><span>{label}</span><strong>{loading && value === "—" ? "…" : value}</strong></Link>)}
-    </div>
-    <div className="knowledge-memory-sections">
-      <section className="knowledge-memory-section"><div><p className="knowledge-memory-section-label">Confirmed memory</p><h2>Approved experience ready to use</h2><p>Reviewed records are searchable only in their declared project or general scope.</p></div><Link to="/knowledge/confirmed-memory" className="knowledge-memory-link">Review confirmed memory</Link></section>
-      <section className="knowledge-memory-section"><div><p className="knowledge-memory-section-label">Candidate insights</p><h2>Work waiting for a decision</h2><p>Observations can become candidates, but they stay drafts until a reviewer confirms them.</p></div><Link to="/knowledge/memory-submissions" className="knowledge-memory-link">Open candidate queue</Link></section>
-      <section className="knowledge-memory-section"><div><p className="knowledge-memory-section-label">Sessions and evidence</p><h2>Trace the source before it becomes knowledge</h2><p>Start with a session, inspect its evidence, then follow the review history.</p></div><div className="knowledge-memory-links"><Link to="/knowledge/sessions" className="knowledge-memory-link">Sessions</Link><Link to="/knowledge/evidence" className="knowledge-memory-link">Evidence</Link><Link to="/knowledge/memory-submissions" className="knowledge-memory-link">Submissions</Link></div></section>
-    </div>
-  </div>;
-}
 
 async function downloadReviewEvidence(kind: "memory-submissions" | "candidate-insights" | "legacy-candidates", id: string, evidenceId: string) {
   const token=localStorage.getItem("token");
@@ -259,6 +222,16 @@ function LegacyScopeQueue() {
 }
 
 export default function KnowledgeMemory() {
+  const location=useLocation();
+  const [params]=useSearchParams();
+  const path=location.pathname.replace(/\/+$/,"");
+  if(path==="/knowledge/memory" && params.get("view")!=="activity")return <ProjectMemoryPage review={false}/>;
+  if(path==="/knowledge/memory-submissions" && !params.has("source") && !params.has("id") && params.get("view")!=="archive")
+    return <ProjectMemoryPage review/>;
+  return <MemoryArchive key={path}/>;
+}
+
+function MemoryArchive() {
   const location = useLocation();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -282,7 +255,6 @@ export default function KnowledgeMemory() {
   const [rows, setRows] = useState<JsonRecord[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [workspaceStats, setWorkspaceStats] = useState<WorkspaceStats>({});
   const [activity,setActivity] = useState<IntakeStats>();
   const [reloadCount, setReloadCount] = useState(0);
   const selectedId = params.get("id");
@@ -307,34 +279,12 @@ export default function KnowledgeMemory() {
         api.intakeStats().then(stats=>{
           if (!active) return;
           setActivity(stats);
-          setWorkspaceStats({sessions:stats.sessions,evidence:stats.evidence,
-            candidates:(stats.insights.draft??0)+(stats.insights.edited??0)+(stats.submissions.pending??0)+stats.legacy,
-            confirmed:(stats.confirmed.project??0)+(stats.confirmed.general??0)});
         }).catch(err=>{if(active)setError(err instanceof Error ? err.message : "Unable to load processing activity");})
           .finally(()=>{if(active)setLoading(false);});
         return ()=>{active=false;};
       }
-      void Promise.allSettled([
-        api.knowledgeSessions(50),
-        api.knowledgeEvidenceList(undefined, { limit: 1 }),
-        Promise.resolve(undefined),
-        api.knowledgeConfirmedMemories(undefined, { scope: "general", limit: 1 }),
-      ]).then(([sessions, evidence, candidates, confirmed]) => {
-        if (!active) return;
-        const sessionsValue = sessions.status === "fulfilled" ? sessions.value : undefined;
-        const sessionsCount = countPayload(sessionsValue, "sessions");
-        const candidateValue = candidates.status === "fulfilled" ? candidates.value : undefined;
-        setWorkspaceStats({
-          sessions: sessionsCount !== undefined ? (sessionsCount === 50 ? "50+" : sessionsCount) : undefined,
-          evidence: countPayload(evidence.status === "fulfilled" ? evidence.value : undefined, "evidence"),
-          candidates: countPayload(candidateValue, "insights"),
-          confirmed: countPayload(confirmed.status === "fulfilled" ? confirmed.value : undefined, "memories"),
-        });
-        setRows([]);
-      }).catch((reason: unknown) => {
-        if (active) setError(reason instanceof Error ? reason.message : "Unable to load Memory workspace");
-      }).finally(() => { if (active) setLoading(false); });
-      return () => { active = false; };
+      setLoading(false);
+      return () => {active=false;};
     }
     let task: Promise<unknown>;
     if (tab === "confirmed-memory") {
@@ -416,7 +366,13 @@ export default function KnowledgeMemory() {
   if (tab === "workspace") return <StandardPage className="knowledge-memory-page">
     <PageTabs section="memory" className="knowledge-local-tabs mb-6" />
     {error && <ErrorState message={error}/>}
-    <MemoryWorkspace stats={workspaceStats} loading={loading} isAdmin={Boolean(user?.isAdmin)} />
+    <h1 className="mb-3 text-xl font-semibold">Processing &amp; records</h1>
+    <div className="flex flex-wrap gap-4 text-sm text-mint">
+      <Link to="/knowledge/memory">Back to project memory</Link>
+      <Link to="/knowledge/sessions">Sessions</Link><Link to="/knowledge/evidence">Evidence</Link>
+      <Link to="/knowledge/observations">Observations</Link><Link to="/knowledge/candidate-insights">Candidate insights</Link>
+      <Link to="/knowledge/memory-submissions?view=archive">Historical review</Link>
+    </div>
     {user?.isAdmin && activity && <div className="mt-5"><IntakeActivity projects={projects} stats={activity} refresh={()=>setReloadCount(n=>n+1)}/></div>}
   </StandardPage>;
 
@@ -425,7 +381,7 @@ export default function KnowledgeMemory() {
       <PageTabs section="memory" className="knowledge-local-tabs mb-6" />
       {tab === "memory-submissions" && reviewSource && <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-medium">{reviewSource === "insights" ? (reviewStatus === "edited" ? "Edited candidate insights" : "Draft candidate insights") : "Pending Memory submissions"}{reviewProjectId && " / " + (projects.find((project) => String(project.id) === reviewProjectId)?.name ?? "Project " + reviewProjectId)}</p>
-        <Link className="text-mint underline" to="/knowledge/memory-submissions">All review sources</Link>
+        <Link className="text-mint underline" to="/knowledge/memory-submissions">Back to review</Link>
       </div>}
       {tab === "memory-submissions" && !reviewSource && Boolean(user?.isAdmin) && <><LegacyScopeQueue /><p className="mb-5 text-sm text-muted">Extracted <Link className="underline" to="/knowledge/candidate-insights">candidate insights</Link> and historical <Link className="underline" to="/knowledge/candidates">candidates</Link> remain available for review.</p></>}
       <div className="mb-6 flex flex-wrap items-end gap-3">

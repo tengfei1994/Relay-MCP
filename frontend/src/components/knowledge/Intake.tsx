@@ -33,11 +33,11 @@ export function IntakeActivity({stats,refresh,projects}:{stats:IntakeStats;refre
         <Button variant="ghost" size="sm" onClick={refresh}>Refresh</Button></div>
     </header>
     <div className="grid gap-4 text-sm sm:grid-cols-2 xl:grid-cols-4">
-      <div><strong>Memory extraction · {stats.memory.enabledAt ? stats.memory.ready ? "On" : "Paused" : "Off"}</strong>
+      <div><strong>Legacy job extraction · {stats.memory.enabledAt ? stats.memory.ready ? "On" : "Paused" : "Off"}</strong>
         <p className="text-muted">{stats.observations} observations · {stats.processed} selected sources</p>
         <p className="text-muted">{waiting(stats.jobs)} active · {stats.jobs.done??0} finished · {stats.fallback} local drafts · {stats.jobs.failed??0} failed</p></div>
       <div><strong>Awaiting review</strong><p className="text-muted">{stats.submissions.pending??0} submissions · {(stats.insights.draft??0)+(stats.insights.edited??0)} extracted · {stats.legacy} historical</p>
-        <Link className="text-mint underline" to="/knowledge/memory-submissions">Review all sources</Link></div>
+        <Link className="text-mint underline" to="/knowledge/memory-submissions?view=archive">Review historical sources</Link></div>
       <div><strong>Confirmed and used</strong><p className="text-muted">{stats.confirmed.project??0} project · {stats.confirmed.general??0} general</p>
         <p className="text-muted">{hits+(stats.usage["memory.search"]??0)} MCP searches · {hits} with results · {stats.usage["memory.reused"]??0} reported uses</p></div>
       <div><strong>Vision</strong><p className="text-muted">{stats.described} descriptions · {waiting(stats.images)} active · {stats.images.failed??0} failed</p></div>

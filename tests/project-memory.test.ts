@@ -1,4 +1,7 @@
 import test from "node:test";
+import Fastify from "fastify";
+import { projectMemoryRoutes } from "../src/server/routes/project-memory.js";
+import { startCandidateInsightDispatcher } from "../src/knowledge/candidate-dispatch.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -52,6 +55,66 @@ test("project opt-in is separate from event capture, uses a synthetic delta prob
   assert.deepEqual(view().changes,[]);
   assert.ok(reviewMemorySubmission(store,admin,{id,action:"approve",reason:"Legacy review"}).memoryId);
   assert.equal(await run(probe),false);
+});
+
+test("Web per-project consent, managed model, background dispatcher and scoped review work together",async t=>{
+  const {store,access,submit,registry,view,search}=await fixture(t,false);
+  registry.upsert({id:"http",kind:"candidate_llm",modelId:"example",actorId:1,
+    provider:"openai-compatible",baseUrl:"https://unit.invalid/v1"});
+  registry.markTest("http",{ok:true});
+  configureIntake(store,1,{purpose:"candidate_llm",providerId:"http",automatic:false});
+  const calls:string[]=[];
+  const previous=globalThis.fetch;
+  globalThis.fetch=async (url,init)=>{
+    assert.equal(String(url),"https://unit.invalid/v1/chat/completions");
+    const body=JSON.parse(String(init?.body));
+    assert.equal(body.response_format.type,"json_object");
+    const [{id,statement}]=JSON.parse(body.messages[0].content).data.submissions;
+    calls.push(id);
+    return Response.json({choices:[{message:{content:answer([id],statement)},finish_reason:"stop"}]});
+  };
+  const app=Fastify();
+  app.decorate("authenticate",async (req,reply)=>{
+    const id=Number(req.headers.actor);
+    if(!id)return reply.status(401).send();
+    req.user={id,username:"test",isAdmin:id===1};
+  });
+  projectMemoryRoutes(app,()=>store,access);
+  const http=(actor:number,path:string,payload?:Record<string,unknown>)=>app.inject({
+    url:"/api/knowledge/project-memory"+path,headers:{actor:String(actor)},method:payload?"POST":"GET",payload,
+  });
+  try {
+    assert.equal((await http(0,"/1")).statusCode,401);
+    assert.equal((await http(2,"/2")).statusCode,403);
+    assert.equal((await http(2,"/1/settings",{enabled:true})).statusCode,403);
+    assert.equal((await http(1,"/1/settings",{enabled:true})).statusCode,200);
+    const id=submit("example");
+    assert.deepEqual(calls,["probe-1"]);
+    const dispatcher=startCandidateInsightDispatcher(()=>store,{intervalMs:25,intake:access});
+    try {
+      for(let i=0;i<60 && !view().changes?.[0]?.proposal;i++)await new Promise(resolve=>setTimeout(resolve,25));
+    }finally{await dispatcher.stop();}
+    assert.deepEqual(calls,["probe-1",id]);
+    assert.deepEqual((await http(1,"/1/counts")).json(),{pending:1});
+    assert.deepEqual((await http(2,"/1")).json(),{topics:[]});
+    const [change]=(await http(1,"/1")).json().changes;
+    const review={action:"approve",changeId:change.changeId,baseRevision:0,reason:"reviewed",
+      edits:[{statement:"确认旧表需要单独回补",recommendation:"检查授权"}]};
+    const path="/1/topics/"+change.topicId;
+    assert.equal((await http(2,path+"/review",review)).statusCode,403);
+    assert.equal((await http(1,path.replace("/1/","/2/")+"/review",review)).statusCode,409);
+    assert.deepEqual((await http(1,path+"/review",review)).json(),{revision:1});
+    assert.equal((await http(1,path+"/review",review)).statusCode,409);
+    assert.equal((await http(1,path+"/history")).json().versions[0].reason,"reviewed");
+    assert.deepEqual((await http(2,path+"/history")).json().sources,[]);
+    assert.equal((await http(1,"/1/counts")).json().pending,0);
+    assert.equal((await http(1,"/1/settings",{enabled:false})).statusCode,200);
+    assert.equal(search()[0].statement,review.edits[0].statement);
+    assert.deepEqual(calls,["probe-1",id]);
+  }finally{
+    globalThis.fetch=previous;
+    await app.close();
+  }
 });
 
 test("four reports produce one version-aware proposal and one review with traceable sources",async t=>{

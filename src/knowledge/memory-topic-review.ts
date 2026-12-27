@@ -14,7 +14,7 @@ export const topicReviewSchema=z.object({
   summary:z.string().trim().min(1).max(1600).optional(),
   aliases:z.array(z.string().trim().min(1).max(120)).max(20).optional(),
   edits:z.array(z.object({
-    statement:z.string().trim().min(1).max(3000),recommendation:z.string().trim().max(1500).optional(),
+    statement:z.string().trim().min(1).max(3000),recommendation:z.string().trim().max(2000).optional(),
     resolveConflict:z.boolean().optional(),
   }).strict()).max(32).optional(),
 }).strict();
@@ -179,12 +179,12 @@ export function topicHistory(store:KnowledgeStore,access:IntakeAccess,actor:numb
   if(!access.canRead(actor,project))throw Error("Project access denied");
   const topic=getTopic(store,project,id);
   if(!topic.revision)throw Error("No published revisions");
-  const versions=store.db.prepare(`SELECT revision,summary,snapshot_json,created_at FROM knowledge_memory_revisions
-    WHERE topic_id=? ORDER BY revision DESC`).all(id) as {revision:number;summary:string;snapshot_json:string;created_at:string}[];
+  const versions=store.db.prepare(`SELECT revision,summary,snapshot_json,created_at,reason FROM knowledge_memory_revisions
+    WHERE topic_id=? ORDER BY revision DESC`).all(id) as {revision:number;summary:string;snapshot_json:string;created_at:string;reason:string}[];
   const sources=access.isAdmin(actor)?store.db.prepare(`SELECT s.*,l.duplicate_of FROM knowledge_memory_submissions s
     JOIN knowledge_memory_topic_sources l ON l.submission_id=s.id WHERE l.topic_id=? AND s.project_id=? AND s.status='approved'
     ORDER BY s.rowid DESC`).all(id,project) as Source[]:[];
-  return {versions:versions.map(r=>({revision:r.revision,summary:r.summary,createdAt:r.created_at,
+  return {versions:versions.map(r=>({revision:r.revision,summary:r.summary,createdAt:r.created_at,reason:access.isAdmin(actor)?r.reason:undefined,
     items:(JSON.parse(r.snapshot_json) as Snapshot).items})),
     sources:sources.filter(s=>{try{assertSources(store,access,topic,[s]);return true;}catch{return false;}}).map(sourceView)};
 }

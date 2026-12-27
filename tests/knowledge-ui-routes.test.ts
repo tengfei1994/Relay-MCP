@@ -2,8 +2,18 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { pageTabNavigation } from "../frontend/src/components/shell/navigation.js";
 
 const root = join(process.cwd(), "frontend", "src");
+
+test("Memory keeps two daily tabs and leaves historical job drafts out of overview counts", () => {
+  assert.deepEqual(pageTabNavigation.memory.map(t => [t.label, t.path]), [
+    ["Project memory", "/knowledge/memory"], ["Review", "/knowledge/memory-submissions"],
+  ]);
+  const overview = readFileSync(join(root, "pages", "KnowledgeOverview.tsx"), "utf8");
+  assert.match(overview, /projectReviewCount/);
+  assert.doesNotMatch(overview, /knowledgeCandidateInsights/);
+});
 
 test("Knowledge information architecture exposes every #37 route", () => {
   const app = readFileSync(join(root, "App.tsx"), "utf8");

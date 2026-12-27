@@ -15,7 +15,7 @@ export const engines = [
   { kind: "embedding", label: "Embedding", key: "embeddingProviderId", hint: "Builds the search index. Required for the knowledge engine." },
   { kind: "wiki_llm", label: "Wiki generation", key: "wikiProviderId", hint: "Writes Wiki pages from approved sources." },
   { kind: "rerank", label: "Rerank", key: "rerankProviderId", hint: "Reorders search results by relevance." },
-  { kind: "candidate_llm", label: "Memory extraction", key: "memory", hint: "Drafts memories from work evidence for human review." },
+  { kind: "candidate_llm", label: "Memory consolidation", key: "memory", hint: "Groups agent submissions by topic. Enable each project in Memory settings." },
   { kind: "vision_llm", label: "Image descriptions (Vision)", key: "vision", hint: "Describes screenshots for previews and confirmed batches." },
 ] as const;
 export type EngineKind = typeof engines[number]["kind"];

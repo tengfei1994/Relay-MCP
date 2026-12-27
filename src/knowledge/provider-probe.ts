@@ -248,34 +248,43 @@ export function callOpenAiVision(options: ManagedHttpOptions, image: VisionPrevi
 }
 
 export async function probeOpenAiMemory(options: ManagedHttpOptions) {
-  const {candidateInsightOutputSchema,scanCandidateContent} = await import("./candidate-insight.js");
-  const result = await callOpenAiChat({...options,responseFormat:{type:"json_object"},maxTokens:256,
-    prompt:'Return one bare JSON object for synthetic evidence probe-1 (a test passed). Include only "kind":"fact", "statement" and "whyProposed" as short strings, and "evidenceRefs":["probe-1"].'});
-  let output: unknown;
-  try { output=JSON.parse(result.text); } catch { /* report only the error class */ }
-  const parsed=candidateInsightOutputSchema.safeParse(output);
-  if (!parsed.success || scanCandidateContent(output) || parsed.data.kind!=="fact" ||
-      parsed.data.evidenceRefs.length!==1 || parsed.data.evidenceRefs[0]!=="probe-1")
-    throw new ManagedProviderError("invalid_response","Memory probe did not produce a valid JSON fact with the supplied evidence",result.status);
-  return result;
+  const { candidateInsightOutputSchema, scanCandidateContent } = await import("./candidate-insight.js");
+  // Reasoning can share the completion budget with the visible JSON. Leave room
+  // in this single synthetic request without retrying or changing extraction limits.
+  return callOpenAiChat({
+    ...options, responseFormat: { type: "json_object" }, maxTokens: 768,
+    prompt: 'Return one bare JSON object for synthetic evidence probe-1 (a test passed). Use exactly four fields. '
+      + 'Set "kind" to "fact" and "evidenceRefs" to ["probe-1"]. Write "statement" and "whyProposed" as short, nonempty strings.',
+  }, jsonProbeCheck("memory", output => {
+    const parsed = candidateInsightOutputSchema.safeParse(output);
+    if (!parsed.success || parsed.data.kind !== "fact" || scanCandidateContent(output)) return "memory_probe_schema";
+    if (parsed.data.evidenceRefs.length !== 1 || parsed.data.evidenceRefs[0] !== "probe-1") return "memory_probe_evidence";
+  }));
 }
 
 type ChatResponseCheck = (content: unknown, finishReason?: string) => ManagedProviderDiagnostics["reason"];
 
-const visionProbeFailure: ChatResponseCheck = (content, finishReason) => {
-  switch (finishReason?.toLowerCase()) {
-    case "length": case "max_tokens": return "vision_probe_truncated";
-    case "content_filter": case "safety": return "vision_probe_blocked";
-  }
-  if (content == null || (typeof content === "string" && !content.trim())) return "vision_probe_empty";
-  if (typeof content !== "string") return "vision_probe_format";
-  let color: unknown;
-  try { color = asRecord(JSON.parse(content))?.color; }
-  catch { return "vision_probe_format"; }
+function jsonProbeCheck(kind: "memory" | "vision", validate: (value: unknown) => ManagedProviderDiagnostics["reason"]): ChatResponseCheck {
+  return (content, finishReason) => {
+    switch (finishReason?.toLowerCase()) {
+      case "length": case "max_tokens": return `${kind}_probe_truncated`;
+      case "content_filter": case "safety": return `${kind}_probe_blocked`;
+    }
+    if (content == null || (typeof content === "string" && !content.trim())) return `${kind}_probe_empty`;
+    if (typeof content !== "string") return `${kind}_probe_format`;
+    let output: unknown;
+    try { output = JSON.parse(content); }
+    catch { return `${kind}_probe_format`; }
+    return validate(output);
+  };
+}
+
+const visionProbeFailure = jsonProbeCheck("vision", output => {
+  const color = asRecord(output)?.color;
   if (typeof color !== "string" || !color.trim()) return "vision_probe_format";
   if (/^unknown$/i.test(color.trim())) return "vision_probe_no_image";
   if (!/^red[.!]?$/i.test(color.trim())) return "vision_probe_mismatch";
-};
+});
 
 export async function probeOpenAiVision(options: ManagedHttpOptions) {
   const { default: sharp } = await import("sharp");

@@ -27,6 +27,14 @@ test("provider setup discovers models, tests before saving and persists only enc
     }
     if (String(url).endsWith("/models")) return Response.json({ data: [{ id: "embed-model", secret: token }, { id: "chat-model" }, { id: "embed-model" }] });
     const body = JSON.parse(String(init?.body));
+    if (mode === "memory-cutoff" || mode === "memory-ok") {
+      const limited = mode === "memory-cutoff" || body.max_tokens < 320;
+      const content = limited ? "private-partial" : JSON.stringify({
+        kind: "fact", statement: "Passed", whyProposed: "Test", evidenceRefs: ["probe-1"],
+      });
+      return Response.json({ choices: [{ finish_reason: limited ? "length" : "stop",
+        message: { content, reasoning_content: "private-reasoning" } }] }, { headers: { "x-request-id": "gateway-memory-123" } });
+    }
     if (String(url).endsWith("/embeddings")) {
       assert.equal(body.model, "embed-model");
       return Response.json({ data: [{ embedding: [0.1, 0.2, 0.3] }] });
@@ -137,6 +145,37 @@ test("provider setup discovers models, tests before saving and persists only enc
       assert.equal((await app.inject({method:"DELETE",url:base+"/"+prepare.json().providerId})).statusCode,200);
       assert.equal((await app.inject({method:"DELETE",url:path+"/models",payload:{modelId:model.modelId}})).statusCode,200);
       assert.equal((await app.inject({method:"DELETE",url:path})).statusCode,200);
+    });
+    await t.test("Memory prepare and retest explain truncated HTTP 200 replies without binding or leaking output", async () => {
+      const created = await app.inject({ method: "POST", url: connections, payload: { name: "memory", baseUrl: setup.baseUrl, token } });
+      const path = connections + "/" + created.json().id;
+      const model = { kind: "candidate_llm", modelId: "chat-model" };
+      await app.inject({ method: "POST", url: path + "/models", payload: { modelIds: [model.modelId] } });
+      const prepare = () => app.inject({ method: "POST", url: path + "/prepare", payload: model });
+      mode = "memory-cutoff";
+      const cutoff = await prepare();
+      assert.equal(cutoff.statusCode, 502, cutoff.body);
+      assert.equal(cutoff.json().diagnostics.reason, "memory_probe_truncated");
+      assert.equal(cutoff.json().diagnostics.upstreamStatus, 200);
+      assert.equal(cutoff.json().diagnostics.upstreamRequestId, "gateway-memory-123");
+      assert.match(cutoff.json().error, /output limit/);
+      assert.equal(store.db.prepare("SELECT 1 FROM knowledge_provider_configs WHERE kind='candidate_llm'").get(), undefined);
+      mode = "memory-ok";
+      const saved = await prepare();
+      assert.equal(saved.statusCode, 200, saved.body);
+      mode = "memory-cutoff";
+      const provider = base + "/" + saved.json().providerId;
+      const tested = await app.inject({ method: "POST", url: provider + "/test", payload: {} });
+      assert.equal(tested.json().report.ok, false);
+      assert.equal(tested.json().report.httpStatus, 200);
+      assert.match(tested.json().report.failureMessage, /output limit/);
+      assert.equal(store.db.prepare("SELECT 1 FROM knowledge_intake_settings WHERE purpose='candidate_llm'").get(), undefined);
+      assert.doesNotMatch(cutoff.body + tested.body + logs + JSON.stringify(store.db.prepare("SELECT * FROM knowledge_audit").all()),
+        /private-partial|private-reasoning|fixture-private-token/);
+      mode = "ok";
+      assert.equal((await app.inject({ method: "DELETE", url: provider })).statusCode, 200);
+      assert.equal((await app.inject({ method: "DELETE", url: path + "/models", payload: { modelId: model.modelId } })).statusCode, 200);
+      assert.equal((await app.inject({ method: "DELETE", url: path })).statusCode, 200);
     });
     await t.test("credential-bearing URLs and upstream failures never echo tokens", async () => {
       const count = calls.length;

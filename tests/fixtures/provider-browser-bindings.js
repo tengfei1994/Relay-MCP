@@ -86,6 +86,17 @@ export default async function providerBindings(page, capture) {
     throw Error("Saved selections did not survive reload");
   await shot("engines");
   const before = JSON.stringify(engine);
+  await select(memory, "no-json", "botcf-no-json");
+  await select(vision, "test-", "test-Qwen3.7");
+  await page.getByLabel("Automatically extract").uncheck();
+  await save.click();
+  const memoryError = page.getByRole("alert").filter({hasText:"Memory extraction"});
+  await memoryError.filter({hasText:"requires one JSON object"}).waitFor();
+  if (!(await memoryError.innerText()).includes("Relay request ID")) throw Error("Memory failure has no correlation ID");
+  await shot("memory-probe");
+  await page.reload();
+  if (await combo(memory).inputValue() !== "test-Qwen3.7" || await combo(vision).inputValue() !== "botcf-qwen3.7"
+      || !await page.getByLabel("Automatically extract").isChecked()) throw Error("A failed Memory probe changed saved assignments");
   await select("Wiki generation", "shared", "test-shared-llm");
   await select(vision, "no-json", "botcf-no-json");
   await save.click();

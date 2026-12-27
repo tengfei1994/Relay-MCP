@@ -15,13 +15,17 @@ const gateway = createServer(async (req, res) => {
   const connection = req.url?.match(/^\/(botcf|test)\/(models|embeddings|chat\/completions)$/);
   if (connection) {
     const [, name, action] = connection;
-    if (req.headers.authorization !== "Bearer fixture-" + name + "-key") {
+    const catalogOnly = name === "test" && req.headers.authorization === "Bearer fixture-test-catalog-only";
+    if (!catalogOnly && req.headers.authorization !== "Bearer fixture-" + name + "-key") {
       res.writeHead(401); res.end("{}"); return;
     }
     const model = name === "botcf" ? "qwen3.7" : "Qwen3.7";
     if (action === "models") {
       res.end(JSON.stringify({ data: [{ id: model }, { id: "shared-llm" }, { id: "embed-1" }, { id: "no-json" }] }));
       return;
+    }
+    if (catalogOnly) {
+      res.writeHead(502); res.end(JSON.stringify({error:{message:"private fixture upstream error"}})); return;
     }
     let payload = "";
     for await (const chunk of req) payload += chunk;

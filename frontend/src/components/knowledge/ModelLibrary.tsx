@@ -45,6 +45,7 @@ export function ModelLibrary({ connections, providers, isAdmin, jobs, bound, eng
           <div><strong>{model.modelId}</strong>
             {model.missing && <p className="text-sun">Missing from the latest catalog</p>}
             {model.records.some(p => p.lastErrorCode || p.status === "disabled") && <p className="text-sun">Check model tests</p>}
+            {model.records.some(p => !p.lastTestAt && !p.lastErrorCode && p.status !== "disabled") && <p className="settings-meta">Current token untested</p>}
           </div>
           <span className="settings-provider">{model.name}</span>
           <span className="settings-meta">{uses.join(", ") || (engineKnown ? "Unassigned" : "Unavailable")}</span>
@@ -150,7 +151,11 @@ function ModelDetails({model, bound, close, onRemove, reload}: {
         await api.knowledgePrepareModel(model.connectionId, record.kind, model.modelId, record.id);
       } else {
         const { report } = await api.knowledgeManagedProviderTest(record.id);
-        if (!report.ok) setError(report.errorCode || "Model test failed.");
+        if (!report.ok) {
+          const purpose = engines.find(e => e.kind === record.kind)?.label ?? record.kind;
+          const reason = report.httpStatus ? "provider returned HTTP " + report.httpStatus : report.errorCode || "request failed";
+          setError(purpose + " test failed — " + reason + ". Provider credentials are unchanged.");
+        }
       }
       reload();
     } catch (err) { setError(failure(err)); }

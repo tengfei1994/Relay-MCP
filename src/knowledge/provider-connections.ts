@@ -180,36 +180,35 @@ export class ProviderConnections {
         throw new ConnectionError("Remove the provider’s models before changing the Base URL.");
     };
     checkEndpoint();
-    const token = replacement ?? await this.token(row.secret_ref);
+    // Re-entering the current token is just a catalog refresh. Keep the secret
+    // reference (and any user-approved intake settings) in that case.
+    const current = changingEndpoint ? undefined : await this.token(row.secret_ref);
+    const token = replacement ?? current;
+    if (!token) throw new ConnectionError("Enter a new token for the new Base URL.");
+    const rotating = token !== current;
     this.assertCurrent(row);
     const { models } = await this.setup.models({ baseUrl, token });
     if (!models.length) throw new ConnectionError("No models returned. The existing catalog was kept.");
-    this.assertCurrent(row);
-    checkEndpoint();
-    const linked = this.linked(id);
-    if (replacement) {
-      for (const p of linked) {
-        if (p.status === "disabled") continue;
-        if (!models.some(model => model.id === p.modelId)) throw new ConnectionError("The new token cannot access all configured models.");
-        await this.setup.probe({ baseUrl, token, kind: p.kind, modelId: p.modelId }, p.dimensions, p.id);
-      }
-    }
+    const available = new Set(models.map(m => m.id));
     return this.store.db.transaction(() => {
       this.assertCurrent(row);
       checkEndpoint();
-      if (replacement && JSON.stringify(this.linked(id)) !== JSON.stringify(linked))
-        throw new ConnectionError("Model selections changed during testing. Reload and try again.");
-      const secretRef = replacement ? this.credentials.save(token) : row.secret_ref;
+      // Saving a provider must never invoke inference. Check only the catalog
+      // returned for this credential, using the current model set under the lock.
+      if (rotating && this.linked(id).some(p => p.status !== "disabled" && !available.has(p.modelId)))
+        throw new ConnectionError("The new token does not list all enabled models. The original token was kept.");
+      const secretRef = rotating ? this.credentials.save(token) : row.secret_ref;
       const now = new Date().toISOString();
       this.store.db.prepare("UPDATE knowledge_provider_connections SET name=?,base_url=?,secret_ref=?,models_json=?,updated_at=? WHERE id=?")
-        .run(edit?.name ?? row.name, baseUrl, secretRef, JSON.stringify(models.map(m => m.id)), now, id);
-      if (replacement) {
-        // The existing intake trigger revokes automatic consent on credential changes.
-        this.store.db.prepare("UPDATE knowledge_provider_configs SET secret_ref=?,updated_at=? WHERE connection_id=?").run(secretRef, now, id);
-        for (const p of linked) if (p.status !== "disabled") this.registry.markTest(p.id, { ok: true }, actorId);
+        .run(edit?.name ?? row.name, baseUrl, secretRef, JSON.stringify([...available]), now, id);
+      if (rotating) {
+        // A catalog response proves nothing about inference with the new token.
+        // The intake trigger revokes consent only on an actual credential change.
+        this.store.db.prepare(`UPDATE knowledge_provider_configs
+          SET secret_ref=?,last_test_at=NULL,last_error_code=NULL,updated_at=? WHERE connection_id=?`).run(secretRef, now, id);
         this.credentials.remove(row.secret_ref);
       }
-      this.store.audit({ actorId, action: replacement ? "knowledge.connection.rotate" : "knowledge.connection.refresh",
+      this.store.audit({ actorId, action: rotating ? "knowledge.connection.rotate" : "knowledge.connection.refresh",
         entityType: "provider_connection", entityId: id, details: { models: models.length } });
       return this.metadata(this.get(id));
     }).immediate();

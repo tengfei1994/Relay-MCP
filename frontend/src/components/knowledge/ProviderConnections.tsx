@@ -93,7 +93,8 @@ function ProviderEditor({ connection, close, reload }: {
             placeholder={connection && !endpointChanged ? "Leave blank to keep the current token" : ""}
             value={token} onChange={e => setToken(e.target.value)}/>
         </Field>
-        {connection && token && <p className="text-sm text-sun">Replacing the token tests enabled models and resets Memory and Vision assignments for this provider. Reconfirm them in Engine assignments.</p>}
+        {connection && !token && !endpointChanged && <p className="settings-meta">You can refresh the catalog under Models → Add models without re-entering a token.</p>}
+        {connection && token && <p className="text-sm text-sun">Saving checks the model catalog only. A new token clears model test results and resets this provider’s Memory and Vision assignments.</p>}
       </fieldset>
       {error && <p className="text-sm text-coral" role="alert">{error}</p>}
     </form>

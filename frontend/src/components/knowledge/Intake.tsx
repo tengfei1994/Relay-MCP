@@ -1,75 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
-import { api, type IntakeBinding, type IntakePreview, type IntakeSelection, type IntakeStats } from "../../api/client";
-import { Button, Combobox, Input, Select } from "../ui";
-import type { ProviderConnection } from "../../api/client";
-import { modelChoices, resolveModel, selectedModel, type RuntimeModel } from "../../knowledge/provider-models";
+import { api, type IntakePreview, type IntakeSelection, type IntakeStats } from "../../api/client";
+import { Button, Input, Select } from "../ui";
 
 const message = (err:unknown) => err instanceof Error ? err.message : "Request failed";
 const panel = "min-w-0 space-y-4 rounded-panel border border-line p-5";
-type CatalogProps = { providers: RuntimeModel[]; connections: ProviderConnection[] };
-
-function DefaultProvider({binding,providers,connections,refresh}:CatalogProps & {binding:IntakeBinding;refresh:()=>void}) {
-  const choices = useMemo(() => modelChoices(binding.purpose, providers, connections), [binding.purpose, providers, connections]);
-  const current = selectedModel(choices, binding.providerId);
-  const [pending,setChoice] = useState<string>();
-  const choice = pending ?? current;
-  const [automatic,setAutomatic] = useState(!!binding.enabledAt);
-  const [consent,setConsent] = useState(false);
-  const [busy,setBusy] = useState(false);
-  const [error,setError] = useState("");
-  const memory = binding.purpose==="candidate_llm";
-  const changed = choice !== current || automatic !== !!binding.enabledAt;
-  const selected = choices.find(c => c.value === choice);
-  const confirm = memory && automatic && !!choice;
-  async function save() {
-    setBusy(true);setError("");
-    try {
-      const id = choice ? await resolveModel(choices, choice, binding.purpose, api.knowledgePrepareModel) : null;
-      await api.intakeConfigure(binding.purpose,id,automatic);
-      refresh();
-    }
-    catch (err) { setError(message(err)); }
-    finally { setBusy(false); }
-  }
-  return <section className={panel}>
-    <Combobox label={memory ? "Memory extraction" : "Image descriptions (Vision)"} value={choice} disabled={busy}
-      onChange={value=>{setChoice(value);setConsent(false);setError("");}}
-      options={[{value:"",label:memory ? "Local review drafts · no model" : "No default"}, ...choices]}/>
-    <p className="text-sm text-muted">{memory ? "Only evidence-backed work enters the queue. Every draft needs human review." :
-      "Use this model for screenshot previews and confirmed batches. The test sends only a synthetic color swatch."}</p>
-    {memory && <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={automatic} disabled={busy}
-      onChange={event=>{setAutomatic(event.target.checked);setConsent(false);}}/>Automatically extract new work across projects</label>}
-    {changed && confirm && <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1"
-      checked={consent} onChange={event=>setConsent(event.target.checked)}/>Allow this provider to process project summaries and redacted evidence excerpts.</label>}
-    {selected && !selected.providerId && <p className="text-xs text-muted">Saving tests this model with synthetic data. API charges may apply.</p>}
-    <Button variant="ghost" size="sm" disabled={!changed || busy || (confirm && !consent) || (!!choice && (!selected || selected.disabled))}
-      loading={busy} onClick={()=>void save()}>{selected && !selected.providerId ? "Test and save default" : "Save default"}</Button>
-    {error && <p role="alert" className="text-sm text-coral">{error}</p>}
-  </section>;
-}
-
-export function IntakeDefaults({providers,connections,reload}:CatalogProps & {reload:()=>void}) {
-  const [stats,setStats]=useState<IntakeStats>();
-  const [revision,setRevision]=useState(0);
-  const [error,setError]=useState("");
-  useEffect(()=>{
-    let live=true;
-    api.intakeStats().then(value=>{if(live){setStats(value);setError("");}}).catch(err=>{if(live)setError(message(err));});
-    return ()=>{live=false;};
-  },[providers,revision]);
-  return <div className="space-y-3">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="font-medium">Processing defaults</h3>
-      <Link className="text-sm text-mint underline" to="/knowledge/memory">Preview batches and activity</Link>
-    </div>
-    {stats && <div className="grid gap-4 lg:grid-cols-2">
-      {[stats.memory,stats.vision].map(item=><DefaultProvider key={item.purpose+item.generation} binding={item}
-        providers={providers} connections={connections} refresh={()=>{setRevision(n=>n+1);reload();}}/>)}
-    </div>}
-    {error && <p role="alert" className="text-sm text-coral">{error}</p>}
-  </div>;
-}
 
 export function IntakeActivity({stats,refresh,projects}:{stats:IntakeStats;refresh:()=>void;projects:{id:number;name:string}[]}) {
   const [selection,setSelection]=useState<IntakeSelection>({source:"observations",limit:5});
@@ -94,7 +29,7 @@ export function IntakeActivity({stats,refresh,projects}:{stats:IntakeStats;refre
   const waiting=(values:Record<string,number>)=>(values.queued??0)+(values.running??0);
   return <section className={panel}>
     <header className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-semibold">Processing activity</h2>
-      <div className="flex items-center gap-4"><Link className="text-sm text-mint underline" to="/knowledge/integrated/providers">Provider settings</Link>
+      <div className="flex items-center gap-4"><Link className="text-sm text-mint underline" to="/knowledge/integrated/engines">Engine assignments</Link>
         <Button variant="ghost" size="sm" onClick={refresh}>Refresh</Button></div>
     </header>
     <div className="grid gap-4 text-sm sm:grid-cols-2 xl:grid-cols-4">

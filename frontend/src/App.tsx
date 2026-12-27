@@ -146,6 +146,8 @@ export default function App() {
           <Route path="knowledge" element={<KnowledgeOverview />} />
           <Route path="knowledge/integrated" element={<Navigate to="/knowledge/integrated/providers" replace />} />
           <Route path="knowledge/integrated/providers" element={<KnowledgeIntegrated />} />
+          <Route path="knowledge/integrated/models" element={<KnowledgeIntegrated />} />
+          <Route path="knowledge/integrated/engines" element={<KnowledgeIntegrated />} />
           <Route path="knowledge/integrated/gates" element={<KnowledgeIntegrated />} />
           <Route path="knowledge/wiki" element={<KnowledgeWiki />} />
           <Route path="knowledge/memory" element={<KnowledgeMemory />} />

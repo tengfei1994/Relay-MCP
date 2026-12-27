@@ -1,8 +1,9 @@
-import type { ProviderConnection } from "../api/client";
+import type { EngineStatus, IntakeStats, ProviderConnection } from "../api/client";
 
 export interface RuntimeModel {
   id: string; provider?: string; connectionId?: string; connectionName?: string;
   kind: string; modelId: string; status: string; lastTestAt?: string; lastErrorCode?: string;
+  baseUrl?: string; tokenConfigured?: boolean; dimensions?: number; indexVersion?: number;
 }
 
 export interface ModelChoice {
@@ -10,35 +11,73 @@ export interface ModelChoice {
   disabled?: boolean; group?: string;
 }
 
+export const engines = [
+  { kind: "embedding", label: "Embedding", key: "embeddingProviderId", hint: "Builds the search index. Required for the knowledge engine." },
+  { kind: "wiki_llm", label: "Wiki generation", key: "wikiProviderId", hint: "Writes Wiki pages from approved sources." },
+  { kind: "rerank", label: "Rerank", key: "rerankProviderId", hint: "Reorders search results by relevance." },
+  { kind: "candidate_llm", label: "Memory extraction", key: "memory", hint: "Drafts memories from work evidence for human review." },
+  { kind: "vision_llm", label: "Image descriptions (Vision)", key: "vision", hint: "Describes screenshots for previews and confirmed batches." },
+] as const;
+export type EngineKind = typeof engines[number]["kind"];
+export type Assignments = Partial<Record<EngineKind, string>>;
+export type IntakeSettings = Pick<IntakeStats, "memory" | "vision">;
+
+export function assignmentIds(engine?: EngineStatus, intake?: IntakeSettings): Assignments {
+  return {
+    embedding: engine?.embeddingProviderId, wiki_llm: engine?.wikiProviderId, rerank: engine?.rerankProviderId,
+    candidate_llm: intake?.memory.providerId, vision_llm: intake?.vision.providerId,
+  };
+}
+
+export interface LibraryModel {
+  value: string; name: string; modelId: string; connectionId?: string;
+  records: RuntimeModel[]; missing: boolean;
+}
+
+function modelKey(connectionId: string, modelId: string) {
+  return JSON.stringify([connectionId, modelId]);
+}
+
+export function modelLibrary(providers: RuntimeModel[], connections: ProviderConnection[]) {
+  const library = new Map<string, LibraryModel>();
+  for (const c of connections) {
+    const available = new Set(c.models);
+    for (const modelId of c.includedModels) {
+      const value = modelKey(c.id, modelId);
+      library.set(value, { value, name: c.name, connectionId: c.id, modelId, records: [], missing: !available.has(modelId) });
+    }
+  }
+  for (const p of providers) {
+    const value = p.connectionId ? modelKey(p.connectionId, p.modelId) : JSON.stringify([p.id]);
+    // Read-only clients and the image preview only receive tested runtime rows.
+    if (!library.has(value) && (!p.connectionId || !connections.length)) {
+      library.set(value, {value, name: providerName(p), modelId: p.modelId, connectionId: p.connectionId, records: [], missing: false});
+    }
+    library.get(value)?.records.push(p);
+  }
+  return [...library.values()].sort((a,b) => a.name.localeCompare(b.name) || a.modelId.localeCompare(b.modelId));
+}
+
 // Old single-model configurations often used the protocol as the provider name.
-export function modelLabel(p: Pick<RuntimeModel, "provider" | "id" | "modelId" | "connectionName">) {
-  const name = p.connectionName || (p.provider && p.provider !== "openai-compatible" ? p.provider : p.id);
-  return name + "-" + p.modelId;
+export function providerName(p: RuntimeModel) {
+  return p.connectionName || (p.provider && p.provider !== "openai-compatible" ? p.provider : p.id);
 }
 
 // Labels are presentation only. Even "a-b" + "c" and "a" + "b-c" must
 // remain different choices. Do not split the label or normalize model casing.
 export function modelChoices(kind: string, providers: RuntimeModel[], connections: ProviderConnection[]): ModelChoice[] {
-  const entries = new Map<string, ModelChoice>();
-  const key = (connectionId: string, modelId: string) => JSON.stringify([connectionId, modelId]);
+  const choices: ModelChoice[] = [];
   const names = new Map(connections.map(c => [c.id, c.name]));
-  for (const c of connections) {
-    for (const modelId of c.models) {
-      const value = key(c.id, modelId);
-      entries.set(value, { value, label: c.name + "-" + modelId, connectionId: c.id, modelId });
-    }
+  for (const model of modelLibrary(providers, connections)) {
+    const p = model.records.find(record => record.kind === kind);
+    if (!p && (!model.connectionId || !connections.length)) continue;
+    const tested = p && (p.status === "ready" || (kind === "embedding" && p.status === "pending_reindex"))
+      && p.lastTestAt && !p.lastErrorCode;
+    const unavailable = model.missing ? "Missing from catalog" : p?.status === "disabled" ? "Disabled"
+      : p && !tested ? "Test required" : undefined;
+    choices.push({ value:model.value, label:model.name + "-" + model.modelId, providerId:p?.id,
+      connectionId:model.connectionId, modelId:model.modelId, disabled:!!unavailable, group:unavailable });
   }
-  for (const p of providers) {
-    if (p.kind !== kind) continue;
-    const value = p.connectionId ? key(p.connectionId, p.modelId) : JSON.stringify([p.id]);
-    const requiresTest = (kind === "vision_llm" || kind === "candidate_llm")
-      && (p.status !== "ready" || !p.lastTestAt || !!p.lastErrorCode);
-    const disabled = p.status === "disabled" || requiresTest;
-    const label = modelLabel({ ...p, connectionName: p.connectionName || names.get(p.connectionId ?? "") });
-    entries.set(value, { value, label, providerId: p.id, modelId: p.modelId, connectionId: p.connectionId, disabled,
-      group: disabled ? (p.status === "disabled" ? "Disabled" : "Test required") : undefined });
-  }
-  const choices = [...entries.values()];
   const counts = new Map<string, number>();
   for (const c of choices) counts.set(c.label, (counts.get(c.label) ?? 0) + 1);
   for (const c of choices) {

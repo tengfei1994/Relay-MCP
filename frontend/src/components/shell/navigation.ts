@@ -100,6 +100,7 @@ const otherPages: Record<string, string> = {
   "/account": "Account", "/knowledge/candidates": "Historical candidates",
   "/knowledge/cases": "Cases", "/knowledge/patterns": "Patterns",
   "/knowledge/integrated/providers": "Providers", "/knowledge/integrated/gates": "Release gates",
+  "/knowledge/integrated/models": "Models", "/knowledge/integrated/engines": "Engine assignments",
 };
 
 export function routeLabel(path: string, search: string) {

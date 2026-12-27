@@ -24,6 +24,9 @@ export function normalizeProviderEndpoint(value: string): string {
 export type ProviderSetupInput = Pick<ProviderConfigInput, "id" | "kind" | "provider" | "modelId" | "actorId"> & { baseUrl: string; token: string; createOnly?: boolean };
 
 export class ProviderIdConflict extends Error {}
+export class ProviderInUseError extends Error {
+  constructor(readonly reason: "engine" | "intake" | "reindex", message: string) { super(message); }
+}
 
 /** Only fixed connectivity probe content is sent before configuration is committed. */
 export class ProviderSetupService {
@@ -123,14 +126,19 @@ export class ProviderSetupService {
     })();
   }
   async remove(id: string, actorId: number, protectedProviderIds: ReadonlySet<string> = new Set()) {
-    if (protectedProviderIds.has(id)) throw new Error("Provider is bound to the active Knowledge engine; switch the engine first");
+    return this.removeRuntime(id, actorId, protectedProviderIds);
+  }
+
+  // Synchronous so removing all purpose records for one library entry can roll back together.
+  removeRuntime(id: string, actorId: number, protectedProviderIds: ReadonlySet<string>) {
+    if (protectedProviderIds.has(id)) throw new ProviderInUseError("engine", "Provider is bound to the active Knowledge engine; switch the engine first");
     const provider = this.registry.get(id);
     if (!provider) throw new Error("Provider not found");
     const activeReindex = this.store.db.prepare("SELECT 1 FROM knowledge_provider_reindex_jobs WHERE provider_id=? AND status IN ('pending','running') LIMIT 1").get(id);
-    if (activeReindex) throw new Error("Provider has an active reindex job; complete or stop it first");
+    if (activeReindex) throw new ProviderInUseError("reindex", "Provider has an active reindex job; complete or stop it first");
     return this.store.db.transaction(() => {
       if (this.store.db.prepare("SELECT 1 FROM knowledge_intake_settings WHERE provider_id=?").get(id))
-        throw new Error("Provider is bound to a processing default; switch the default first");
+        throw new ProviderInUseError("intake", "Provider is bound to a processing default. Change its engine assignment first.");
       const oldRef = this.reference(id);
       this.store.db.prepare("DELETE FROM knowledge_provider_reindex_jobs WHERE provider_id=? AND status NOT IN ('pending','running')").run(id);
       const deleted = this.store.db.prepare("DELETE FROM knowledge_provider_configs WHERE id=?").run(id);

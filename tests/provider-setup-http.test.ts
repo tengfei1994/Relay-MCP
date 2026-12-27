@@ -74,6 +74,9 @@ test("provider setup discovers models, tests before saving and persists only enc
       for (const request of [
         { method:"GET",url:connections },
         { method:"POST",url:connections,payload },
+        { method:"PUT",url:connections+"/example",payload },
+        { method:"POST",url:connections+"/example/models",payload:{modelIds:[model.modelId]} },
+        { method:"DELETE",url:connections+"/example/models",payload:{modelId:model.modelId} },
         { method:"POST",url:connections+"/example/refresh",payload:{} },
         { method:"POST",url:connections+"/example/prepare",payload:model },
         { method:"DELETE",url:connections+"/example" },
@@ -93,12 +96,24 @@ test("provider setup discovers models, tests before saving and persists only enc
         assert.equal(response.statusCode,400,response.body);
       }
       assert.equal(calls.length,before+1);
+      assert.deepEqual(create.json().includedModels,[]);
+      assert.equal((await app.inject({method:"POST",url:path+"/prepare",payload:model})).statusCode,409);
+      assert.equal((await app.inject({method:"PUT",url:path,payload:{name:"abc",baseUrl:"https://other.invalid"}})).statusCode,409);
+      assert.equal(calls.length,before+1);
+      const include = await app.inject({method:"POST",url:path+"/models",payload:{modelIds:[model.modelId]}});
+      assert.deepEqual(include.json().includedModels,[model.modelId]);
+      const summary = (await app.inject({method:"GET",url:connections+"?view=summary"})).json().connections[0];
+      assert.deepEqual(Object.keys(summary).sort(),["baseUrl","hasModels","id","name","updatedAt"]);
+      assert.equal(summary.hasModels,true);
+      const selected = (await app.inject({method:"GET",url:connections+"?view=selected"})).json().connections[0];
+      assert.deepEqual(selected.models,[model.modelId]);
       const prepare = await app.inject({method:"POST",url:path+"/prepare",payload:model});
       assert.equal(prepare.statusCode,200,prepare.body);
       assert.deepEqual(Object.keys(prepare.json()),["providerId"]);
       assert.equal(calls.at(-1)?.url,"https://gateway.test/v1/chat/completions");
       assert.equal((await app.inject({method:"DELETE",url:path})).statusCode,409);
       assert.equal((await app.inject({method:"DELETE",url:base+"/"+prepare.json().providerId})).statusCode,200);
+      assert.equal((await app.inject({method:"DELETE",url:path+"/models",payload:{modelId:model.modelId}})).statusCode,200);
       assert.equal((await app.inject({method:"DELETE",url:path})).statusCode,200);
     });
     await t.test("credential-bearing URLs and upstream failures never echo tokens", async () => {

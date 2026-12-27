@@ -5,7 +5,7 @@ import {EngineError,engineHome,readEngineRuntime,readEngineControl,writeEngineCo
 import type {EngineModelBinding} from "./engine-model-gateway.js";
 import type {ManagedProviderKind,ProviderConfigMetadata,ProviderRegistry} from "./provider-registry.js";
 interface Options {home?:string;registry:ProviderRegistry;fetchImpl?:typeof fetch;}
-type Selection={ingestionProfile?:"standard"|"bulk";actorId:number;embeddingProviderId?:string;wikiProviderId?:string;rerankProviderId?:string};
+type Selection={ingestionProfile?:"standard"|"bulk";actorId:number;embeddingProviderId?:string;wikiProviderId?:string|null;rerankProviderId?:string|null};
 function signature(c:ProviderConfigMetadata):string {return createHash("sha256").update(JSON.stringify([c.id,c.kind,c.modelId,c.dimensions,c.indexVersion])).digest("hex").slice(0,16);}
 function compatible(b:EngineModelBinding,c:ProviderConfigMetadata|undefined):boolean{return !!c&&c.status!=="disabled"&&c.kind===b.kind&&c.modelId===b.modelId&&c.dimensions===b.dimensions&&c.indexVersion===b.indexVersion;}
 function rows(value:any):any[]{return Array.isArray(value?.data)?value.data:Array.isArray(value?.data?.items)?value.data.items:[];}
@@ -60,7 +60,7 @@ export class KnowledgeEngineManager {
     const candidates=this.registry.list().filter(c=>c.kind===kind&&c.status!=="disabled");
     // A successful catalog probe may precede another failed selection or an
     // interrupted Apply. Startup must not bind that model implicitly.
-    if(candidates.some(c=>c.connectionId)){
+    if(candidates.some(c=>c.connectionId && !c.inheritedBinding)){
       if(optional)return undefined;
       throw new EngineError("select_"+kind+"_provider",400);
     }
@@ -70,7 +70,7 @@ export class KnowledgeEngineManager {
   }
   initialize(selection:Selection){
     if(this.initializing){
-      if(selection.embeddingProviderId||selection.wikiProviderId||selection.rerankProviderId)
+      if(selection.embeddingProviderId||selection.wikiProviderId!==undefined||selection.rerankProviderId!==undefined)
         return Promise.reject(new EngineError("engine_initialization_locked",409));
       return this.initializing;
     }
@@ -84,7 +84,15 @@ export class KnowledgeEngineManager {
     if(!["standard","bulk"].includes(ingestionProfile))throw new EngineError("invalid_ingestion_profile",400);
     const embedding=this.select("embedding",selection.embeddingProviderId??previous.find(b=>b.kind==="embedding")?.providerId)!;
     if(!embedding.dimensions)throw new EngineError("embedding_dimension_required",400);
-    const chat=this.select("wiki_llm",selection.wikiProviderId??previous.find(b=>b.kind==="wiki_llm")?.providerId,true),rerank=this.select("rerank",selection.rerankProviderId??previous.find(b=>b.kind==="rerank")?.providerId,true);
+    // Explicitly off must survive a restart, even with a single legacy model.
+    const disabled = new Set(saved.disabledKinds);
+    const optional = (kind:"wiki_llm"|"rerank", id:string|null|undefined) => {
+      if (id === null) disabled.add(kind);
+      else if (id !== undefined) disabled.delete(kind);
+      if (disabled.has(kind)) return undefined;
+      return this.select(kind, id ?? previous.find(b=>b.kind===kind)?.providerId, true);
+    };
+    const chat=optional("wiki_llm",selection.wikiProviderId),rerank=optional("rerank",selection.rerankProviderId);
     const lock=join(this.home,"initialize.lock");
     let fd:number;
     try{fd=openSync(lock,"wx",0o600);}catch(error){
@@ -120,7 +128,7 @@ export class KnowledgeEngineManager {
       const providers=[embedding,...(chat?[chat]:[]),...(rerank?[rerank]:[])];
       const bindings=providers.map(c=>({providerId:c.id,kind:c.kind,modelId:c.modelId,dimensions:c.dimensions,indexVersion:c.indexVersion,alias:"relay-"+c.kind+"-"+signature(c)} as EngineModelBinding));
       // Saving the new bindings before model registration allows upstream model validation to call this gateway.
-      state={...state,phase:"initializing",bindings,ingestionProfile};writeEngineControl(this.home,state);
+      state={...state,phase:"initializing",bindings,ingestionProfile,disabledKinds:[...disabled]};writeEngineControl(this.home,state);
       const existing=rows(await this.raw("GET","/api/v1/models"));
       for(const binding of bindings){
         const candidates=existing.filter(m=>m.name===binding.alias);

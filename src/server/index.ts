@@ -106,9 +106,11 @@ app.setNotFoundHandler((req, reply) => {
   return sendSafeNotFound(reply);
 });
 
-// Model setup remains the only configuration flow; reconcile internal aliases afterwards.
+// Legacy runtime edits require reconciliation. Catalog discovery and tests
+// must never apply an assignment or reconfigure the external engine.
 app.addHook("onResponse", async (request, reply) => {
-  if (["POST","PUT"].includes(request.method) && request.url.startsWith("/api/knowledge/providers/managed/") && reply.statusCode < 300) {
+  if (["POST","PUT"].includes(request.method) && request.url.startsWith("/api/knowledge/providers/managed/") &&
+    !(request.method === "POST" && /\/managed\/(?:[^/]+\/test|models)(?:\?|$)/.test(request.url)) && reply.statusCode < 300) {
     const manager = getEngineManager(getKnowledgeStore());
     if (manager.runtime()) void manager.initialize({actorId:request.user?.id??0}).catch(() => app.log.warn("Knowledge engine model reconciliation pending"));
   }

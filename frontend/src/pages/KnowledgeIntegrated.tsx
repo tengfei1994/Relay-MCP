@@ -1,15 +1,12 @@
 import { LazyKnowledgeMarkup as KnowledgeMarkup } from "../components/LazyKnowledgeMarkup";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, NavLink, useLocation, useSearchParams } from "react-router-dom";
-import { CheckCircle2, Plus, Library, ChevronLeft, ChevronRight, FileText, GitCompare, History, KeyRound, Network, Pencil, RefreshCw, ServerCog, ShieldAlert, Workflow, BookOpen } from "lucide-react";
-import { api, type ProviderConnection } from "../api/client";
+import { CheckCircle2, Plus, Library, ChevronLeft, ChevronRight, FileText, GitCompare, History, Boxes, Network, Pencil, RefreshCw, ServerCog, ShieldAlert, Workflow, BookOpen } from "lucide-react";
+import { api } from "../api/client";
 import { useAuth } from "../App";
 import { Badge, cardClass, formatDate, inputClass, StatePanel, StatusBadge } from "../components/KnowledgePrimitives";
-import { Button, Combobox, ConfirmDialog, Dialog, Drawer, Field, Input, Textarea, useToast } from "../components/ui";
-import { ProviderSetupForm, type ProviderSetupDefaults } from "../components/ProviderSetupForm";
-import { ProviderConnections } from "../components/knowledge/ProviderConnections";
-import { modelChoices, modelLabel, resolveModel, selectedModel } from "../knowledge/provider-models";
-import { IntakeDefaults } from "../components/knowledge/Intake";
+import { Button, ConfirmDialog, Dialog, Drawer, Field, Input, Textarea, useToast } from "../components/ui";
+import { ProviderSettings } from "../components/knowledge/ProviderSettings";
 import { StandardPage } from "../components/knowledge/KnowledgeFrame";
 import { knowledgeItemScope, legacyKnowledgeRedirect, withKnowledgeScope, type KnowledgeScope } from "../knowledge/integrated-search";
 import { type WikiDirectoryPage } from "../knowledge/wiki-directory";
@@ -26,9 +23,6 @@ type JsonRecord = {
   id: string; projectId: string | number; environment: string; status: string; kind: "embedding" | "rerank" | "wiki_llm" | "candidate_llm" | "vision_llm" | string;
   intent: { objective: string; risk: string; sampleManagerVersion: string; solution: string; module: string };
   updatedAt: string; createdAt: string; summary: string; event_id: string; event_type: string; created_at: string; intent_step: string;
-  provider: string; connectionId?: string; connectionName?: string; modelId: string; baseUrl: string; embeddingProviderId: string; wikiProviderId: string; rerankProviderId: string;
-  phase: string; wikiReady: boolean; tokenConfigured: boolean; dimensions: number; indexVersion: number; lastTestAt: string; lastErrorCode: string; reindexRequired: boolean;
-  job: JsonRecord; fromModelId: string; toModelId: string; errorCode: string;
   statement: string; confidence: number; workSessionId: string; sourceScope: { environment: string }; whyProposed: string; generatedBy: string; fallbackReason: string;
   evidenceRefs: string[]; promotion: { target: string; targetId: string }; scopeReviewRequired: boolean; sessionUpdatedAt: string;
   currentSessionScope: { projectId: string | number; environment: string; sampleManagerVersion: string; solution: string; module: string };
@@ -119,225 +113,6 @@ function SessionsPane() {
       </div>)}
     </div>
   </section>;
-}
-
-const engineFields = [
-  ["embedding","embeddingProviderId","Embedding"],
-  ["wiki_llm","wikiProviderId","Wiki generation"],
-  ["rerank","rerankProviderId","Rerank"],
-] as const;
-
-function ProvidersPane({ isAdmin }: { isAdmin: boolean }) {
-  const toast = useToast();
-  const [providers, setProviders] = useState<JsonRecord[]>();
-  const [connections, setConnections] = useState<ProviderConnection[]>([]);
-  const [jobs, setJobs] = useState<JsonRecord[]>([]);
-  const [error, setError] = useState("");
-  const [engine, setEngine] = useState<JsonRecord>();
-  const [engineError, setEngineError] = useState("");
-  const [engineBusy, setEngineBusy] = useState(false);
-  const [engineDialogOpen, setEngineDialogOpen] = useState(false);
-  const [engineSelection, setEngineSelection] = useState<Record<string,string>>({});
-  const assignments = useMemo(() => engineDialogOpen ? engineFields.map(([kind, key, label]) => ({
-    kind, key, label, choices: modelChoices(kind, providers ?? [], connections),
-  })) : [], [engineDialogOpen, providers, connections]);
-  const [notice, setNotice] = useState("");
-  const [editing, setEditing] = useState<ProviderSetupDefaults>();
-  const [providerDialogOpen, setProviderDialogOpen] = useState(false);
-  const [formVersion, setFormVersion] = useState(0);
-  const [rotating, setRotating] = useState(false);
-  const [probe, setProbe] = useState<Record<string, JsonRecord>>({});
-  const [rotateId, setRotateId] = useState("");
-  const [rotateRef, setRotateRef] = useState("");
-  const [rotateError, setRotateError] = useState("");
-  const [confirmAction, setConfirmAction] = useState<{ id: string; kind: "clear" | "disable" | "delete" }>();
-  const load = () => {
-    setError("");
-    if (isAdmin) api.knowledgeEngine().then((value) => { setEngine(asRecord(value)); setEngineError(""); }).catch((err) => setEngineError(errText(err, "Unable to load engine status")));
-    Promise.all([api.knowledgeManagedProviders(), api.knowledgeManagedProvidersReindex(), isAdmin ? api.knowledgeConnections() : undefined])
-      .then(([p, r, c]) => { setProviders(records(p.providers)); setJobs(records(r.jobs)); setConnections(c?.connections ?? []); })
-      .catch((err) => setError(errText(err, "Unable to load managed providers")));
-  };
-  useEffect(() => { load(); }, []);
-  const run = async <T,>(task: () => Promise<T>, ok: string) => { setError(""); setNotice(""); try { await task(); setProbe({}); setNotice(ok); load(); } catch (err) { setError(errText(err, "Provider operation failed")); } };
-  const test = async (id: string) => { setError(""); try { const { report } = await api.knowledgeManagedProviderTest(id); setProbe((current) => ({ ...current, [id]: asRecord(report) })); load(); } catch (err) { setError(errText(err, "Provider probe failed")); } };
-  if (error && !providers) return <StatePanel state="error" message={error} onRetry={load} />;
-  if (!providers) return <StatePanel state="loading" message="Loading managed providers…" />;
-  const modelName = (id: string) => {
-    const provider = providers.find(p => p.id === id);
-    return provider ? modelLabel(provider) : id || "not selected";
-  };
-  const deletingSharedModel = !!providers.find(p => p.id === confirmAction?.id)?.connectionId;
-  return <div className="knowledge-integrated-surface space-y-4">
-    {isAdmin && <ProviderConnections connections={connections} providers={providers} reload={load}/>}
-    {isAdmin && <section className={cardClass} aria-label="Knowledge engine">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="font-medium text-fg">Knowledge engine</h3>
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" size="sm" disabled={!engine || engine.phase === "not_installed"} onClick={() => { setEngineSelection({}); setEngineError(""); setEngineDialogOpen(true); }}>Model connections</Button>
-          <StatusBadge value={engine?.phase ?? "loading"} />
-        </div>
-      </div>
-      {engine && <p className="mt-2 break-words text-xs text-subtle">Version {engine.version ?? "not installed"} · Embedding {modelName(engine.embeddingProviderId)} · Wiki {modelName(engine.wikiProviderId)} · Rerank {modelName(engine.rerankProviderId)}</p>}
-      {engine?.phase==="not_installed" && <p className="mt-3 text-sm text-sun">The Relay deployment has not installed the knowledge engine yet.</p>}
-      {!engineDialogOpen && <Err message={engineError} />}
-    </section>}
-    {isAdmin && <section className={cardClass + " model-defaults"}><IntakeDefaults providers={providers} connections={connections} reload={load}/></section>}
-    <section className={cardClass}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2"><ServerCog size={16} className="text-iris" /><h3 className="font-medium text-fg">Configured models</h3></div>
-        {isAdmin && <Button variant="ghost" size="sm" onClick={() => { setEditing(undefined); setFormVersion((n) => n + 1); setProviderDialogOpen(true); }}>Configure standalone model</Button>}
-      </div>
-      <p className="mt-1 text-xs text-muted">Each model is tested separately for its purpose.</p>
-      <div className="mt-3 divide-y divide-white/10">
-        {providers.length === 0 && <p className="py-3 text-sm text-muted">Model assignments will appear here after testing.</p>}
-        {providers.map((provider) => <div key={provider.id} className="py-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="break-all text-sm text-fg" title={provider.id}>{modelLabel(provider)}</p>
-              <p className="text-xs text-muted">{provider.kind === "candidate_llm" ? "Memory extraction" : provider.kind === "vision_llm" ? "Image descriptions (Vision)" : provider.kind} — index v{provider.indexVersion} — {provider.tokenConfigured ? "token configured" : "no token configured"}{provider.dimensions ? ` — ${provider.dimensions}d` : ""}{provider.lastTestAt ? ` — tested ${formatDate(provider.lastTestAt)}` : ""}{provider.lastErrorCode ? ` — last error ${provider.lastErrorCode}` : ""}</p>
-            </div>
-            <div className="flex items-center gap-2">
-              {provider.reindexRequired && <Badge tone="amber">reindex pending</Badge>}
-              <StatusBadge value={provider.status} />
-            </div>
-          </div>
-          {isAdmin && <div className="mt-2 flex flex-wrap items-center gap-2">
-            {provider.connectionId && provider.status === "disabled"
-              ? <button className={btnGhost} onClick={() => run(() => api.knowledgePrepareModel(provider.connectionId!, provider.kind, provider.modelId, provider.id), "Model tested and enabled.")}>Test and enable</button>
-              : <button className={btnGhost} onClick={() => test(provider.id)}>Test</button>}
-            {!provider.connectionId && <>
-            <button className={btnGhost} onClick={() => { setEditing({ id: provider.id, kind: provider.kind as "embedding" | "rerank" | "wiki_llm" | "candidate_llm" | "vision_llm", provider: provider.provider, baseUrl: provider.baseUrl, modelId: "" }); setFormVersion((n) => n + 1); setProviderDialogOpen(true); }}>Edit configuration</button>
-            <button className={btnGhost} onClick={() => { setRotateId(provider.id); setRotateRef(""); setRotateError(""); }}><KeyRound size={12} /> Replace token</button>
-            <button className={btnDanger} disabled={!provider.tokenConfigured || rotating} onClick={() => setConfirmAction({ id: provider.id, kind: "clear" })}>Clear token</button>
-            </>}
-            <button className={btnDanger} disabled={provider.status === "disabled"} onClick={() => setConfirmAction({ id: provider.id, kind: "disable" })}>Disable</button>
-            <button className={btnDanger} onClick={() => setConfirmAction({ id: provider.id, kind: "delete" })}>{provider.connectionId ? "Remove model" : "Delete provider"}</button>
-          </div>}
-          {probe[provider.id] && <p className={`mt-2 text-xs ${probe[provider.id].ok ? "text-mint" : "text-coral"}`}>Probe {probe[provider.id].ok ? `ok — ${probe[provider.id].latencyMs ?? "?"}ms — HTTP ${probe[provider.id].httpStatus ?? "?"}` : `failed — ${probe[provider.id].errorCode ?? "unknown"}`}</p>}
-        </div>)}
-      </div>
-    </section>
-    {isAdmin && <ProviderSetupForm key={formVersion} open={providerDialogOpen} initial={editing} onClose={() => { setProviderDialogOpen(false); setEditing(undefined); }} onSaved={(dimensions: number | undefined) => { setProviderDialogOpen(false); setEditing(undefined); setFormVersion((n) => n + 1); toast.success("Provider tested and saved." + (dimensions ? " Detected " + dimensions + " dimensions." : "")); load(); }} />}
-    {isAdmin && <Dialog
-      open={engineDialogOpen}
-      busy={engineBusy}
-      onClose={() => { setEngineDialogOpen(false); setEngineError(""); }}
-      title="Knowledge engine model connections"
-      description="Search by provider or model. New selections are tested with synthetic data before applying. API charges may apply."
-      className="model-assignments"
-      footer={<>
-        <Button type="button" variant="ghost" disabled={engineBusy} onClick={() => { setEngineDialogOpen(false); setEngineError(""); }}>Cancel</Button>
-        <Button type="submit" form="engine-connections-form" variant="primary" loading={engineBusy} disabled={engine?.phase === "not_installed"}>Apply model connections</Button>
-      </>}
-    >
-      <form
-        id="engine-connections-form"
-        className="space-y-4"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          if (engineBusy) return;
-          setEngineBusy(true); setEngineError("");
-          try {
-            const ids: Record<string, string> = {};
-            for (const {kind, key, choices} of assignments) {
-              const choice = engineSelection[key] ?? selectedModel(choices, engine?.[key]);
-              if (choice) ids[key] = await resolveModel(choices, choice, kind, api.knowledgePrepareModel);
-            }
-            setEngine(asRecord(await api.knowledgeEngineInitialize(ids)));
-            setEngineDialogOpen(false);
-            load();
-            toast.success("Model connections applied.");
-          } catch (err) { setEngineError(errText(err, "Engine connection failed")); }
-          finally { setEngineBusy(false); }
-        }}
-      >
-        {assignments.map(({key, label, choices}) => (
-          <Combobox key={key} label={label} disabled={engineBusy}
-            value={engineSelection[key] ?? selectedModel(choices, engine?.[key])}
-            onChange={choice => setEngineSelection(value => ({ ...value, [key]: choice }))}
-            options={[{value:"", label:choices.some(c => c.connectionId) ? "Keep current assignment" : "Use current or sole configured model"}, ...choices]}/>
-        ))}
-        {engine?.embeddingProviderId && engineSelection.embeddingProviderId &&
-          engineSelection.embeddingProviderId !== selectedModel(assignments[0]?.choices ?? [], engine.embeddingProviderId) &&
-          <p className="text-sm text-sun">Changing the embedding provider or model uses a separate index. Documents may need reindexing.</p>}
-        <Err message={engineError} />
-      </form>
-    </Dialog>}
-    {isAdmin && <Dialog
-      open={Boolean(rotateId)}
-      busy={rotating}
-      dirty={Boolean(rotateRef)}
-      onClose={() => { setRotateId(""); setRotateRef(""); setRotateError(""); }}
-      title={`Replace token · ${rotateId}`}
-      description="The replacement token is verified against the provider before saving."
-      footer={<>
-        <Button type="button" variant="ghost" disabled={rotating} onClick={() => { setRotateId(""); setRotateRef(""); setRotateError(""); }}>Cancel</Button>
-        <Button type="submit" form="replace-provider-token-form" variant="primary" loading={rotating} disabled={!rotateRef.trim()}>Test and replace</Button>
-      </>}
-    >
-      <form
-        id="replace-provider-token-form"
-        className="space-y-4"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          if (!rotateId || !rotateRef.trim() || rotating) return;
-          setRotating(true); setRotateError("");
-          try {
-            await api.knowledgeProviderToken(rotateId, rotateRef.trim());
-            setRotateId(""); setRotateRef(""); setProbe({});
-            toast.success("Token tested and replaced.");
-            load();
-          } catch (err) { setRotateError(errText(err, "Provider token replacement failed")); }
-          finally { setRotating(false); }
-        }}
-      >
-        <Field label="Replacement token" required>
-          <Input type="password" autoFocus autoComplete="new-password" disabled={rotating} value={rotateRef} onChange={(event) => setRotateRef(event.target.value)} placeholder="Enter new gateway token" />
-        </Field>
-        {rotateError && <p role="alert" className="text-sm text-coral">{rotateError}</p>}
-      </form>
-    </Dialog>}
-    <section className={cardClass}>
-      <h3 className="font-medium text-fg">Pending reindex</h3>
-      <div className="mt-3 divide-y divide-white/10">
-        {jobs.length === 0 && <p className="py-2 text-sm text-muted">No pending reindex jobs.</p>}
-        {jobs.map((entry) => <div key={entry.job.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
-          <div>
-            <p className="text-sm text-fg">{text(entry.provider)}: {entry.job.fromModelId ?? "?"} → {entry.job.toModelId} (index v{entry.job.indexVersion})</p>
-            <p className="text-xs text-muted">{entry.job.id} — {formatDate(entry.job.createdAt)}{entry.job.errorCode ? ` — ${entry.job.errorCode}` : ""}</p>
-          </div>
-          <div className="flex items-center gap-2">
-            <StatusBadge value={entry.job.status} />
-            {isAdmin && entry.job.status !== "completed" && <button className={btnGhost} onClick={() => run(() => api.knowledgeManagedProviderReindexComplete(entry.job.id), "Reindex job completed.")}>Mark complete</button>}
-          </div>
-        </div>)}
-      </div>
-    </section>
-    {notice && <p className="rounded-md border border-mint/40 bg-mint/10 p-3 text-sm text-mint">{notice}</p>}
-    <Err message={providers ? error : ""} />
-    <ConfirmDialog
-      open={Boolean(confirmAction)}
-      onClose={() => setConfirmAction(undefined)}
-      title={confirmAction?.kind === "clear" ? "Clear provider token" : confirmAction?.kind === "delete" ? (deletingSharedModel ? "Remove model" : "Delete provider") : "Disable model"}
-      description={confirmAction?.kind === "delete" ? (deletingSharedModel ? "Removes this model for this purpose. The provider connection and shared token are kept." : "This removes the provider configuration and encrypted token. Active bindings cannot be deleted.") : "This action is recorded in the audit log."}
-      confirmLabel={confirmAction?.kind === "clear" ? "Clear token" : confirmAction?.kind === "delete" ? "Remove" : "Disable"}
-      tone="danger"
-      requireReason
-      onConfirm={async () => {
-        if (!confirmAction) return;
-        const action = confirmAction;
-        setConfirmAction(undefined);
-        const task = action.kind === "clear"
-          ? () => api.knowledgeProviderToken(action.id, null)
-          : action.kind === "delete"
-            ? () => api.knowledgeManagedProviderDelete(action.id)
-            : () => api.knowledgeManagedProviderDisable(action.id);
-        const message = action.kind === "clear" ? "Token cleared; provider disabled." : action.kind === "delete" ? "Model configuration removed." : "Model disabled.";
-        await run(async () => { await task(); }, message);
-      }}
-    />
-  </div>;
 }
 
 const INSIGHT_STATUSES = ["draft", "accepted", "edited", "rejected"] as const;
@@ -1134,6 +909,8 @@ function GatesPane() {
 
 const TABS = [
   ["providers", "Providers", ServerCog],
+  ["models", "Models", Boxes],
+  ["engines", "Engine assignments", Workflow],
   ["gates", "Release gates", CheckCircle2],
 ] as const;
 const legacyTabRedirects: Record<string, string> = {
@@ -1147,16 +924,16 @@ export default function KnowledgeIntegrated() {
   const isAdmin = Boolean(user?.isAdmin);
   const location = useLocation();
   const [params] = useSearchParams();
-  const pathTab = location.pathname.endsWith("/gates") ? "gates" : location.pathname.endsWith("/providers") ? "providers" : undefined;
+  const pathTab = TABS.find(([key]) => location.pathname.endsWith("/" + key))?.[0];
   const requestedTab = pathTab ?? params.get("tab");
   const legacyRoute = requestedTab ? legacyTabRedirects[requestedTab] : undefined;
   if (legacyRoute) return <Navigate to={legacyKnowledgeRedirect(legacyRoute, params)} replace />;
-  const tab = TABS.some(([key]) => key === requestedTab) ? requestedTab! : "providers";
+  const tab = TABS.find(([key]) => key === requestedTab)?.[0] ?? "providers";
   return <StandardPage>
-    <nav className="shell-page-tabs mb-8" aria-label="Control plane sections">
+    <nav className="shell-page-tabs settings-tabs mb-6" aria-label="Control plane sections">
       {TABS.map(([key, label, Icon]) => <NavLink key={key} to={`/knowledge/integrated/${key}`} className={`shell-page-tab${tab === key ? " active" : ""}`} aria-current={tab === key ? "page" : undefined}><Icon size={14} /> {label}</NavLink>)}
     </nav>
-    {tab === "providers" && <ProvidersPane isAdmin={isAdmin} />}
+    {tab !== "gates" && <ProviderSettings key={tab} tab={tab} isAdmin={isAdmin} />}
     {tab === "gates" && <GatesPane />}
   </StandardPage>;
 }

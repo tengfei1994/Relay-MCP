@@ -31,7 +31,7 @@ import { relayEventSpoolHealth } from "../../knowledge/event-sink.js";
 import { evidenceDisplaySummary, evidenceDisplayTitle, lifecycleHumanStatus } from "../../knowledge/display-projection.js";
 import { WorkSessionService, validateIntentEnvelope } from "../../knowledge/work-session.js";
 import { ProviderRegistry } from "../../knowledge/provider-registry.js";
-import { createManagedProviderRegistry, ProviderIdConflict, ProviderSetupService } from "../../knowledge/provider-setup.js";
+import { createManagedProviderRegistry, ProviderIdConflict, ProviderInUseError, ProviderSetupService } from "../../knowledge/provider-setup.js";
 import { ConnectionError, ProviderConnections } from "../../knowledge/provider-connections.js";
 import { ManagedProviderError } from "../../knowledge/provider-probe.js";
 import { MigrationController } from "../../knowledge/migration-control.js";
@@ -1787,7 +1787,8 @@ export async function knowledgeRoutes(app: FastifyInstance) {
 
   app.get("/api/knowledge/providers/managed", { onRequest: [app.authenticate] }, async (request, reply) => {
     const vision=request.user.isAdmin ? intakeBinding(getKnowledgeStore(),"vision_llm") : undefined;
-    return reply.send({providers:managedProviderRegistry().list(),visionProviderId:vision?.ready ? vision.providerId : undefined});
+    const intake = vision ? { memory:intakeBinding(getKnowledgeStore(),"candidate_llm"), vision } : undefined;
+    return reply.header("Cache-Control","no-store").send({providers:managedProviderRegistry().list(),visionProviderId:vision?.ready ? vision.providerId : undefined,intake});
   });
   const providerTokenSchema = z.string().trim().min(1).max(8192).refine((value) => !/[\r\n\0]/.test(value));
   const providerConnectionSchema = z.object({ baseUrl: z.string().trim().min(1).max(2048), token: providerTokenSchema });
@@ -1812,7 +1813,10 @@ export async function knowledgeRoutes(app: FastifyInstance) {
   const connectionRoutes = "/api/knowledge/providers/connections";
   app.get(connectionRoutes, { onRequest: [app.authenticate] }, async (request, reply) => {
     if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
-    return reply.header("Cache-Control", "no-store").send({ connections: new ProviderConnections(getKnowledgeStore()).list() });
+    const {view} = request.query as {view?:string};
+    const service = new ProviderConnections(getKnowledgeStore());
+    const connections = view === "summary" ? service.summaries() : service.list(view === "selected" ? "selected" : "catalog");
+    return reply.header("Cache-Control", "no-store").send({connections});
   });
   app.post(connectionRoutes, { onRequest: [app.authenticate], bodyLimit: 16384 }, async (request, reply) => {
     if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
@@ -1821,6 +1825,35 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     reply.header("Cache-Control", "no-store");
     try { return reply.send(await new ProviderConnections(getKnowledgeStore()).create(body.data, request.user.id)); }
     catch (error) { return providerSetupError(reply, error); }
+  });
+  app.put(connectionRoutes + "/:id", { onRequest: [app.authenticate], bodyLimit: 16384 }, async (request, reply) => {
+    if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
+    const body = providerConnectionSchema.partial({token:true}).extend({name:connectionName}).strict().safeParse(request.body);
+    if (!body.success) return reply.status(400).send({error:"Enter a provider name and connection details."});
+    reply.header("Cache-Control", "no-store");
+    const { id } = request.params as {id:string};
+    try { return reply.send(await new ProviderConnections(getKnowledgeStore()).edit(id, request.user.id, body.data)); }
+    catch (error) { return providerSetupError(reply, error); }
+  });
+  app.post(connectionRoutes + "/:id/models", { onRequest: [app.authenticate], bodyLimit: 256 * 1024 }, async (request, reply) => {
+    if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
+    const body = z.object({ modelIds:z.array(z.string().min(1).max(200)).min(1).max(250) }).strict().safeParse(request.body);
+    if (!body.success) return reply.status(400).send({error:"Choose 1 to 250 models."});
+    reply.header("Cache-Control", "no-store");
+    const { id } = request.params as {id:string};
+    try { return reply.send(new ProviderConnections(getKnowledgeStore()).addModels(id, body.data.modelIds, request.user.id)); }
+    catch (error) { return providerSetupError(reply, error); }
+  });
+  app.delete(connectionRoutes + "/:id/models", { onRequest: [app.authenticate] }, async (request, reply) => {
+    if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
+    const body = z.object({ modelId:z.string().min(1).max(200) }).strict().safeParse(request.body);
+    if (!body.success) return reply.status(400).send({error:"Choose a model to remove."});
+    const { id } = request.params as {id:string};
+    const store = getKnowledgeStore();
+    try {
+      const bound = new Set(getEngineManager(store).bindings().map(binding => binding.providerId));
+      return reply.send(new ProviderConnections(store).removeModel(id, body.data.modelId, request.user.id, bound));
+    } catch (error) { return providerSetupError(reply, error); }
   });
   app.post(connectionRoutes + "/:id/refresh", { onRequest: [app.authenticate], bodyLimit: 16384 }, async (request, reply) => {
     if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
@@ -1896,7 +1929,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
       const protectedProviderIds = new Set(getEngineManager(store).bindings().map((binding) => binding.providerId));
       return reply.send(await new ProviderSetupService(store).remove(String((request.params as { id: string }).id), request.user.id, protectedProviderIds));
     } catch (error) {
-      const status = error instanceof Error && /bound to the active|bound to a processing default|active reindex job/i.test(error.message) ? 409 : 404;
+      const status = error instanceof ProviderInUseError ? 409 : 404;
       return sendError(reply, error, status);
     }
   });
@@ -1908,10 +1941,28 @@ export async function knowledgeRoutes(app: FastifyInstance) {
   });
   app.put("/api/knowledge/operations/intake", { onRequest: [app.authenticate] }, async (request, reply) => {
     if (!intakeAccess.isAdmin(request.user.id)) return reply.status(403).send({error:"Administrator access is required"});
-    const body = z.object({purpose:z.enum(["candidate_llm","vision_llm"]),providerId:z.string().trim().min(1).max(200).nullable(),
-      automatic:z.boolean(),confirm:z.literal(true)}).strict().safeParse(request.body);
+    const assignment = z.object({purpose:z.enum(["candidate_llm","vision_llm"]),providerId:z.string().trim().min(1).max(200).nullable(),
+      automatic:z.boolean()}).strict();
+    const body = z.union([
+      assignment.extend({confirm:z.literal(true)}),
+      z.object({changes:z.array(assignment.extend({generation:z.string().min(1).max(100)})).min(1).max(2),
+        confirm:z.literal(true)}).strict(),
+    ]).safeParse(request.body);
     if (!body.success) return reply.status(400).send({error:"Confirm the provider and automatic processing settings"});
-    try { return reply.send(configureIntake(getKnowledgeStore(),request.user.id,body.data)); }
+    const store = getKnowledgeStore();
+    try {
+      if (!("changes" in body.data)) return reply.send(configureIntake(store,request.user.id,body.data));
+      const {changes} = body.data;
+      if (new Set(changes.map(c => c.purpose)).size !== changes.length)
+        return reply.status(400).send({error:"Choose one model per engine."});
+      // Both settings have to match the assignments the administrator reviewed.
+      const bindings = store.db.transaction(() => {
+        if (changes.some(c => c.generation !== intakeBinding(store,c.purpose).generation)) return undefined;
+        return changes.map(c => configureIntake(store,request.user.id,c));
+      }).immediate();
+      if (!bindings) return reply.status(409).send({error:"An assignment changed. Review the current settings and try again."});
+      return reply.send({bindings});
+    }
     catch (error) { return sendError(reply,error,400); }
   });
   const selection = z.object({source:z.enum(["legacy","observations","images"]),projectId:z.string().trim().min(1).max(200).optional(),

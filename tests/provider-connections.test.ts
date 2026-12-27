@@ -10,7 +10,8 @@ import { WikiGenerationService } from "../src/knowledge/wiki-generation.js";
 import { configureIntake, intakeBinding } from "../src/knowledge/intake-settings.js";
 import { ProviderConnections } from "../src/knowledge/provider-connections.js";
 import { createManagedProviderRegistry, ProviderSetupService } from "../src/knowledge/provider-setup.js";
-import { modelChoices, selectedModel, resolveModel } from "../frontend/src/knowledge/provider-models.js";
+import { PROVIDER_MODELS_MIGRATION } from "../src/knowledge/migrations/061-provider-models.js";
+import { modelLibrary, modelChoices, selectedModel, resolveModel } from "../frontend/src/knowledge/provider-models.js";
 
 function fixture(t: test.TestContext) {
   const root = mkdtempSync(join(tmpdir(), "relay-connections-"));
@@ -44,7 +45,10 @@ function fixture(t: test.TestContext) {
   const catalog = new ProviderConnections(store);
   const registry = createManagedProviderRegistry(store);
   const setup = new ProviderSetupService(store);
-  const add = (name: string) => catalog.create({ name, baseUrl: "https://" + name + ".invalid", token: "fake-" + name + "-token" }, 1);
+  const add = async (name: string) => {
+    const c = await catalog.create({ name, baseUrl: "https://" + name + ".invalid", token: "fake-" + name + "-token" }, 1);
+    return catalog.addModels(c.id, c.models, 1);
+  };
   const secrets = () => store.db.prepare("SELECT count(*) FROM knowledge_provider_secrets").pluck().get();
   return { root, store, calls, state, catalog, registry, setup, add, secrets };
 }
@@ -87,15 +91,15 @@ test("binding selects the exact gateway for identical model IDs and preserves se
 
 test("combined labels never identify connections by parsing hyphens, preserve case and distinguish collisions", () => {
   const choices = modelChoices("wiki_llm", [], [
-    { id:"one", name:"a-b", baseUrl:"https://one.invalid", models:["c", "Qwen3.7"], updatedAt:"" },
-    { id:"two", name:"a", baseUrl:"https://two.invalid", models:["b-c"], updatedAt:"" },
+    { id:"one", name:"a-b", baseUrl:"https://one.invalid", models:["c", "Qwen3.7"], includedModels:["c", "Qwen3.7"], updatedAt:"" },
+    { id:"two", name:"a", baseUrl:"https://two.invalid", models:["b-c"], includedModels:["b-c"], updatedAt:"" },
   ]);
   assert.equal(new Set(choices.map(c => c.value)).size, 3);
   assert.equal(new Set(choices.map(c => c.label)).size, 3);
   assert.ok(choices.some(c => c.label === "a-b-Qwen3.7"));
   assert.ok(choices.some(c => c.modelId === "b-c" && c.connectionId === "two"));
   const overlap = modelChoices("wiki_llm", [{id:"botcf",kind:"wiki_llm",provider:"openai-compatible",status:"ready",modelId:"same"}],
-    [{id:"one",name:"botcf",baseUrl:"https://one.invalid",models:["same"],updatedAt:""}]);
+    [{id:"one",name:"botcf",baseUrl:"https://one.invalid",models:["same"],includedModels:["same"],updatedAt:""}]);
   assert.notEqual(overlap[0].label,overlap[1].label);
 });
 
@@ -157,8 +161,9 @@ test("adopting a standalone model keeps its ID and index, deleting a sibling nev
   assert.equal(registry.pendingReindex().length, 0);
   assert.equal((await catalog.prepare(connection.id,"embedding","embed-1",1)).id, original.id);
   assert.equal(calls.length, 3);
+  catalog.addModels(connection.id,["qwen3.7"],1);
   const extra = await catalog.prepare(connection.id,"wiki_llm","qwen3.7",1);
-  assert.throws(() => catalog.remove(connection.id,1), /configured models/);
+  assert.throws(() => catalog.remove(connection.id,1), /models first/);
   await assert.rejects(setup.updateToken(extra.id,null,1), /connection/);
   await assert.rejects(setup.configure(original), /already in use/);
   assert.throws(() => registry.upsert({...original,baseUrl:"https://other.invalid"}), /connection/);
@@ -169,6 +174,8 @@ test("adopting a standalone model keeps its ID and index, deleting a sibling nev
   assert.equal(calls.at(-1)?.token,"Bearer private-fixture-token");
   await setup.remove(original.id,1);
   assert.equal(secrets(),1);
+  catalog.removeModel(connection.id,"embed-1",1,new Set());
+  catalog.removeModel(connection.id,"qwen3.7",1,new Set());
   catalog.remove(connection.id,1);
   assert.equal(secrets(),0);
   assert.deepEqual(store.db.pragma("foreign_key_check"),[]);
@@ -203,4 +210,95 @@ test("failed probes, catalog refresh and credential rotation respect active defa
   state.midProbe = () => store.db.prepare("UPDATE knowledge_provider_connections SET models_json='[]'").run();
   await assert.rejects(catalog.prepare(connection.id,"wiki_llm","b",1), /changed/);
   assert.equal(registry.list().length, 1);
+});
+
+test("upgrade keeps each managed token and active binding, including a shared model with two different purposes", async t => {
+  const {catalog, registry, store, setup, add, calls, secrets} = fixture(t);
+  const shared = await add("test");
+  await catalog.prepare(shared.id,"wiki_llm","qwen3.7",1);
+  await catalog.prepare(shared.id,"vision_llm","qwen3.7",1);
+  const existing = {provider:"openai-compatible", baseUrl:"https://botcf.invalid", actorId:1};
+  await setup.configure({...existing, id:"qwen", kind:"embedding", modelId:"embed-1",token:"original-embedding"});
+  store.db.prepare("UPDATE knowledge_provider_configs SET index_version=2 WHERE id='qwen'").run();
+  await setup.configure({...existing, id:"botcf-wikillm", kind:"wiki_llm", modelId:"qwen3.7", token:"original-wiki"});
+  await setup.configure({...existing, id:"test", kind:"candidate_llm", modelId:"qwen3.7", token:"original-memory"});
+  const before = configureIntake(store,1,{purpose:"candidate_llm",providerId:"test",automatic:true});
+  registry.upsert({id:"external", kind:"rerank", provider:"custom", modelId:"rank", secretRef:"env://TEST", actorId:1});
+  const n = calls.length;
+  const keys = secrets();
+  const index = registry.get("qwen");
+  // Recreate the exact schema delta from an installation on 060.
+  store.db.exec("DROP TABLE knowledge_provider_models; ALTER TABLE knowledge_provider_configs DROP COLUMN inherited_binding;");
+  store.db.transaction(() => store.db.exec(PROVIDER_MODELS_MIGRATION.sql))();
+  assert.equal(calls.length,n);
+  assert.equal(secrets(),keys);
+  const connections = catalog.list();
+  assert.equal(connections.length,4);
+  assert.equal(new Set(connections.map(c=>c.name)).size,4);
+  assert.equal(connections.filter(c=>c.baseUrl === "https://botcf.invalid/v1").length,3);
+  assert.deepEqual(connections.find(c=>c.id === shared.id)?.includedModels,["qwen3.7"]);
+  assert.equal(modelLibrary(registry.list(),connections).find(m=>m.connectionId === shared.id)?.records.length,2);
+  assert.equal(registry.get("external")?.connectionId,undefined);
+  assert.deepEqual(registry.get("qwen"),{...index,inheritedBinding:true,connectionId:connections.find(c=>c.name === "qwen")?.id,connectionName:"qwen"});
+  assert.equal(registry.pendingReindex().length,0);
+  const after = intakeBinding(store,"candidate_llm");
+  assert.deepEqual(after,{...before,connectionName:registry.get("test")!.connectionName});
+  assert.equal(registry.get("botcf-wikillm")?.connectionName,"botcf-wikillm");
+  assert.ok((await registry.probe("qwen",1)).ok);
+  assert.equal(calls.at(-1)?.token,"Bearer original-embedding");
+  assert.ok((await registry.probe("botcf-wikillm",1)).ok);
+  assert.equal(calls.at(-1)?.token,"Bearer original-wiki");
+  assert.deepEqual(store.db.pragma("foreign_key_check"),[]);
+});
+
+test("only added models can be assigned, catalog refresh never alters membership and deletion is all-or-nothing", async t => {
+  const {catalog, registry, store, calls, state, secrets} = fixture(t);
+  const c = await catalog.create({name:"one",baseUrl:"https://one.invalid",token:"key-one"},1);
+  assert.equal(modelChoices("wiki_llm",[],catalog.list()).length,0);
+  assert.throws(()=>catalog.addModels(c.id,["qwen3.7","other"],1),/listed/);
+  assert.deepEqual(catalog.list()[0].includedModels,[]);
+  await assert.rejects(catalog.prepare(c.id,"wiki_llm","qwen3.7",1),/Add a listed model/);
+  assert.deepEqual(catalog.addModels(c.id,["qwen3.7","qwen3.7"],1).includedModels,["qwen3.7"]);
+  assert.equal(calls.length,1);
+  const memory = await catalog.prepare(c.id,"candidate_llm","qwen3.7",1);
+  const wiki = await catalog.prepare(c.id,"wiki_llm","qwen3.7",1);
+  configureIntake(store,1,{purpose:"candidate_llm",providerId:memory.id,automatic:true});
+  const before = registry.list();
+  assert.throws(()=>catalog.removeModel(c.id,"qwen3.7",1,new Set()),/in use/);
+  configureIntake(store,1,{purpose:"candidate_llm",providerId:null,automatic:false});
+  assert.throws(()=>catalog.removeModel(c.id,"qwen3.7",1,new Set([wiki.id])),/in use/);
+  assert.deepEqual(registry.list(),before);
+  state.models=["new-model"];
+  await catalog.refresh(c.id,1);
+  const choices = modelChoices("wiki_llm",registry.list(),catalog.list());
+  assert.equal(choices.length,1);
+  assert.equal(choices[0].providerId,wiki.id);
+  assert.ok(choices[0].disabled);
+  assert.equal(modelLibrary(registry.list(),catalog.list()).length,1);
+  catalog.removeModel(c.id,"qwen3.7",1,new Set());
+  assert.equal(secrets(),1);
+  assert.equal(registry.list().length,0);
+  assert.equal(catalog.list()[0].includedModels.length,0);
+  assert.deepEqual(store.db.pragma("foreign_key_check"),[]);
+});
+
+test("editing connections never redirects saved credentials or silently migrates models", async t => {
+  const {catalog, registry, calls, secrets} = fixture(t);
+  const c = await catalog.create({name:"one",baseUrl:"https://one.invalid",token:"key-one"},1);
+  await assert.rejects(catalog.edit(c.id,1,{name:"two",baseUrl:"https://two.invalid"}),/new token/);
+  assert.equal(calls.length,1);
+  const moved = await catalog.edit(c.id,1,{name:"two",baseUrl:"https://two.invalid",token:"key-two"});
+  assert.equal(calls.at(-1)?.host,"two.invalid");
+  assert.equal(calls.at(-1)?.token,"Bearer key-two");
+  assert.equal(secrets(),1);
+  catalog.addModels(c.id,["b"],1);
+  const model = await catalog.prepare(c.id,"wiki_llm","b",1);
+  const n = calls.length;
+  await assert.rejects(catalog.edit(c.id,1,{name:"two",baseUrl:"https://third.invalid",token:"key-third"}),/Remove/);
+  const renamed = await catalog.edit(c.id,1,{name:"botcf",baseUrl:moved.baseUrl});
+  assert.equal(calls.length,n);
+  assert.equal(renamed.id,c.id);
+  const choice = modelChoices("wiki_llm",registry.list(),[renamed])[0];
+  assert.equal(choice.label,"botcf-b");
+  assert.equal(choice.providerId,model.id);
 });

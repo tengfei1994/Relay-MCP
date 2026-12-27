@@ -502,7 +502,7 @@ Ingest：
 Index and providers：
 - 顶部状态条同 Capture 样式，格子为 FTS、Vector、Rerank、Inference、Redaction。
 - 下方 provider 列表使用 DataTable；操作按钮靠右：`Test providers`、`Rebuild index`，均走 ConfirmDialog。
-- `ProviderSetupForm` 放进 Drawer，标题 `Provider setup`。
+- Control plane 的 `Providers` 管理连接，`Models` 维护模型清单，`Engine assignments` 统一分配处理引擎。
 
 ### 6.5 导入对话框（Import documents）
 
@@ -690,6 +690,6 @@ frontend/src/
 
 ## 13. 编写本文时尚未读取的文件
 
-实施前必须先读取：`pages/Login.tsx`、`Projects.tsx`、`Servers.tsx`、`Instances.tsx`、`Tools.tsx`、`Tokens.tsx`、`Users.tsx`、`KnowledgeProduct.tsx`、`KnowledgeMemory.tsx`、`KnowledgeProject.tsx`、`KnowledgeSource.tsx`、`KnowledgeIntegrated.tsx`；`components/ProviderSetupForm.tsx`、`CandidateReviewDetail.tsx`、`CaptureHistory.tsx`、`KnowledgeMarkup.tsx`、`LazyKnowledgeMarkup.tsx`；`api/client.ts` 的类型；`src/server` 中 `knowledgeOperationsIndex` 对应路由的返回字段。
+实施前必须先读取：`pages/Login.tsx`、`Projects.tsx`、`Servers.tsx`、`Instances.tsx`、`Tools.tsx`、`Tokens.tsx`、`Users.tsx`、`KnowledgeProduct.tsx`、`KnowledgeMemory.tsx`、`KnowledgeProject.tsx`、`KnowledgeSource.tsx`、`KnowledgeIntegrated.tsx`；`components/knowledge/ProviderSettings.tsx`、`CandidateReviewDetail.tsx`、`CaptureHistory.tsx`、`KnowledgeMarkup.tsx`、`LazyKnowledgeMarkup.tsx`；`api/client.ts` 的类型；`src/server` 中 `knowledgeOperationsIndex` 对应路由的返回字段。
 
 上述文件的实际控制项、字段和权限规则优先于本文的假设；发现与本文冲突时，保留现有功能，并在提交说明中记录差异。

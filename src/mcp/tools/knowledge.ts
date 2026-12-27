@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { McpUser } from "../register-tools.js";
 import type { KnowledgeStore } from "../../knowledge/store.js";
 import { CONFIRMED_MEMORY_TYPES } from "../../knowledge/confirmed-memory.js";
+import { projectContext } from "../../knowledge/memory-context.js";
 import { getConfirmedMemory, getMemorySubmission, recordMemoryReuse, searchConfirmedMemories, submitMemory, type MemoryAccess } from "../../knowledge/memory-v2.js";
 import { readPublicProduct, searchPublicProductChunks } from "../../knowledge/product-search-v2.js";
 import { issueImageDownload, previewProductImages } from "../../knowledge/product-image-delivery.js";
@@ -110,7 +111,8 @@ export function registerKnowledgeTools(context: McpServer | KnowledgeToolsContex
     memoryId: z.string().min(1),
   }, readOnly, async ({ memoryId }) => result({ memory: getConfirmedMemory(requireStore(), access(), memoryId) }));
 
-  server.tool("memory_capture", "After verification submit one reusable project lesson for administrator review. Include scope, outcome, limitations, safe citations and a stable key. Avoid routine calls, hidden reasoning and credentials. Use status with the submission id, or reuse with an applied Memory id and a stable key per actual use.", {
+  server.tool("memory_capture", "Submit one reusable project update at a milestone, correction, decision or verified finding. Supply the user's objective, stable topic, stage, scope, outcome, limitations, next action and safe citations. Keep plans and unknowns explicit. Skip routine commands and results, transcripts, private reasoning and secrets. Use a stable key. Use status with the submission id, or reuse only for an applied confirmed Memory.", {
+    ...projectContext.shape,
     action: z.enum(["submit", "status", "reuse"]), id: z.string().optional(), idempotencyKey: z.string().min(1).max(300).optional(),
     requestedScope: z.enum(["project", "general"]).optional(), projectId: z.string().optional(), title: z.string().min(1).max(300).optional(),
     memoryType: z.enum(CONFIRMED_MEMORY_TYPES).optional(), statement: z.string().min(1).max(8000).optional(),

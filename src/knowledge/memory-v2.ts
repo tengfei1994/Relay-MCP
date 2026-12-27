@@ -3,6 +3,7 @@ import type { KnowledgeStore } from "./store.js";
 import { confirmedMemoryFromRow, CONFIRMED_MEMORY_TYPES, validateConfirmedMemoryDetails, type ConfirmedMemoryType } from "./confirmed-memory.js";
 import { scanCandidateContent } from "./candidate-insight.js";
 import { publicSourceLocation } from "./source-display.js";
+import { projectContext, type ProjectContext } from "./memory-context.js";
 
 export type MemoryScope = "project" | "general" | "both";
 export interface MemoryAccess {
@@ -104,7 +105,7 @@ function safeGeneralDetails(type: ConfirmedMemoryType, title: string, statement:
     : {statement,applicability:missing,signals:[],exceptions:[]};
 }
 
-export interface MemorySubmissionInput {
+export interface MemorySubmissionInput extends ProjectContext {
   idempotencyKey: string; requestedScope: "project" | "general"; projectId?: string;
   title: string; memoryType: ConfirmedMemoryType; statement: string;
   objective?: string; outcome?: string; applicability?: string; unknowns?: string[];
@@ -135,12 +136,17 @@ export function submitMemory(store: KnowledgeStore, access: MemoryAccess, input:
     const row = store.db.prepare("SELECT actor_id,project_id FROM knowledge_work_sessions WHERE id=?").get(input.workSessionId) as { actor_id: number; project_id: string } | undefined;
     if (!row || row.actor_id !== access.actorId || row.project_id !== input.projectId) throw new Error("Work Session is unavailable in the selected project");
   }
-  const context = { objective: input.objective, outcome: input.outcome, applicability: input.applicability, unknowns: input.unknowns ?? [],sourceRefs:input.sourceRefs ?? [] };
+  const hints = projectContext.parse(input);
+  if (input.requestedScope !== "project" && Object.values(hints).some(v => v !== undefined))
+    throw new Error("Project context requires project scope");
+  const context = { ...hints, objective: input.objective, outcome: input.outcome, applicability: input.applicability, unknowns: input.unknowns ?? [],sourceRefs:input.sourceRefs ?? [] };
   const hash = createHash("sha256").update(JSON.stringify({ ...input, evidenceRefs: refs })).digest("hex");
   return store.db.transaction(() => {
     if (input.projectId) access.assertProject(input.projectId); else if (!access.canReadGeneral()) throw new Error("Product Knowledge and general Memory access denied");
     const existing = store.db.prepare("SELECT * FROM knowledge_memory_submissions WHERE actor_id=? AND idempotency_key=?").get(access.actorId, input.idempotencyKey) as Row | undefined;
     if (existing) { if (existing.input_hash !== hash) throw new Error("Idempotency key belongs to a different submission"); return submissionFromRow(existing); }
+    if (hints.relatedMemoryId && !store.db.prepare("SELECT 1 FROM knowledge_confirmed_memories WHERE id=? AND project_id=? AND memory_scope='project' AND status='confirmed'")
+      .get(hints.relatedMemoryId, input.projectId)) throw new Error("Related Memory is unavailable in this project");
     const now = new Date().toISOString(), id = `memory-submission-${randomUUID()}`;
     store.db.prepare(`INSERT INTO knowledge_memory_submissions(id,actor_id,project_id,requested_scope,title,memory_type,statement,context_json,evidence_refs_json,work_session_id,idempotency_key,input_hash,status,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?)`).run(id, access.actorId, input.projectId ?? null, input.requestedScope, input.title, input.memoryType, input.statement, JSON.stringify(context), JSON.stringify(refs), input.workSessionId ?? null, input.idempotencyKey, hash, now, now);

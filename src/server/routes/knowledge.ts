@@ -41,6 +41,7 @@ import { CandidateInsightCompiler } from "../../knowledge/candidate-insight.js";
 import { createCandidateInsightProvider } from "../../knowledge/candidate-provider.js";
 import { CandidateInsightReviewService } from "../../knowledge/candidate-review.js";
 import { CONFIRMED_MEMORY_TYPES } from "../../knowledge/confirmed-memory.js";
+import { projectContext } from "../../knowledge/memory-context.js";
 import { getConfirmedMemory, getMemorySubmission, legacyMemoryReviewQueue, listMemorySubmissions, reviewLegacyMemoryScope, reviewMemorySubmission, searchConfirmedMemories, submitMemory, type MemoryAccess } from "../../knowledge/memory-v2.js";
 import { listLegacyCandidatesForReview, reviewLegacyCandidate } from "../../knowledge/legacy-candidate-review.js";
 import { readPublicProduct, searchPublicProductChunks } from "../../knowledge/product-search-v2.js";
@@ -2099,7 +2100,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     try { const store=getKnowledgeStore(), params=request.params as {id:string;evidenceId:string}; const content=new EvidenceStore(store,store.evidenceRoot ?? "./data/evidence").readForSubmissionReview(request.user.id,true,params.id,params.evidenceId); return reply.type("application/octet-stream").header("Content-Disposition","attachment").send(content); } catch(error) { return sendError(reply,error,404); }
   });
   app.post("/api/knowledge/memory-submissions", { onRequest: [app.authenticate] }, async (request, reply) => {
-    const schema = z.object({ idempotencyKey: z.string().min(1).max(300), requestedScope: z.enum(["project", "general"]), projectId: z.string().optional(), title: z.string().min(1).max(300), memoryType: z.enum(CONFIRMED_MEMORY_TYPES), statement: z.string().min(1).max(8000), objective: z.string().max(4000).optional(), outcome: z.string().max(4000).optional(), applicability: z.string().max(2000).optional(), unknowns: z.array(z.string().max(1000)).max(50).optional(), evidenceRefs: z.array(z.string()).max(100).optional(),sourceRefs:z.array(z.string().trim().min(1).max(2000)).max(25).optional(),workSessionId: z.string().optional() }).strict();
+    const schema = projectContext.extend({ idempotencyKey: z.string().min(1).max(300), requestedScope: z.enum(["project", "general"]), projectId: z.string().optional(), title: z.string().min(1).max(300), memoryType: z.enum(CONFIRMED_MEMORY_TYPES), statement: z.string().min(1).max(8000), objective: z.string().max(4000).optional(), outcome: z.string().max(4000).optional(), applicability: z.string().max(2000).optional(), unknowns: z.array(z.string().max(1000)).max(50).optional(), evidenceRefs: z.array(z.string()).max(100).optional(),sourceRefs:z.array(z.string().trim().min(1).max(2000)).max(25).optional(),workSessionId: z.string().optional() }).strict();
     const body = schema.safeParse(request.body); if (!body.success) return reply.status(400).send({ error: "Invalid Memory submission" });
     try { return reply.status(201).send({ submission: submitMemory(getKnowledgeStore(), webMemoryAccess(request.user), body.data) }); }
     catch (error) { return sendError(reply, error, 403); }

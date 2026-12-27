@@ -1,0 +1,181 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { registerKnowledgeTools } from "../src/mcp/tools/knowledge.js";
+import { KnowledgeStore } from "../src/knowledge/store.js";
+import { ProviderRegistry } from "../src/knowledge/provider-registry.js";
+import { configureIntake } from "../src/knowledge/intake-settings.js";
+import { configureProjectMemory, processProjectMemory, type Complete } from "../src/knowledge/memory-consolidation.js";
+import { projectMemoryView, retryTopic, reviewTopic, topicHistory } from "../src/knowledge/memory-topic-review.js";
+import { submitMemory, reviewMemorySubmission, searchConfirmedMemories, getConfirmedMemory, type MemorySubmissionInput } from "../src/knowledge/memory-v2.js";
+import { searchKnowledge } from "../src/knowledge/retriever.js";
+
+const answer=(sources:string[],statement:string,replaces:string[]=[])=>JSON.stringify({summary:statement,updates:[{sources,statement,replaces}],ignored:[]});
+const probe:Complete=async (prompt,check)=>{check();assert.match(prompt,/probe-1/);return answer(["probe-1"],"decided");};
+const admin={actorId:1,isAdmin:true,assertProject:(p:string)=>assert.ok(["1","2"].includes(p)),canReadGeneral:()=>false};
+const base:MemorySubmissionInput={requestedScope:"project",projectId:"1",idempotencyKey:"key",title:"角色检查",
+  memoryType:"Fact",statement:"模板需要手动授权",objective:"业务账号可以录入数据",topic:"建表工具",module:"数据库",stage:"verified"};
+async function fixture(t:test.TestContext,enable=true){
+  const root=mkdtempSync(join(tmpdir(),"relay-topics-"));
+  const store=new KnowledgeStore({dbPath:join(root,"db"),appDbPath:join(root,"app")});
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  for(const p of ["1","2"])store.grantAcl(p,1);
+  store.grantAcl("1",2);
+  const access={canRead:(a:number,p:string)=>store.canRead(a,p),isAdmin:(a:number)=>a===1};
+  const registry=new ProviderRegistry(store);
+  registry.upsert({id:"test",kind:"candidate_llm",modelId:"example",actorId:1,provider:"test"});
+  registry.markTest("test",{ok:true});
+  configureIntake(store,1,{purpose:"candidate_llm",providerId:"test",automatic:false});
+  if(enable)await configureProjectMemory(store,access,1,"1",true,probe);
+  const submit=(id:string,input:Partial<MemorySubmissionInput>={})=>submitMemory(store,admin,{...base,idempotencyKey:id,...input}).id;
+  const run=(fn:Complete)=>processProjectMemory(store,access,fn);
+  const view=()=>projectMemoryView(store,access,1,"1");
+  const change=()=>view().changes![0];
+  const approve=(c=change(),extra:Record<string,unknown>={})=>reviewTopic(store,access,1,"1",c.topicId,
+    {baseRevision:c.revision,changeId:c.changeId!,action:"approve",reason:"reviewed",...extra});
+  const search=(query="",version?:string)=>searchConfirmedMemories(store,admin,{projectId:"1",query,version}).results;
+  return {store,registry,access,submit,run,view,change,approve,search};
+}
+
+test("project opt-in is separate from event capture, uses a synthetic delta probe and excludes older submissions",async t=>{
+  const {store,access,submit,run,view}=await fixture(t,false);
+  const id=submit("legacy");
+  assert.equal(await run(probe),false);
+  await assert.rejects(()=>configureProjectMemory(store,access,2,"1",true,probe),/administrator/);
+  await assert.rejects(()=>configureProjectMemory(store,access,1,"1",true,async()=>answer(["untrusted"],"lie")),/test failed/);
+  await configureProjectMemory(store,access,1,"1",true,probe);
+  assert.deepEqual(view().changes,[]);
+  assert.ok(reviewMemorySubmission(store,admin,{id,action:"approve",reason:"Legacy review"}).memoryId);
+  assert.equal(await run(probe),false);
+});
+
+test("four reports produce one version-aware proposal and one review with traceable sources",async t=>{
+  const {store,access,submit,run,view,change,approve,search}=await fixture(t);
+  const a=submit("a",{version:"1",sourceRefs:["private-path-not-for-model"]});
+  const b=submit("b",{version:"1",statement:"旧表还需要配置菜单"});
+  const c=submit("c",{version:"2",statement:"新表会自动配置角色权限"});
+  const d=submit("d",{version:"2",statement:"新表已通过授权验收，旧表需要回补"});
+  assert.equal(view().changes!.length,1);
+  assert.throws(()=>reviewMemorySubmission(store,admin,{id:a,action:"approve",reason:"bypass"}),/topic/);
+  assert.equal(projectMemoryView(store,access,2,"1").changes,undefined);
+  let modelInput="";
+  await run(async prompt=>{
+    modelInput=prompt;
+    return JSON.stringify({summary:"角色权限随模板版本变化",updates:[
+      {statement:"旧表手动配置角色和菜单",sources:[a,b],replaces:[]},
+      {statement:"新版自动授权，旧表仍需回补",sources:[c,d],replaces:[],recommendation:"历史数据单独验收"}],ignored:[]});
+  });
+  assert.equal(JSON.parse(modelInput).data.submissions.length,4);
+  assert.ok(!modelInput.includes("private-path-not-for-model"));
+  assert.equal(change().state,"proposed");
+  assert.equal(search().length,0);
+  const pending=change();
+  assert.throws(()=>reviewTopic(store,access,2,"1",pending.topicId,{baseRevision:0,changeId:pending.changeId!,action:"approve",reason:"test"}),/administrator/);
+  approve(pending,{aliases:["新建数据表"]});
+  assert.throws(()=>approve(pending),/changed/);
+  assert.equal(view().topics.length,1);
+  assert.equal(view().changes!.length,0);
+  assert.equal(search("建表工具").length,2);
+  assert.equal(search("请帮我新建数据表","1")[0].statement,"旧表手动配置角色和菜单");
+  assert.equal(search("建表工具","2").length,1);
+  assert.equal(search("建表工具","2")[0].statement,"新版自动授权，旧表仍需回补");
+  assert.equal(topicHistory(store,access,1,"1",pending.topicId).sources.length,4);
+  assert.equal(topicHistory(store,access,2,"1",pending.topicId).sources.length,0);
+  const result=await searchKnowledge(store,{userId:1,projectId:"1",query:"建表工具",sampleManagerVersion:"2",kinds:["confirmed_memory"]});
+  assert.deepEqual(result.results.map(r=>r.id),[search("建表工具","2")[0].id]);
+  assert.equal(searchConfirmedMemories(store,admin,{projectId:"2",query:"建表工具"}).results.length,0);
+  assert.throws(()=>submit("wrong",{projectId:"2",relatedMemoryId:result.results[0].id}),/unavailable/);
+});
+
+test("fresh MCP session sees a decision, recommendation and open question without a Job",async t=>{
+  const {store,submit,run,approve,change}=await fixture(t);
+  const id=submit("decision",{topic:"复检审批",stage:"decided",memoryType:"Decision",title:"复检",
+    objective:"独立追溯",statement:"决定按轮次审批，尚未实施",unknowns:["驳回规则"],recommendation:"先核对一期主键"});
+  await run(async()=>answer([id],"决定按轮次审批，尚未实施"));
+  approve(change());
+  const server=new McpServer({name:"test",version:"1"});
+  registerKnowledgeTools({server,knowledge:store,user:{id:2,username:"new"}});
+  const client=new Client({name:"new-client",version:"1"}),[left,right]=InMemoryTransport.createLinkedPair();
+  await server.connect(left);await client.connect(right);
+  try {
+    const res=await client.callTool({name:"memory_search",arguments:{projectId:"1",query:"继续做复检审批"}});
+    const parsed=JSON.parse((res.content as {text:string}[])[0].text);
+    const first=parsed.results[0];
+    assert.match(first.statement,/尚未实施/);
+    assert.equal(first.topic.stage,"decided");
+    assert.deepEqual(first.topic.unknowns,["驳回规则"]);
+    assert.equal(first.topic.recommendation,"先核对一期主键");
+    const denied=await client.callTool({name:"memory_search",arguments:{projectId:"2",query:"复检"}});
+    assert.equal(denied.isError,true);
+  }finally{await client.close();await server.close();}
+});
+
+test("queued, in-flight and reviewed edits are isolated and stale proposals cannot publish",async t=>{
+  const {store,access,submit,run,change,approve,search}=await fixture(t);
+  const a=submit("a");
+  await run(async()=>answer([a],"before"));
+  const stale=change();
+  const b=submit("b",{statement:"also"});
+  assert.throws(()=>approve(stale),/changed/);
+  let c="";
+  await run(async()=>{c=submit("c",{statement:"third"});return answer([a,b],"during");});
+  assert.equal(change().state,"queued");
+  await run(async()=>answer([a,b,c],"merged"));
+  const approved=change();
+  approve(approved);
+  const old=search()[0].id;
+  const d=submit("d",{relatedMemoryId:old,topic:"新名字",statement:"new"});
+  await run(async()=>answer([d],"after",[old]));
+  assert.equal(search()[0].id,old);
+  approve();
+  assert.equal(search().length,1);
+  assert.equal(search()[0].statement,"after");
+  assert.throws(()=>getConfirmedMemory(store,admin,old),/not found/);
+  const versions=topicHistory(store,access,1,"1",approved.topicId).versions;
+  assert.deepEqual(versions.map(r=>r.revision),[2,1]);
+  assert.equal(versions[1].items[0].statement,"merged");
+  await configureProjectMemory(store,access,1,"1",false,probe);
+  assert.equal(search()[0].statement,"after");
+});
+
+test("failures, lost permissions and uncertain billed work never publish a fallback",async t=>{
+  const {store,access,submit,run,change,search}=await fixture(t);
+  const id=submit("a");
+  const retry=()=>retryTopic(store,access,1,"1",change().topicId);
+  for(const text of ["broken",answer(["foreign"],"bad"),answer([id],"bad",["invented"]),answer([id],"password=unsafe")]){
+    await run(async()=>text);
+    assert.equal(change().error,"invalid_output");retry();
+  }
+  await run(async()=>{throw Error("timeout");});
+  assert.equal(change().error,"provider_error");retry();
+  await run(async()=>{store.db.prepare("DELETE FROM knowledge_acl WHERE user_id=1").run();return answer([id],"unsafe");});
+  store.grantAcl("1",1);
+  assert.equal(change().state,"failed");retry();
+  store.db.prepare("UPDATE knowledge_memory_consolidation_jobs SET state='running',lease='expired',lease_until='2001'").run();
+  let calls=0;
+  await run(async()=>{calls++;return answer([id],"unsafe");});
+  assert.equal(calls,0);
+  assert.equal(change().error,"interrupted");
+  assert.equal(search().length,0);
+});
+
+test("ignore routine work, require conflict resolution, attach identical sources without recharging",async t=>{
+  const {store,access,submit,run,change,view,approve,search}=await fixture(t);
+  const log=submit("log",{stage:undefined,objective:undefined,statement:"job succeeded"});
+  await run(async()=>JSON.stringify({summary:"routine",updates:[],ignored:[log]}));
+  assert.equal(view().changes!.length,0);
+  const id=submit("a");
+  await run(async()=>JSON.stringify({summary:"权限",updates:[{sources:[id],statement:base.statement,replaces:[],conflict:"确认适用范围"}],ignored:[]}));
+  const c=change();
+  assert.throws(()=>approve(c),/conflicts/);
+  approve(c,{edits:[{statement:base.statement,resolveConflict:true}]});
+  submit("duplicate",{sourceRefs:["independent check"]});
+  assert.equal(await run(probe),false);
+  assert.equal(search().length,1);
+  assert.equal(topicHistory(store,access,1,"1",c.topicId).sources.length,2);
+});

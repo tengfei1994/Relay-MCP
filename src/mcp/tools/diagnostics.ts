@@ -38,7 +38,7 @@ export function registerDiagnosticTools(context: McpServer | DiagnosticToolsCont
     const unknowns: string[] = []; const evidence: unknown[] = []; const facts: unknown[] = []; const inferences: unknown[] = [];
     const access = { actorId: user.id, isAdmin: ctx.currentIsAdmin?.() ?? Boolean(user.isAdmin), canReadGeneral: () => ctx.knowledgeAvailable?.() ?? user.knowledgeEnabled === true,
       assertProject: (id: string) => { const current = resolveProjectName(name); const row = ctx.registry.getProject(user.id, current, user.tokenDbId); if (!row || String(row.id) !== id) throw new Error("Project access denied"); } };
-    const memories = searchConfirmedMemories(store, access, { projectId, scope: "both", query, environment: connection.ps.environment, limit: 10 });
+    const memories = searchConfirmedMemories(store, access, { projectId, scope: "both", query, environment: connection.ps.environment, version:connection.ps.limsInstance?.version, limit: 10 });
     inferences.push(...memories.results.map((memory) => ({ from: memory.id, statement: memory.title, reasons: ["confirmed Memory"] })));
     if (memories.generalAccess === "denied") unknowns.push("General Memory is unavailable for this user.");
     if (access.canReadGeneral()) {

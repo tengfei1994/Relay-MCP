@@ -4,6 +4,8 @@ import { confirmedMemoryFromRow, CONFIRMED_MEMORY_TYPES, validateConfirmedMemory
 import { scanCandidateContent } from "./candidate-insight.js";
 import { publicSourceLocation } from "./source-display.js";
 import { projectContext, type ProjectContext } from "./memory-context.js";
+import { confirmedRows, memoryConstraints, memoryMatch, topicMetadata } from "./memory-find.js";
+import { attachSubmission } from "./memory-topics.js";
 
 export type MemoryScope = "project" | "general" | "both";
 export interface MemoryAccess {
@@ -27,10 +29,10 @@ function publicMemory(row: Row, access: MemoryAccess) {
     // The approved general statement is shared; its private source and Evidence are not.
     return { ...memory, scope: { scopeType: "global", scopeKey: "global", visibility: "global" }, evidenceRefs: [], source: { kind: memory.source.kind, locator: "reviewed submission" }, audit: { action:memory.audit.action, reason:"Source details are restricted" }, memoryScope: scope };
   }
-  return { ...memory, memoryScope: scope, ...(sourceProjectId ? { sourceProjectId } : {}) };
+  return { ...memory, ...topicMetadata(row), memoryScope: scope, ...(sourceProjectId ? { sourceProjectId } : {}) };
 }
 
-export function searchConfirmedMemories(store: KnowledgeStore, access: MemoryAccess, input: { query?: string; scope?: MemoryScope; projectId?: string; type?: ConfirmedMemoryType; environment?: string; limit?: number; offset?: number }) {
+export function searchConfirmedMemories(store: KnowledgeStore, access: MemoryAccess, input: { query?: string; scope?: MemoryScope; projectId?: string; type?: ConfirmedMemoryType; environment?: string; version?:string; module?:string; limit?: number; offset?: number }) {
   const scope = input.scope ?? (input.projectId ? "both" : "general");
   const includeProject = scope !== "general";
   const includeGeneral = scope !== "project";
@@ -43,18 +45,14 @@ export function searchConfirmedMemories(store: KnowledgeStore, access: MemoryAcc
   if (generalAllowed) filters.push("memory_scope='general'");
   const where = [`(${filters.join(" OR ") || "0"})`, "status='confirmed'"];
   if (input.type) { where.push("memory_type=?"); params.push(input.type); }
-  if (input.environment) { where.push("(memory_scope='general' OR environment IS NULL OR environment=?)"); params.push(input.environment); }
-  const words = (input.query ?? "").trim().split(/\s+/u).filter(Boolean).slice(0, 16);
-  for (const word of words) {
-    const term = `%${word.toLocaleLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
-    where.push("(lower(title) LIKE ? ESCAPE '\\' OR lower(statement) LIKE ? ESCAPE '\\' OR lower(details_json) LIKE ? ESCAPE '\\')");
-    params.push(term, term, term);
-  }
+  memoryConstraints(input,where,params);
+  where.push(memoryMatch(input.query??"",params));
   const limit = Math.max(1, Math.min(100, Math.trunc(input.limit ?? 20)));
   const offset = Math.max(0, Math.min(1_000_000, Math.trunc(input.offset ?? 0)));
   const clause = where.join(" AND ");
-  const total = Number((store.db.prepare(`SELECT COUNT(*) AS n FROM knowledge_confirmed_memories WHERE ${clause}`).get(...params) as { n: number }).n);
-  const rows = store.db.prepare(`SELECT * FROM knowledge_confirmed_memories WHERE ${clause} ORDER BY confirmed_at DESC,id LIMIT ? OFFSET ?`).all(...params, limit, offset) as Row[];
+  const total = Number((store.db.prepare(`SELECT COUNT(*) AS n FROM ${confirmedRows} WHERE ${clause}`).get(...params) as { n: number }).n);
+  const rows = store.db.prepare(`SELECT * FROM ${confirmedRows} WHERE ${clause} ORDER BY (memory_scope='project') DESC,coalesce(topic_version=?,0) DESC,coalesce(environment=?,0) DESC,confirmed_at DESC,id LIMIT ? OFFSET ?`)
+    .all(...params,input.version??null,input.environment??null,limit,offset) as Row[];
   // Recheck immediately before returning content.
   if (includeProject) access.assertProject(input.projectId!);
   if (generalAllowed && !access.canReadGeneral()) throw new Error("Product Knowledge and general Memory access denied");
@@ -62,7 +60,7 @@ export function searchConfirmedMemories(store: KnowledgeStore, access: MemoryAcc
 }
 
 export function getConfirmedMemory(store: KnowledgeStore, access: MemoryAccess, id: string) {
-  const row = store.db.prepare("SELECT * FROM knowledge_confirmed_memories WHERE id=? AND status='confirmed'").get(id) as Row | undefined;
+  const row = store.db.prepare(`SELECT * FROM ${confirmedRows} WHERE id=?`).get(id) as Row | undefined;
   if (!row || row.memory_scope === "review") throw new Error("Confirmed Memory not found");
   if (row.memory_scope === "general") {
     if (!access.canReadGeneral()) throw new Error("Product Knowledge and general Memory access denied");
@@ -150,6 +148,7 @@ export function submitMemory(store: KnowledgeStore, access: MemoryAccess, input:
     const now = new Date().toISOString(), id = `memory-submission-${randomUUID()}`;
     store.db.prepare(`INSERT INTO knowledge_memory_submissions(id,actor_id,project_id,requested_scope,title,memory_type,statement,context_json,evidence_refs_json,work_session_id,idempotency_key,input_hash,status,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?)`).run(id, access.actorId, input.projectId ?? null, input.requestedScope, input.title, input.memoryType, input.statement, JSON.stringify(context), JSON.stringify(refs), input.workSessionId ?? null, input.idempotencyKey, hash, now, now);
+    attachSubmission(store, access, id, input, context, now);
     store.audit({ actorId: access.actorId, projectId: input.projectId, action: "memory.submitted", entityType: "memory_submission", entityId: id, details: { requestedScope: input.requestedScope, memoryType: input.memoryType, evidenceCount: refs.length } });
     return submissionFromRow(store.db.prepare("SELECT * FROM knowledge_memory_submissions WHERE id=?").get(id) as Row);
   }).immediate();
@@ -163,9 +162,10 @@ export function getMemorySubmission(store: KnowledgeStore, access: MemoryAccess,
   return submissionFromRow(row);
 }
 
-export function listMemorySubmissions(store: KnowledgeStore, access: MemoryAccess, input: { status?: string; limit?: number; offset?: number } = {}) {
+export function listMemorySubmissions(store: KnowledgeStore, access: MemoryAccess, input: { status?: string; limit?: number; offset?: number; standalone?:boolean } = {}) {
   const limit = Math.max(1, Math.min(200, input.limit ?? 50)), offset = Math.max(0, input.offset ?? 0);
   const where = [access.isAdmin ? "1=1" : "actor_id=?"], params: unknown[] = access.isAdmin ? [] : [access.actorId];
+  if(input.standalone)where.push("NOT EXISTS(SELECT 1 FROM knowledge_memory_topic_sources l WHERE l.submission_id=knowledge_memory_submissions.id)");
   if (!access.isAdmin) {
     const projects=(store.db.prepare("SELECT DISTINCT project_id FROM knowledge_memory_submissions WHERE actor_id=? AND project_id IS NOT NULL").all(access.actorId) as Array<{project_id:string}>).map(row=>row.project_id).filter(id=>projectAllowed(access,id));
     where.push("(project_id IN (SELECT value FROM json_each(?)) OR (project_id IS NULL AND ?=1))");
@@ -184,6 +184,8 @@ export function reviewMemorySubmission(store: KnowledgeStore, access: MemoryAcce
   return store.db.transaction(() => {
     const row = store.db.prepare("SELECT * FROM knowledge_memory_submissions WHERE id=?").get(input.id) as Row | undefined;
     if (!row) throw new Error("Memory submission not found");
+    if (store.db.prepare("SELECT 1 FROM knowledge_memory_topic_sources WHERE submission_id=?").get(input.id))
+      throw new Error("Review this submission in its project topic");
     if (!["pending", "needs_info"].includes(String(row.status))) throw new Error("Memory submission is already reviewed");
     const now = new Date().toISOString(), scope = input.scope ?? row.requested_scope;
     let memoryId: string | null = null;

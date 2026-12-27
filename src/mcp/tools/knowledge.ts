@@ -94,7 +94,8 @@ export function registerKnowledgeTools(context: McpServer | KnowledgeToolsContex
     return { content: [{ type: "text" as const, text }, ...blocks] };
   });
 
-  server.tool("memory_search", "Search human-confirmed Project or general Memory. General Memory requires Product Knowledge access.", {
+  server.tool("memory_search", "Search confirmed Memory by project, business topic, alias or module before design and handoff. Supply exact applicable version and environment when known. Check stage, scope and open questions.", {
+    module:projectContext.shape.module, version:projectContext.shape.version,
     query: z.string().max(4000).optional(), scope: z.enum(["project", "general", "both"]).optional(), projectId: z.string().optional(),
     type: z.enum(CONFIRMED_MEMORY_TYPES).optional(), environment: z.string().optional(),
     limit: z.number().int().min(1).max(100).optional(), offset: z.number().int().min(0).max(1000000).optional(),

@@ -3,6 +3,7 @@ import type { IntentEnvelope } from "./work-session.js";
 import { MigrationController } from "./migration-control.js";
 import { CANDIDATE_CASE_SCOPE_GUARD_SQL } from "./candidate-scope.js";
 import { searchProductBackend } from "./product-backend.js";
+import { confirmedRows, memoryConstraints, memoryMatch } from "./memory-find.js";
 import type { ConfirmedMemoryType } from "./confirmed-memory.js";
 import { createHash, randomUUID } from "crypto";
 import type { KnowledgeStore } from "./store.js";
@@ -171,20 +172,20 @@ function readFactRows(store: KnowledgeStore, request: KnowledgeSearchRequest): A
 function readConfirmedMemoryRows(store: KnowledgeStore, request: KnowledgeSearchRequest): Array<Record<string, unknown>> {
   const requested = request.memoryTypes ?? request.kinds?.filter((kind): kind is "fact" | "decision" | "case" | "pattern" => ["fact", "decision", "case", "pattern"].includes(kind)).map((kind) => kind === "fact" ? "Fact" : kind === "decision" ? "Decision" : kind === "case" ? "Case" : "Pattern") as ConfirmedMemoryType[];
   const params: unknown[] = [request.projectId];
-  const conditions = ["(project_id = ? OR json_extract(scope_json, '$.visibility') IN ('global','organization'))", "status = 'confirmed'"];
-  if (request.environment) { conditions.push("(environment IS NULL OR environment = ?)"); params.push(request.environment); }
+  const conditions = ["(project_id = ? OR (topic_id IS NULL AND json_extract(scope_json, '$.visibility') IN ('global','organization')))"];
+  memoryConstraints({...request,version:request.sampleManagerVersion},conditions,params);
   if (requested?.length) { conditions.push(`memory_type IN (${requested.map(() => "?").join(",")})`); params.push(...requested); }
-  const rows = store.db.prepare(`SELECT * FROM knowledge_confirmed_memories WHERE ${conditions.join(" AND ")} ORDER BY confirmed_at DESC LIMIT ?`).all(...params, Math.max(1, Math.min((request.limit ?? 20) * 5, 100))) as Array<Record<string, unknown>>;
-  const tokens = new Set(tokenize(request.query));
+  conditions.push(memoryMatch(request.query,params,"OR"));
+  const rows = store.db.prepare(`SELECT * FROM ${confirmedRows} WHERE ${conditions.join(" AND ")} ORDER BY confirmed_at DESC LIMIT ?`).all(...params, Math.max(1, Math.min((request.limit ?? 20) * 5, 100))) as Array<Record<string, unknown>>;
   return rows.filter((row) => {
     const sourceProjectId = String(row.project_id ?? "");
     if (sourceProjectId === String(request.projectId)) return true;
     let refs: string[] = [];
     try { const parsed = JSON.parse(String(row.evidence_refs_json ?? "[]")); refs = Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === "string") : []; } catch { return false; }
     return refs.every((evidenceId) => Boolean(store.db.prepare("SELECT 1 FROM knowledge_evidence_acl WHERE evidence_id = ? AND project_id = ?").get(evidenceId, request.projectId)));
-  }).filter((row) => tokenize(`${String(row.title)} ${String(row.statement)} ${String(row.details_json)}`).some((token) => tokens.has(token))).map((row) => ({
-    ...row, id: row.id, kind: "confirmed_memory", title: row.title, body: row.statement, lifecycle: "confirmed", memory_type: row.memory_type,
-    source_locator: `confirmed-memory:${String(row.id)}`, project_id: row.project_id, samplemanager_version: null, solution: null, module: null, environment: row.environment,
+  }).map((row) => ({
+    ...row, id: row.id, kind: "confirmed_memory", title: row.title, body: [row.statement,row.recommendation].filter(Boolean).join(" · "), lifecycle: "confirmed", memory_type: row.memory_type,
+    source_locator: `confirmed-memory:${String(row.id)}`, project_id: row.project_id, samplemanager_version: row.topic_version, solution: null, module: row.topic_module, environment: row.environment,
   }));
 }
 

@@ -115,6 +115,7 @@ export function EngineAssignments({ engine, intake, connections, providers, relo
                 if (memory) setConsent(false);
               }}/>
             {selected?.disabled && <p className="text-sun">{selected.group || "Unavailable"}. Check this model in Models.</p>}
+            {!changed && selected?.needsTest && !selected.disabled && <p className="settings-meta">Current token untested. <Link to="/knowledge/integrated/models">Test in Models</Link></p>}
             {kind === "embedding" && current && changed && <p className="text-sun">This change uses a separate index. Documents may need reindexing.</p>}
             {memory && <label className="settings-check">
               <input type="checkbox" checked={automatic} disabled={busy}
@@ -132,7 +133,7 @@ export function EngineAssignments({ engine, intake, connections, providers, relo
     {error && <p role="alert" className="mt-3 text-sm text-coral">{error}</p>}
     {needsEmbedding && <p role="alert" className="mt-3 text-sm text-sun">Choose an embedding model before starting the knowledge engine.</p>}
     <footer className="settings-footer">
-      <p className="settings-meta">{changes.some(r => r.value && !r.selected?.providerId)
+      <p className="settings-meta">{changes.some(r => r.value && (!r.selected?.providerId || r.selected.needsTest))
         ? "New assignments are tested with synthetic data. Vision uses a color swatch. Provider charges may apply."
         : <Link to="/knowledge/memory">View processing activity</Link>}</p>
       <div className="settings-actions">

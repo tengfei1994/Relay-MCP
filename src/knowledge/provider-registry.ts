@@ -209,17 +209,27 @@ export class ProviderRegistry {
     if (!row) throw new Error("Provider not found");
     if (String(row.status) === "disabled") return { ok: false, errorCode: "provider_disabled" };
     const handle = this.handleFromRow(row);
+    let report: ProviderProbeReport;
     try {
-      const result = await handle.probe();
-      this.markTest(id, { ok: true });
-      this.store.audit({ actorId, action: "knowledge.provider.probe", entityType: "provider", entityId: id, details: { ok: true, latencyMs: result.latencyMs, httpStatus: result.httpStatus, observedDimensions: result.observedDimensions, usage: auditUsage(result.tokenUsage) } });
-      return { ok: true, latencyMs: result.latencyMs, httpStatus: result.httpStatus, observedDimensions: result.observedDimensions, tokenUsage: result.tokenUsage };
+      report = { ok: true, ...await handle.probe() };
     } catch (error) {
-      const errorCode = classifyProviderError(error);
-      this.markTest(id, { ok: false, errorCode });
-      this.store.audit({ actorId, action: "knowledge.provider.probe", entityType: "provider", entityId: id, details: { ok: false, errorCode } });
-      return { ok: false, errorCode };
+      const { httpStatus } = providerErrorAuditDetails(error);
+      report = { ok: false, errorCode: classifyProviderError(error), ...(httpStatus && { httpStatus }) };
     }
+    return this.store.db.transaction(() => {
+      const current = this.row(id);
+      const keys = ["kind", "base_url", "model_id", "index_version", "dimensions", "secret_ref"];
+      // A late response from a previous credential cannot certify its replacement.
+      if (!current || current.status === "disabled" || keys.some(key => current[key] !== row[key])) {
+        report = { ok: false, errorCode: "provider_changed" };
+      } else {
+        this.markTest(id, report);
+      }
+      const { tokenUsage, ...details } = report;
+      this.store.audit({ actorId, action: "knowledge.provider.probe", entityType: "provider", entityId: id,
+        details: { ...details, usage: auditUsage(tokenUsage) } });
+      return report;
+    }).immediate();
   }
 
   /**

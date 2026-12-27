@@ -8,7 +8,7 @@ export interface RuntimeModel {
 
 export interface ModelChoice {
   value: string; label: string; providerId?: string; connectionId?: string; modelId: string;
-  disabled?: boolean; group?: string;
+  disabled?: boolean; group?: string; needsTest?: boolean;
 }
 
 export const engines = [
@@ -73,10 +73,13 @@ export function modelChoices(kind: string, providers: RuntimeModel[], connection
     if (!p && (!model.connectionId || !connections.length)) continue;
     const tested = p && (p.status === "ready" || (kind === "embedding" && p.status === "pending_reindex"))
       && p.lastTestAt && !p.lastErrorCode;
+    // On an assignment, a saved model can be tested on demand after rotation.
+    // A preview without the library must still require a successful Vision test.
+    const needsTest = !!(p && model.connectionId && connections.length && !p.lastTestAt && !p.lastErrorCode);
     const unavailable = model.missing ? "Missing from catalog" : p?.status === "disabled" ? "Disabled"
-      : p && !tested ? "Test required" : undefined;
+      : p && !tested && !needsTest ? "Test required" : undefined;
     choices.push({ value:model.value, label:model.name + "-" + model.modelId, providerId:p?.id,
-      connectionId:model.connectionId, modelId:model.modelId, disabled:!!unavailable, group:unavailable });
+      connectionId:model.connectionId, modelId:model.modelId, disabled:!!unavailable, group:unavailable, needsTest });
   }
   const counts = new Map<string, number>();
   for (const c of choices) counts.set(c.label, (counts.get(c.label) ?? 0) + 1);
@@ -96,7 +99,7 @@ export async function resolveModel(choices: ModelChoice[], value: string, kind: 
   prepare: (id: string, kind: string, modelId: string) => Promise<{ providerId: string }>) {
   const choice = choices.find(c => c.value === value);
   if (!choice || choice.disabled) throw new Error("Choose an available model. The list may have changed.");
-  if (choice.providerId) return choice.providerId;
+  if (choice.providerId && !choice.needsTest) return choice.providerId;
   if (!choice.connectionId) throw new Error("Provider connection missing.");
   return (await prepare(choice.connectionId, kind, choice.modelId)).providerId;
 }

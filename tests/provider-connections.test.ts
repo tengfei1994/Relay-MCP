@@ -189,7 +189,9 @@ test("failed probes, catalog refresh and credential rotation respect active defa
   await assert.rejects(setup.remove(p.id,1), /processing default/);
   state.fail = true;
   await assert.rejects(catalog.prepare(connection.id,"candidate_llm","b",1));
-  await assert.rejects(catalog.refresh(connection.id,1,"bad-new-token"));
+  state.models = state.models.filter(m => m !== p.modelId);
+  await assert.rejects(catalog.refresh(connection.id,1,"limited-new-token"),/original token was kept/);
+  state.models.push(p.modelId);
   state.fail = false;
   state.models.push("new");
   assert.ok((await catalog.refresh(connection.id,1)).models.includes("new"));
@@ -210,6 +212,72 @@ test("failed probes, catalog refresh and credential rotation respect active defa
   state.midProbe = () => store.db.prepare("UPDATE knowledge_provider_connections SET models_json='[]'").run();
   await assert.rejects(catalog.prepare(connection.id,"wiki_llm","b",1), /changed/);
   assert.equal(registry.list().length, 1);
+});
+
+test("provider edits use only the catalog and distinguish repeated credentials from rotation", async t => {
+  const {catalog, registry, store, calls, state, add, secrets} = fixture(t);
+  const c = await add("botcf");
+  const wiki = await catalog.prepare(c.id,"wiki_llm","qwen3.7",1);
+  const mem = await catalog.prepare(c.id,"candidate_llm","qwen3.7",1);
+  const vision = await catalog.prepare(c.id,"vision_llm","qwen3.7",1);
+  const embedding = await catalog.prepare(c.id,"embedding","embed-1",1);
+  const memoryBinding = configureIntake(store,1,{purpose:"candidate_llm",providerId:mem.id,automatic:true});
+  const visionBinding = configureIntake(store,1,{purpose:"vision_llm",providerId:vision.id,automatic:false});
+  const before = registry.list();
+  const start = calls.length;
+  state.fail = true;
+  state.models.push("new-llm");
+  const details = {name:c.name,baseUrl:c.baseUrl};
+  const refreshed = await catalog.edit(c.id,1,{...details,token:"fake-botcf-token"});
+  assert.ok(refreshed.models.includes("new-llm"));
+  assert.deepEqual(intakeBinding(store,"candidate_llm"),memoryBinding);
+  assert.deepEqual(intakeBinding(store,"vision_llm"),visionBinding);
+  assert.deepEqual(registry.list(),before);
+  assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_audit WHERE action='knowledge.connection.rotate'").pluck().get(),0);
+  await catalog.edit(c.id,1,{...details,token:"rotated"});
+  assert.deepEqual(calls.slice(start).map(c=>[c.token,c.model]),[
+    ["Bearer fake-botcf-token",undefined],["Bearer rotated",undefined],
+  ]);
+  assert.equal(secrets(),1);
+  assert.equal(registry.get(wiki.id)?.modelId,wiki.modelId);
+  assert.equal(registry.get(embedding.id)?.indexVersion,embedding.indexVersion);
+  assert.equal(registry.get(embedding.id)?.dimensions,embedding.dimensions);
+  assert.ok(registry.list().every(p=>!p.lastTestAt && !p.lastErrorCode));
+  assert.equal(intakeBinding(store,"candidate_llm").providerId,undefined);
+  assert.equal(intakeBinding(store,"vision_llm").providerId,undefined);
+  assert.throws(()=>configureIntake(store,1,{purpose:"candidate_llm",providerId:mem.id,automatic:true}),/Test/);
+  assert.ok(modelChoices("vision_llm",registry.list(),[]).find(m=>m.providerId===vision.id)?.disabled);
+  const choices = modelChoices("candidate_llm",registry.list(),catalog.list());
+  const value = selectedModel(choices,mem.id);
+  const prepare = async (id:string,kind:string,modelId:string) =>
+    ({providerId:(await catalog.prepare(id,kind as "candidate_llm",modelId,1)).id});
+  await assert.rejects(resolveModel(choices,value,mem.kind,prepare),/502/);
+  assert.equal(registry.get(mem.id)?.lastTestAt,undefined);
+  assert.equal(calls.at(-1)?.token,"Bearer rotated");
+  state.fail = false;
+  assert.equal(await resolveModel(choices,value,mem.kind,prepare),mem.id);
+  assert.ok(registry.get(mem.id)?.lastTestAt);
+});
+
+test("a model test that finishes after credential rotation cannot approve the new credential", async t => {
+  const {catalog, registry, add} = fixture(t);
+  const c = await add("botcf");
+  const p = await catalog.prepare(c.id,"wiki_llm","qwen3.7",1);
+  const send = globalThis.fetch;
+  let start!:()=>void, finish!:()=>void;
+  const started = new Promise<void>(resolve => { start=resolve; });
+  const gate = new Promise<void>(resolve => { finish=resolve; });
+  globalThis.fetch = async (url,options) => {
+    if (String(url).endsWith("/chat/completions")) { start(); await gate; }
+    return send(url,options);
+  };
+  const pending = registry.probe(p.id,1);
+  await started;
+  try { await catalog.refresh(c.id,1,"new-key"); }
+  finally { finish(); }
+  assert.equal((await pending).errorCode,"provider_changed");
+  assert.equal(registry.get(p.id)?.lastTestAt,undefined);
+  assert.ok((await registry.probe(p.id,1)).ok);
 });
 
 test("upgrade keeps each managed token and active binding, including a shared model with two different purposes", async t => {

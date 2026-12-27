@@ -21,7 +21,8 @@ test("provider setup discovers models, tests before saving and persists only enc
     if (mode === "unauthorized") return new Response(token, { status: 401 });
     if (mode === "malformed") return new Response("not json " + token);
     if (mode === "redirect") return new Response(null, { status: 302, headers: { location: "https://other.test" } });
-    if (mode === "models-502" || (mode === "embedding-502" && String(url).endsWith("/embeddings"))) {
+    if (mode === "models-502" || (mode === "embedding-502" && String(url).endsWith("/embeddings"))
+      || (mode === "chat-502" && String(url).endsWith("/chat/completions"))) {
       return new Response("private upstream error " + token, { status: 502, headers: { "x-request-id": "gateway-request-123", "content-type": "text/html" } });
     }
     if (String(url).endsWith("/models")) return Response.json({ data: [{ id: "embed-model", secret: token }, { id: "chat-model" }, { id: "embed-model" }] });
@@ -111,6 +112,27 @@ test("provider setup discovers models, tests before saving and persists only enc
       assert.equal(prepare.statusCode,200,prepare.body);
       assert.deepEqual(Object.keys(prepare.json()),["providerId"]);
       assert.equal(calls.at(-1)?.url,"https://gateway.test/v1/chat/completions");
+      const saved = store.db.prepare("SELECT secret_ref,last_test_at FROM knowledge_provider_configs WHERE id=?");
+      const providerId = prepare.json().providerId;
+      const original = saved.get(providerId) as {secret_ref:string;last_test_at:string};
+      const replace = () => app.inject({method:"PUT",url:path,payload:{...payload,token:replacement}});
+      mode = "unauthorized";
+      assert.equal((await replace()).statusCode,502);
+      assert.deepEqual(saved.get(providerId),original);
+      mode = "chat-502";
+      const previousCalls = calls.length;
+      const edited = await replace();
+      assert.equal(edited.statusCode,200,edited.body);
+      assert.deepEqual(calls.slice(previousCalls).map(c=>[c.method,c.url]),[["GET","https://gateway.test/v1/models"]]);
+      const updated = saved.get(providerId) as {secret_ref:string;last_test_at:string|null};
+      assert.notEqual(updated.secret_ref,original.secret_ref);
+      assert.equal(updated.last_test_at,null);
+      const probe = await app.inject({method:"POST",url:base+"/"+providerId+"/test",payload:{}});
+      assert.equal(probe.json().report.ok,false);
+      assert.equal(probe.json().report.httpStatus,502);
+      assert.equal(calls.at(-1)?.auth,"Bearer "+replacement);
+      assert.doesNotMatch(edited.body+probe.body,/private upstream|fixture-private|managed:\/\//);
+      mode = "ok";
       assert.equal((await app.inject({method:"DELETE",url:path})).statusCode,409);
       assert.equal((await app.inject({method:"DELETE",url:base+"/"+prepare.json().providerId})).statusCode,200);
       assert.equal((await app.inject({method:"DELETE",url:path+"/models",payload:{modelId:model.modelId}})).statusCode,200);

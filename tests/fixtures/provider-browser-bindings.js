@@ -139,4 +139,21 @@ export default async function providerBindings(page, capture) {
   await replace(page, controls);
   await remove(page, controls);
   await diagnostics(page, controls);
+  // Reproduce a healthy discovery endpoint with an unavailable Wiki endpoint.
+  await tab("Providers");
+  await button("Edit",page.locator(".provider-row").filter({has:page.getByText("test",{exact:true})})).click();
+  await form.getByLabel("API token").fill("fixture-test-catalog-only");
+  await button("Save changes", form).click();
+  await page.getByText("Provider updated.").waitFor();
+  await button("Dismiss notification").click();
+  await tab("Engine assignments");
+  if (await combo("Wiki generation").inputValue() !== "test-Qwen3.7") throw Error("Token change lost Wiki assignment");
+  await page.getByText(/Current token untested/).waitFor();
+  await tab("Models");
+  await button("Manage", shared).click();
+  const wikiTest = form.getByText("Wiki generation", {exact:true}).locator("../..");
+  await button("Test",wikiTest).click();
+  await form.getByRole("alert").filter({hasText:"Wiki generation test failed — provider returned HTTP 502"}).waitFor();
+  if ((await form.innerText()).includes("private fixture")) throw Error("Model test leaked gateway details");
+  await shot("provider-502");
 }

@@ -279,6 +279,10 @@ test("same-named reader chapters stay separate across books and modules",t=>{
   ensureWikiDirectoryAssignments(store);
   const distinct=listWikiDirectoryAssignments(store).map(a=>a.displayPath.join("/"));
   assert.equal(new Set(distinct).size,4);
+  write("d",{...chapter,book:"21.1 Docs/User/DS_HTML5"});
+  ensureWikiDirectoryAssignments(store);
+  const physical=listWikiDirectoryAssignments(store).map(a=>a.displayPath.join("/"));
+  assert.equal(new Set(physical).size,4);
 });
 
 test("12-topic chapters preserve scoped owners, edition pairs, source coverage and paused member selections",t=>{
@@ -305,6 +309,34 @@ test("12-topic chapters preserve scoped owners, edition pairs, source coverage a
   for(const id of ["fr","private","other"]) assert.equal(scoped.byId.get("topic-"+id)?.sources.length,1);
   const editions=scoped.byId.get("topic-s0")!;
   assert.ok(editions.sources.some(s=>s.id==="old"));assert.deepEqual(editions.outlinePath,chapter.path);
+});
+
+test("a legacy synthesis alias of one remaining guide does not select the entire new chapter",t=>{
+  const {store,add,chapter,write}=fixture(t);
+  add("a",{title:"Reports overview"});add("old",{title:"Creating a report"});
+  const alias=wikiCatalog(store,{}).byId.get("topic-a")!.topicGroupId;
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='old'");
+  add("b",{title:"Sampling"});
+  write("a",chapter);write("b",chapter);
+  const current=wikiCatalog(store,{});
+  const pending=pendingWikiWork(current,{topicGroupIds:[alias]});
+  assert.equal(pending.topicGroupIds.length,1);
+  assert.equal(pending.guideMembers[pending.topicGroupIds[0]].length,1);
+  write("b",{...chapter,parent:"different"});
+  assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),pending).topicGroupIds,["topic-a"]);
+});
+
+test("an outline article keeps its current location when only the older edition of a moved family is cited",async t=>{
+  const {store,add,chapter,write}=fixture(t);
+  add("a");add("old",{member:"a",version:"21.1"});add("b");
+  write("a",chapter);write("b",chapter);
+  write("old",{...chapter,book:"21.1 Docs/User/DS_HTML5",parent:"former",path:["Legacy"]});
+  const driver=new WikiGenerationService(store,undefined,{chat:async()=>({text:JSON.stringify({sections:[
+    {key:"first",title:"Old",body:"Earlier",kind:"version",productVersion:"21.1",sourceRefs:["old"]},
+    {key:"second",title:"New",body:"Later",kind:"version",productVersion:"21.3",sourceRefs:["b"]},
+  ]})})} as ManagedProviderHandle);
+  await driver.generate({topicGroupId:"topic-a"});
+  assert.deepEqual(listWikiDirectoryAssignments(store)[0].displayPath,["SampleManager",...chapter.path]);
 });
 
 test("large documents split before a combined evidence pass can exceed its budget",t=>{

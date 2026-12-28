@@ -183,6 +183,12 @@ export function groupOutlinePlans(
     }
   }
   if (!joined.length) return plans;
+  // Capture the requested subjects before redirecting legacy aliases,
+  // including the synthesis parent of a formerly single-family guide.
+  for (const [id,targets] of aliases) {
+    if (legacy.has(id) || ![...targets].some(target=>replacement.has(target))) continue;
+    legacy.set(id,new Set([...targets].flatMap(target=>byId.get(target)?.sources.map(source=>source.id) ?? [])));
+  }
   for(const [key,plan] of byId) {
     const next=replacement.get(plan.topicGroupId);
     if(next) byId.set(key,next);

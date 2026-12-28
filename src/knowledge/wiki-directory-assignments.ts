@@ -5,6 +5,7 @@ import { apiTopic, apiTopicPath, guidePath, referencePath } from "./wiki-api-top
 import { readingPaths, wikiSourceContext } from "./wiki-topics.js";
 import { WikiReadConflict, wikiReadEpoch } from "./wiki-access.js";
 import { outlineVolume, readingSection, sharedSection } from "./wiki-outline-plans.js";
+import { wikiCatalog } from "./wiki-plans.js";
 import type { SourceOutline } from "./wiki-source-outline.js";
 
 export const WIKI_DIRECTORY_TAXONOMY_VERSION = 4;
@@ -110,7 +111,7 @@ function scopeWhere(scope: WikiDirectoryScope): { sql: string; params: Array<str
 
 function loadCanonicalRows(store: KnowledgeStore, scope: WikiDirectoryScope): Row[] {
   const where = scopeWhere(scope);
-  const rows = store.db.prepare(`SELECT p.rowid AS __wiki_rowid,p.id,p.page_key,p.external_slug,p.status,p.created_at,p.product_version,p.topic_id,p.title,p.topic_group_id,p.source_refs_json,p.solution,p.module,p.directory_path,p.project_id,p.environment
+  const rows = store.db.prepare(`SELECT p.rowid AS __wiki_rowid,p.id,p.page_key,p.external_slug,p.status,p.created_at,p.product_version,p.topic_id,p.title,p.topic_group_id,p.source_refs_json,p.supported_versions_json,p.solution,p.module,p.directory_path,p.project_id,p.environment
     FROM knowledge_wiki_pages p
     WHERE p.id NOT LIKE 'engine-wiki:%' AND ${where.sql}
     ORDER BY p.updated_at DESC,p.id`).all(...where.params) as Row[];
@@ -124,6 +125,7 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     topicGroupId: text(row.topic_group_id),
     title: String(row.title ?? row.id),
     sourceRefs: parseStrings(row.source_refs_json),
+    versions: parseStrings(row.supported_versions_json),
     solution: cleanLabel(row.solution),
     module: cleanLabel(row.module),
     rawPath: text(row.directory_path),
@@ -208,18 +210,47 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     const path = apiPaths.get(refs[0]);
     return path && refs.every(ref => apiPaths.get(ref)?.join("/") === path.join("/")) ? path : undefined;
   }
-  function officialPath(ids:string[],project:boolean) {
+  const physicalBooks=new Map<string,Set<string>>();
+  const bookKey=(boundary:string,version:string,entry:SourceOutline)=>
+    JSON.stringify([boundary,version,entry.archive,outlineVolume(entry.book),entry.library]);
+  for (const doc of official.values()) {
+    if (!doc.entry) continue;
+    const key=bookKey(doc.boundary,doc.version,doc.entry);
+    if (!physicalBooks.has(key)) physicalBooks.set(key,new Set());
+    physicalBooks.get(key)!.add(doc.entry.book);
+  }
+  const scopedCatalogs=new Map<string,ReturnType<typeof wikiCatalog>>();
+  function officialPath(item:typeof base[number],row:Row) {
+    const ids=item.sourceRefs, project=!!scopeValue(row.project_id);
     if (!withOutline || !ids.length) return;
     const docs=ids.map(id=>official.get(id)!);
     if (docs.some(d=>!d || d.boundary!==docs[0].boundary)) return;
-    const section=sharedSection(docs,d=>d.entry);
+    let section=sharedSection(docs,d=>d.entry);
+    // A chapter can cite the earlier edition of a family that later moved.
+    // Only consult its own live, scoped plan if the citations are incomplete.
+    if (item.topicGroupId?.startsWith("outline:") && (!section || item.versions.some(v=>!docs.some(d=>d.version===v)))) {
+      const scope={projectId:text(row.project_id),environment:text(row.environment)};
+      const key=JSON.stringify(scope);
+      if (!scopedCatalogs.has(key)) scopedCatalogs.set(key,wikiCatalog(store,scope));
+      const plan=scopedCatalogs.get(key)!.byId.get(item.topicGroupId);
+      if (plan?.previousTopics && plan.topicGroupId===item.topicGroupId && ids.every(id=>plan.sources.some(s=>s.id===id))) {
+        const lookup=store.db.prepare("SELECT entry_json FROM knowledge_wiki_source_outline WHERE document_id=?").pluck();
+        section=sharedSection(plan.sources,s=>{
+          const existing=official.get(s.id);
+          if (existing) return existing.entry;
+          const raw=lookup.get(s.id);
+          return typeof raw==="string" ? JSON.parse(raw) as SourceOutline : undefined;
+        });
+      }
+    }
     if (!section) return;
+    const ambiguous=docs.some(d=>d.entry && (physicalBooks.get(bookKey(d.boundary,d.version,d.entry))?.size ?? 0)>1);
     const path=readingSection(section);
     const {language,product}=docs[0];
     if (language && language!=="en") path[0]+=" ("+language+")";
     return {officialPath:[cleanLabel(product),...path].filter((value):value is string=>!!value),officialOrder:section.order,
       officialParent:section.parent,officialLibrary:section.library,
-      officialBoundary:JSON.stringify([project,docs[0].boundary,section.archive,outlineVolume(section.book),section.library])};
+      officialBoundary:JSON.stringify([project,docs[0].boundary,section.archive,ambiguous ? section.book : outlineVolume(section.book),section.library,ambiguous])};
   }
   const candidates = base.map((item,i) => ({
     identityKey: item.identityKey,
@@ -230,7 +261,7 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     solution: item.solution,
     module: item.module,
     apiPath: sharedApiPath(item.sourceRefs),
-    ...officialPath(item.sourceRefs,!!scopeValue(rows[i].project_id)),
+    ...officialPath(item,rows[i]),
   }));
   // A project outline may contain both public and project pages, even
   // pages citing exactly the same document. Qualify at page scope.

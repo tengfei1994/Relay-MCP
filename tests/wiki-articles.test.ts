@@ -158,6 +158,34 @@ test("a queued singleton guide stays separate if its raw topic later gains an AP
   assert.deepEqual(wikiCatalog(store,{}).byId.get(renamed[0].topicGroupId)?.sources.map(s=>s.id),["a"]);
 });
 
+test("a withdrawn guide cannot redirect to another language with the same member ID", t => {
+  const {store,add} = fixture(t);
+  add("en","Reports overview");
+  add("cn","Reports overview","FormDesigner","zh");
+  store.db.exec("UPDATE knowledge_product_documents SET topic_group_id='shared'");
+  const catalog = wikiCatalog(store,{});
+  assert.equal(catalog.plans.length,2);
+  const english = catalog.plans.find(plan=>plan.sources[0].language==="en")!;
+  const queued = enqueueWikiGenerationDetailed(store,{topicGroupIds:[english.topicGroupId]});
+  const payload = store.db.prepare("SELECT payload_json FROM knowledge_ingest_jobs WHERE id=?").pluck().get(queued.job!.id) as string;
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='en'");
+  assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),JSON.parse(payload)).topicGroupIds,[]);
+});
+
+test("a queued guide joining an already processed subject still has work to do", t => {
+  const {store,add} = fixture(t);
+  add("a","Reports overview"); add("b","Creating a report"); add("c","Samples overview");
+  const catalog = wikiCatalog(store,{});
+  const reports = catalog.byId.get("topic-a")!.topicGroupId;
+  const work = pendingWikiWork(catalog,{topicGroupIds:[reports,"topic-c"]});
+  assert.deepEqual(work.topicGroupIds,[reports,"topic-c"]);
+  restoreWikiProgress(work,{inBatchCursor:1,failures:[]});
+  store.db.exec("UPDATE knowledge_documents SET title='Report Settings' WHERE id='c'");
+  const current = wikiCatalog(store,{});
+  assert.equal(current.byId.get(reports)!.memberTopics.length,3);
+  assert.deepEqual(pendingWikiWork(current,work).topicGroupIds,[reports]);
+});
+
 test("an assembly-relative namespace never aliases an external namespace", () => {
   const path = (name:string) => apiTopicPath(apiTopic("help:Lib~"+name+"~Name","Name Property")!,"en","Lab");
   assert.notDeepEqual(path("Lib.Tools.Box"),path("Tools.Box"));
@@ -402,6 +430,12 @@ test("matching API owners in different product modules have separate readers", t
   ensureWikiDirectoryAssignments(store);
   const nodes = wiki.listNavigation(admin).nodes;
   assert.deepEqual(nodes.map(n=>n.label),["Company · qa / Box","Company · qc / Box"]);
+  const visiblePageIds = nodes.map(node=>wiki.listNavigation({...admin,path:node.key}).pages[0].id);
+  store.db.exec("UPDATE knowledge_wiki_pages SET title='Box'");
+  const singletons = wiki.listNavigation({...admin,visiblePageIds});
+  assert.equal(singletons.readingCount,2);
+  assert.deepEqual(singletons.pages,[]);
+  assert.deepEqual(singletons.nodes.map(n=>n.label),["Company · qa / Box","Company · qc / Box"]);
 });
 
 test("large API references preserve every member and keep language, module, assembly and scope separate", t=>{

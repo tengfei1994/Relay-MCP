@@ -662,8 +662,15 @@ export class WikiService {
       // if flattening it would break the parent's assembled chapters.
       const keepChildren = path.length > 0 && direct.length > 1 && direct.every(({row}) =>
         isReadingTopic(row) && row.project_id === direct[0].row.project_id);
+      const apiTitles = new Map<string,number>();
       for (const branch of branches.values()) {
-        if (branch.length === 1 && !keepChildren) { direct.push(branch[0]); continue; }
+        if (branch.length !== 1 || branch[0].row.classification_source !== "api_topic") continue;
+        const title = String(branch[0].row.title);
+        apiTitles.set(title,(apiTitles.get(title) ?? 0)+1);
+      }
+      for (const branch of branches.values()) {
+        const ambiguous = (apiTitles.get(String(branch[0].row.title)) ?? 0) > 1;
+        if (branch.length === 1 && !keepChildren && !ambiguous) { direct.push(branch[0]); continue; }
         const head = branch[0].path;
         let end = depth + 1;
         while (end < head.length && branch.every(item => item.path[end] === head[end])) end++;

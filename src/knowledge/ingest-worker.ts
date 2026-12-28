@@ -365,18 +365,20 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         }
         const topicGroupId = payload.topicGroupIds[nextCursor];
         if (!topicGroupId) break;
+        const attempted = payload.guideMembers?.[topicGroupId] ??
+          (payload.chapterSources && Object.hasOwn(payload.chapterSources,topicGroupId)
+            ? catalog.byId.get(topicGroupId)?.sources.map(source=>source.id) : undefined);
         try {
           const result = await new WikiGenerationService(store).generate({ topicGroupId, projectId: payload.projectId, environment: payload.environment, assertOwner });
           if (!result.skipped) generated.push(result);
-          if (payload.chapterSources && Object.hasOwn(payload.chapterSources,topicGroupId)) {
+          if (Array.isArray(attempted)) {
             const completed = payload.completedChapters ??= {};
-            const sources = catalog.byId.get(topicGroupId)!.sources.map(source=>source.id);
-            completed[topicGroupId] = [...new Set([...(completed[topicGroupId] ?? []), ...sources])];
+            completed[topicGroupId] = [...new Set([...(completed[topicGroupId] ?? []), ...attempted])];
           }
         } catch (error) {
           // An attempted chapter is not proof of source coverage. Record
           // an empty set so later imports may remap pending sources to it.
-          if (payload.chapterSources && Object.hasOwn(payload.chapterSources,topicGroupId)) {
+          if (Array.isArray(attempted)) {
             (payload.completedChapters ??= {})[topicGroupId] ??= [];
           }
           failures.push({ topicGroupId, error: error instanceof Error ? error.message : String(error) });

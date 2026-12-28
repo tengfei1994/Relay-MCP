@@ -16,9 +16,11 @@ export interface ArticlePlan {
   apiType?: string;
   apiParent?: string;
   guideKey?: string;
+  guideMembers?: string[];
 }
 interface Catalog {
   key: string; plans: ArticlePlan[]; byId: Map<string, ArticlePlan>;
+  guideOwners: Map<string,string>;
   resolveIds: (id: string) => string[];
 }
 const catalogs = new WeakMap<KnowledgeStore, Catalog>();
@@ -134,6 +136,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
     contexts.get(row.member)!.add(id);
   }
   const plans: ArticlePlan[] = [], byId = new Map<string, ArticlePlan>();
+  const guideOwners = new Map<string,string>();
   const split = new Map<string, Set<string>>();
   const alias = (from: string, to: string) => {
     if (!split.has(from)) split.set(from,new Set());
@@ -164,6 +167,11 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
       // originally occupied its pre-upgrade synthesis ID.
       const separated = "synthesis:" + digest(["guides",key]).slice(0,32);
       plan.guideKey = separated;
+      // The subject may change on edit. A member is stable only inside its
+      // own language, product, module and public/project access boundary.
+      plan.guideMembers = parts.map(({sources:[row]}) => digest([row.member,row.publicSource,
+        row.language,row.product,row.solution,row.module]).slice(0,32));
+      for (const member of plan.guideMembers) guideOwners.set(member,topicGroupId);
       if (separated !== topicGroupId) alias(separated,topicGroupId);
       if (single && !moved.has(key)) alias(parent,topicGroupId);
     }
@@ -197,7 +205,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
     }
     return [id];
   };
-  const catalog = { key, plans, byId, resolveIds };
+  const catalog = { key, plans, byId, resolveIds, guideOwners };
   // A transaction can roll back the epoch along with its source changes.
   if (!store.db.inTransaction) catalogs.set(store, catalog);
   return catalog;
@@ -217,11 +225,13 @@ export function restoreWikiProgress(payload: Record<string,unknown>, value: unkn
   const start = Number(payload.cursor ?? 0);
   if (!Array.isArray(payload.topicGroupIds) || !Number.isInteger(end) || end <= start || end > payload.topicGroupIds.length) return;
   const saved = payload.chapterSources as Record<string,string[]> | undefined;
+  const guides = payload.guideMembers as Record<string,string[]> | undefined;
   const failed = new Set((Array.isArray(result.failures) ? result.failures : []).map(f=>f?.topicGroupId));
   const covered = (payload.completedChapters ??= {}) as Record<string,string[]>;
   for (const id of payload.topicGroupIds.slice(start,end)) {
-    if (!saved || !Object.hasOwn(saved,id)) continue;
-    const sources = failed.has(id) ? [] : saved[id];
+    const attempted = saved?.[id] ?? guides?.[id];
+    if (!Array.isArray(attempted)) continue;
+    const sources = failed.has(id) ? [] : attempted;
     covered[id] = [...new Set([...(covered[id] ?? []), ...sources])];
   }
   payload.cursor = end;
@@ -294,10 +304,10 @@ export function pendingWikiWork(catalog: Catalog, payload: {
     if (guide) {
       // A title edit can move one or all original members to a new subject.
       // Never let a shared member alias widen a guide request to an API.
-      const members = originalMembers && Object.hasOwn(originalMembers,id) ? originalMembers[id] : [id];
-      for (const member of members) for (const current of catalog.resolveIds(member)) {
-        const candidate = catalog.byId.get(current);
-        if (candidate?.guideKey && candidate.memberTopics.includes(member)) targets.add(current);
+      const members = originalMembers && Object.hasOwn(originalMembers,id) ? originalMembers[id] : [];
+      for (const member of members) {
+        const current = catalog.guideOwners.get(member);
+        if (current) targets.add(current);
       }
     }
     for (const target of targets) {
@@ -308,11 +318,13 @@ export function pendingWikiWork(catalog: Catalog, payload: {
       if (!plan?.apiType) {
         // A guide-only job must never expand into API siblings if its
         // canonical ID temporarily reverts to the old shared digest.
-        if (plan?.guideKey) {
-          guideKeys.set(target,plan.guideKey);
-          if (plan.memberTopics.length > 1 || plan.memberTopics[0] !== target) guideMembers.set(target,plan.memberTopics);
-        }
-        add(target);
+        if (plan?.guideKey && plan.guideMembers) {
+          for (const member of plan.guideMembers) add(target,member);
+          if (pending.has(target)) {
+            guideKeys.set(target,plan.guideKey);
+            guideMembers.set(target,plan.guideMembers);
+          }
+        } else add(target);
         continue;
       }
       const member = plan.memberTopics.includes(requested);

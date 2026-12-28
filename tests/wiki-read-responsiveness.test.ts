@@ -161,6 +161,15 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
     assert.equal(response.status, 200);
     assert.doesNotMatch(await response.text(), /withdrawn text/);
   });
+  await t.test("in-place redaction invalidates article bodies and sections", async () => {
+    const url = outline + "?path=Guides%2FGroup%204&view=reader";
+    onSnapshot = () => store.db.exec(`
+      UPDATE knowledge_wiki_pages SET body='corrected' WHERE id='p24';
+      UPDATE knowledge_wiki_sections SET body='redacted' WHERE page_id='p24';`);
+    const result = await (await fetch(url, {headers})).json() as any;
+    assert.equal(result.articles[0].body, "corrected");
+    assert.equal(result.articles[0].sections[0].body, "redacted");
+  });
   await t.test("a concurrent directory repair supersedes the worker's old plan", async () => {
     store.db.exec("UPDATE knowledge_wiki_directory_assignments SET taxonomy_version=2 WHERE page_id='p24'");
     spy.mock.resetCalls();

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createTwoFilesPatch } from "diff";
 import { scanCandidateContent } from "./candidate-insight.js";
 import type { KnowledgeStore } from "./store.js";
-import { wikiSourcesVisible } from "./wiki-access.js";
+import { wikiSourceVisible, type WikiAccessSnapshot } from "./wiki-access.js";
 import type { WikiPage, WikiPageListQuery, WikiPageRevision, WikiPageStatus } from "./wiki.js";
 import { canonicalWikiRow, isCanonicalWikiRow } from "./wiki-identity.js";
 
@@ -149,23 +149,35 @@ export class EngineWikiService {
   }
   /** Remote pages can add citations absent from the local Wiki mapping.
    * Revalidate even off-window sources that contributed to a merged total. */
-  assertListSources(items: Array<Scope & { sourceRefs: string[] }>, canProduct: boolean): void {
+  assertListSources(items: Array<Scope & { sourceRefs: string[]; status: WikiPageStatus }>, canProduct: boolean, access: WikiAccessSnapshot): void {
+    for (const item of items) {
+      if (item.status !== "published" && !(item.projectId ? access.projectReview : access.globalReview))
+        throw new Error("Wiki page is not published");
+    }
     const ids = [...new Set(items.flatMap(item => item.sourceRefs))];
     if (!ids.length) return;
-    const rows = this.store.db.prepare(`SELECT id,status,upstream_verified_at,external_knowledge_base_id,project_id,
-      environment,product_version,topic_id,solution,module FROM knowledge_weknora_documents
-      WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)) as Row[];
+    // Hydration has normalized all references to engine IDs. Resolve their
+    // local or migrated permissions in one indexed query for the whole list.
+    const rows = this.store.db.prepare(`SELECT w.id,w.status,w.upstream_verified_at,w.external_knowledge_base_id,
+      w.project_id,w.environment,w.product_version,w.topic_id,w.solution,w.module,c.classification,
+      CASE WHEN d.id IS NULL THEN 'approved' ELSE d.lifecycle END AS lifecycle,
+      CASE WHEN d.id IS NULL THEN w.project_id ELSE COALESCE(d.project_id,
+        (SELECT s.source_project_id FROM knowledge_scope_bindings s WHERE s.document_id=d.id
+          AND s.source_project_id IS NOT NULL ORDER BY s.updated_at DESC LIMIT 1)) END AS source_project_id
+      FROM knowledge_weknora_documents w
+      LEFT JOIN knowledge_documents d ON d.id=COALESCE(
+        (SELECT id FROM knowledge_documents WHERE id=w.id AND kind='product_document'),
+        (SELECT m.local_document_id FROM knowledge_migration_documents m
+          JOIN knowledge_documents mapped ON mapped.id=m.local_document_id
+          WHERE m.document_id=w.id ORDER BY (m.status='published') DESC LIMIT 1))
+      LEFT JOIN knowledge_product_classifications c ON c.document_id=COALESCE(d.id,w.id)
+      WHERE w.id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)) as Row[];
     const loaded = new Map(rows.map(row => [String(row.id), row]));
-    const byProject = new Map<string | undefined, Set<string>>();
     for (const item of items) {
-      this.sources(item.sourceRefs, item, false, loaded);
-      const refs = byProject.get(item.projectId) ?? new Set<string>();
-      for (const ref of item.sourceRefs) refs.add(ref);
-      byProject.set(item.projectId, refs);
-    }
-    for (const [projectId, refs] of byProject) {
-      if (!wikiSourcesVisible(this.store, [...refs], projectId, canProduct))
-        throw new WikiSourceError("Wiki source access changed");
+      for (const { row } of this.sources(item.sourceRefs, item, false, loaded)) {
+        if (!wikiSourceVisible({ ...row, project_id: row.source_project_id }, item.projectId, canProduct))
+          throw new WikiSourceError("Wiki source access changed");
+      }
     }
   }
   private hydrate(row: Row, remote: Row, actorId: number, isAdmin = false): EngineWikiPage {

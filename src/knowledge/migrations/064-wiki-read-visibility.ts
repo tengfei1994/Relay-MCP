@@ -72,26 +72,28 @@ END;
 CREATE TRIGGER wiki_read_refs_delete AFTER DELETE ON knowledge_wiki_pages BEGIN
   DELETE FROM knowledge_wiki_read_refs WHERE page_id=OLD.id;
 END;
-${watch("wiki_pages", ["id","project_id","environment","status","current_revision","source_refs_json","topic_group_id",
-    "title","topic_id","product_version","supported_versions_json","directory_path","solution","module","generation_status","created_by"],
+${watch("wiki_pages", ["id","page_key","project_id","environment","status","current_revision","source_refs_json","topic_group_id",
+    "title","body","topic_id","product_version","supported_versions_json","directory_path","solution","module","generation_status",
+    "generation_fingerprint","created_by","created_at","updated_at","published_at","deprecated_at","external_slug"],
   rows => rows.map(row => bump(`VALUES(${scope(row)},1)`)).join("\n"))}
-${watch("wiki_article_revisions", ["page_id","revision","member_topics_json"],
+${watch("wiki_article_revisions", ["page_id","revision","member_topics_json","layout_json","sections_json"],
   rows => bumpPages(rows.map(row => `SELECT ${row}.page_id`).join(" UNION ")))}
 ${watch("wiki_page_revisions", ["page_id","revision","author_id"],
   rows => bumpPages(rows.map(row => `SELECT ${row}.page_id`).join(" UNION ")))}
 ${watch("wiki_directory_assignments", ["scope_project_id","scope_environment","identity_key","page_id","topic_group_id",
     "display_path","directory_context","raw_path","classification_source","taxonomy_version"],
   rows => rows.map(row => bump(`VALUES(${row}.scope_project_id,${row}.scope_environment,1)`)).join("\n"))}
-${watch("wiki_sections", ["id","page_id","product_version"],
+${watch("wiki_sections", ["id","page_id","product_version","section_key","section_kind","title","body","sort_order","current_revision"],
   rows => bumpPages(rows.map(row => `SELECT ${row}.page_id`).join(" UNION ")))}
-${watch("wiki_section_citations", ["section_id","document_id"],
+${watch("wiki_section_citations", ["id","section_id","document_id","external_document_id","chunk_id","product_version","quote_hash","created_at"],
   rows => bumpPages(`SELECT page_id FROM knowledge_wiki_sections WHERE id IN (${rows.map(row => row + ".section_id").join(",")})`))}
 ${Object.entries({
   documents: ["id","kind","lifecycle","project_id"],
   product_classifications: ["document_id","classification"],
   scope_bindings: ["document_id","source_project_id","updated_at"],
   migration_documents: ["document_id","local_document_id","status"],
-  weknora_documents: ["id","external_document_id","project_id","status","upstream_verified_at"],
+  weknora_documents: ["id","external_document_id","project_id","environment","external_knowledge_base_id","status","upstream_verified_at",
+    "product_version","topic_id","solution","module"],
 }).map(([table, columns]) => watch(table, columns, rows => {
   const ids = table === "weknora_documents" ? ["id","external_document_id"] : [columns[0]];
   return bumpSource(rows.flatMap(row => ids.map(id => `SELECT ${row}.${id}`)).join(" UNION "));

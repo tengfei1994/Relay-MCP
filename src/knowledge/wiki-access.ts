@@ -32,14 +32,16 @@ function sourceLookup(store: KnowledgeStore) {
   };
 }
 
+export function wikiSourceVisible(source: Row, pageProjectId: string | undefined, canReadProduct: boolean): boolean {
+  if (canReadProduct && source.classification === "product" && ["approved", "verified"].includes(String(source.lifecycle))) return true;
+  return Boolean(pageProjectId && String(source.project_id ?? "") === pageProjectId && source.classification !== "product");
+}
+
 /** Validate each source independently; a page cannot widen its sources' visibility. */
 function sourcesVisible(lookup: ReturnType<typeof sourceLookup>, refs: string[], pageProjectId: string | undefined, canReadProduct: boolean): boolean {
   for (const ref of new Set(refs)) {
     const source = lookup(ref);
-    if (!source) return false;
-    if (canReadProduct && source.classification === "product" && ["approved", "verified"].includes(String(source.lifecycle))) continue;
-    if (pageProjectId && String(source.project_id ?? "") === pageProjectId && source.classification !== "product") continue;
-    return false;
+    if (!source || !wikiSourceVisible(source, pageProjectId, canReadProduct)) return false;
   }
   return true;
 }
@@ -93,10 +95,11 @@ export function wikiAccessSnapshot(store: KnowledgeStore, input: WikiPageListQue
 }
 export type WikiAccessSnapshot = ReturnType<typeof wikiAccessSnapshot>;
 
-/** Recheck just the returned window after the worker and any engine pagination.
- * A provider can supply additional refs, including citations absent from the
- * local page. Check both sets against the same fresh document cache. */
-export function assertWikiWindowAccess(store: KnowledgeStore, input: WikiPageListQuery, canProduct: boolean, items: WikiPageSummary[], snapshot: WikiAccessSnapshot, validateEngine?: (canProduct: boolean) => void) {
+export type ValidateWikiEngine = (canProduct: boolean, access: WikiAccessSnapshot) => void;
+
+/** Validate the outline epoch and all retained remote dependencies, then
+ * check the returned window against current page and source permissions. */
+export function assertWikiWindowAccess(store: KnowledgeStore, input: WikiPageListQuery, canProduct: boolean, items: WikiPageSummary[], snapshot: WikiAccessSnapshot, validateEngine?: ValidateWikiEngine) {
   const { projectId, environment } = input;
   store.db.transaction(() => {
     const current = wikiAccessSnapshot(store, input, canProduct);
@@ -104,7 +107,7 @@ export function assertWikiWindowAccess(store: KnowledgeStore, input: WikiPageLis
         (snapshot.projectReview && !current.projectReview)) throw new Error("Wiki draft access changed");
     if (snapshot.epoch !== current.epoch)
       throw new WikiReadConflict("Wiki visibility changed. Refresh the page.");
-    validateEngine?.(canProduct);
+    validateEngine?.(canProduct, current);
     if (!items.length) return;
     const rows = store.db.prepare(`SELECT id,project_id,environment,status,current_revision,source_refs_json
       FROM knowledge_wiki_pages WHERE id IN (SELECT value FROM json_each(?))`)

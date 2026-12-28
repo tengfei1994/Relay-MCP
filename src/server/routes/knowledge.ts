@@ -60,7 +60,7 @@ import { matchesCatalogText, publicSourceLocation } from "../../knowledge/source
 import { enqueueCandidateInsight, getCandidateInsightJob } from "../../knowledge/candidate-worker.js";
 import { WIKI_PAGE_STATUSES } from "../../knowledge/wiki.js";
 import type { WikiRead, WikiSnapshot } from "../wiki-read.js";
-import { assertWikiWindowAccess, type WikiAccessSnapshot, WikiReadConflict, wikiReadEpoch, wikiPageVisible, wikiRevisionVisible, wikiSourcesVisible } from "../../knowledge/wiki-access.js";
+import { assertWikiWindowAccess, type ValidateWikiEngine, type WikiAccessSnapshot, WikiReadConflict, wikiReadEpoch, wikiPageVisible, wikiRevisionVisible, wikiSourcesVisible } from "../../knowledge/wiki-access.js";
 import { WeKnoraError } from "../../knowledge/weknora.js";
 import { WeKnoraIngestor } from "../../knowledge/weknora-ingest.js";
 import {
@@ -2266,7 +2266,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
         limit: parseBoundedInt(query.limit, 50, 1, 200), offset: parseBoundedInt(query.offset, 0, 0, 1_000_000),
       };
       let access: WikiAccessSnapshot | undefined;
-      let validateEngine: ((canProduct: boolean) => void) | undefined;
+      let validateEngine: ValidateWikiEngine | undefined;
       const result = await activeWikiService(store).list(input, async merge => {
         const snapshot = await wikiRead(read.signal, store, { kind: "list", input, canProduct, merge });
         if (!("local" in snapshot)) throw new Error("Invalid Wiki list result");

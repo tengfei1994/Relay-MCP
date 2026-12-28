@@ -6,7 +6,7 @@ type Row = Record<string, unknown>;
 
 // Reuse statements only during one read. Page and document access must be
 // evaluated again on the next request, even for the same user and project.
-function sourceLookup(store: KnowledgeStore) {
+function sourceLookup(store: KnowledgeStore, publicIds?: Set<string>) {
   const local = store.db.prepare(`SELECT d.id,COALESCE(d.project_id,(SELECT s.source_project_id FROM knowledge_scope_bindings s WHERE s.document_id=d.id AND s.source_project_id IS NOT NULL ORDER BY s.updated_at DESC LIMIT 1)) AS project_id,d.lifecycle,c.classification FROM knowledge_documents d
     LEFT JOIN knowledge_product_classifications c ON c.document_id=d.id WHERE d.id=? AND d.kind='product_document'`);
   const cache = new Map<string, Row | undefined>();
@@ -26,7 +26,9 @@ function sourceLookup(store: KnowledgeStore) {
     const classification = classificationById.get(engine.id) as Row | undefined;
     return { project_id: engine.project_id, lifecycle: "approved", classification: classification?.classification };
   };
+  const approvedProduct = { classification:"product", lifecycle:"approved" };
   return (ref: string) => {
+    if (publicIds?.has(ref)) return approvedProduct;
     if (!cache.has(ref)) cache.set(ref, lookup(ref));
     return cache.get(ref);
   };
@@ -77,7 +79,22 @@ export function wikiPageVisible(store: KnowledgeStore, row: Row, canReadProduct:
 
 export function visibleWikiPageIds(store: KnowledgeStore, canReadProduct: boolean, projectId?: string): string[] {
   const rows = store.db.prepare("SELECT id,project_id,source_refs_json FROM knowledge_wiki_pages WHERE project_id IS NULL OR project_id='' OR project_id=?").all(projectId ?? null) as Row[];
-  return rows.filter(pageVisibility(store, canReadProduct, projectId)).map(row => String(row.id));
+  // Resolve approved public IDs from covering indexes in one pass instead
+  // of fetching thousands of large document rows and scope bindings.
+  // Everything else still goes through the exact project/engine checks.
+  const refs = new Set<string>();
+  if (canReadProduct && rows.length >= 256) for (const row of rows) {
+    let ids:unknown;
+    try { ids = JSON.parse(String(row.source_refs_json ?? "[]")); } catch { continue; }
+    if (Array.isArray(ids)) for (const id of ids) if (typeof id === "string") refs.add(id);
+  }
+  const publicIds = refs.size >= 256 ? new Set(store.db.prepare(`
+    SELECT d.id FROM json_each(?) j
+    CROSS JOIN knowledge_documents d INDEXED BY idx_wiki_source_documents ON d.id=j.value
+    CROSS JOIN knowledge_product_classifications c INDEXED BY idx_wiki_source_class ON c.document_id=d.id
+    WHERE d.kind='product_document' AND d.lifecycle IN ('approved','verified') AND c.classification='product'`)
+    .pluck().all(JSON.stringify([...refs])) as string[]) : undefined;
+  return rows.filter(pageVisibility(store, canReadProduct, projectId, sourceLookup(store, publicIds))).map(row => String(row.id));
 }
 
 export class WikiReadConflict extends Error {}

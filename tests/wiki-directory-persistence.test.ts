@@ -42,6 +42,52 @@ test("reading paths group equivalent guide layouts, localized actions and compon
   assert.deepEqual(paths[7], ["SampleManager"]);
 });
 
+test("related guide areas share one business category without adding a single-child wrapper", () => {
+  const entries = ["Sample","Batch","Instrument"].flatMap(area=>["Overview","Setup"].map(action=>({
+    identityKey: area+action,pageId:area+action,title:area+" "+action,rawPath:"SampleManager/User/"+area+"/"+area+" "+action,
+  })));
+  const result = classifyWikiDirectory(entries);
+  assert.deepEqual(result.get("SampleOverview")?.displayPath,["SampleManager","Sample management","Sample"]);
+  assert.deepEqual(result.get("BatchSetup")?.displayPath,["SampleManager","Sample management","Batch"]);
+  assert.deepEqual(result.get("InstrumentSetup")?.displayPath,["SampleManager","Instrument"]);
+});
+
+test("a standalone reference library still groups related functions", () => {
+  const entries = ["IsApril() Expression Function","IsMay() Expression Function"].map(title=>({
+    identityKey:title,pageId:title,title,rawPath:"SampleManager/VGL/"+title,
+  }));
+  const groups = classifyWikiDirectory(entries);
+  for (const row of entries) assert.deepEqual(groups.get(row.identityKey)?.displayPath,["SampleManager","VGL","Dates and times"]);
+});
+
+test("a common parent with its own chapters stays readable alongside its child topics", t => {
+  const root = mkdtempSync(join(tmpdir(),"wiki-parent-reader-"));
+  const store = createKnowledgeStore({dbPath:join(root,"knowledge.db")});
+  t.after(()=>{ store.close(); cleanup(root); });
+  const wiki = new WikiService(store);
+  const actor = {actorId:7,isAdmin:true};
+  for (const title of ["Intro","Setup","Trim","Match"]) {
+    wiki.create({...actor,pageKey:"guides/"+title,title,body:"Read "+title,reason:"test",solution:"Guides",module:"VGL"});
+  }
+  store.db.exec(`UPDATE knowledge_wiki_directory_assignments SET classification_source='reading_topic',
+    display_path=CASE WHEN page_id IN (SELECT id FROM knowledge_wiki_pages WHERE title IN ('Trim','Match'))
+      THEN 'Guides/VGL/Text' ELSE 'Guides/VGL' END`);
+  const start = wiki.listNavigation(actor);
+  assert.equal(start.readingCount,2);
+  assert.deepEqual(start.nodes.map(n=>n.key),["Guides/VGL"]);
+  const parent = wiki.listNavigation({...actor,path:start.nodes[0].key,readTopic:true});
+  assert.equal(parent.readingCount,2);
+  assert.deepEqual(parent.articles?.map(p=>p.body).sort(),["Read Intro","Read Setup"]);
+  assert.deepEqual(parent.nodes.map(n=>n.key),["Guides/VGL/Text"]);
+  store.db.exec("UPDATE knowledge_wiki_pages SET product_version=CASE WHEN title='Match' THEN '20' ELSE '21' END");
+  const filtered = wiki.listNavigation({...actor,path:"Guides/VGL",readTopic:true,productVersion:"21"});
+  assert.equal(filtered.readingCount,2);
+  assert.equal(filtered.articles?.length,2);
+  assert.equal(filtered.nodes[0].count,1);
+  const child = wiki.listNavigation({...actor,path:filtered.nodes[0].key,readTopic:true,productVersion:"21"});
+  assert.equal(child.articles?.[0].title,"Trim");
+});
+
 test("upgrade compacts a populated v2 directory, pages topics in reading order and retains individual article identities", t => {
   const root = mkdtempSync(join(tmpdir(), "relay-wiki-reader-"));
   const store = createKnowledgeStore({ dbPath: join(root, "knowledge.db") });
@@ -108,7 +154,7 @@ test("directory backfill replaces legacy raw paths with the normalized source hi
     const assignment = listWikiDirectoryAssignments(store, {}).find((item) => item.pageId === "aqc-page");
     assert.deepEqual(assignment?.displayPath, []);
     assert.equal(assignment?.rawPath, "SampleManager/Dev/Form Designer/AqcChart/AqcChartParameters/Properties/AqcChartParameters Property");
-    assert.equal(assignment?.taxonomyVersion, 3);
+  assert.equal(assignment?.taxonomyVersion, 4);
   } finally {
     store.close();
     cleanup(root);

@@ -139,6 +139,7 @@ export interface WikiNavigationNode {
   count: number;
   pageCount: number;
   hasChildren: boolean;
+  readingCount: number;
 }
 
 export interface WikiNavigationResult {
@@ -148,6 +149,7 @@ export interface WikiNavigationResult {
   articles?: WikiPage[];
   total: number;
   descendantTotal: number;
+  readingCount: number;
   versions: string[];
   limit: number;
   offset: number;
@@ -158,12 +160,14 @@ function directorySegments(value: unknown): string[] {
   return String(value ?? "").split(/[\\/]+/).map((part) => part.trim()).filter(Boolean);
 }
 
-function sameDirectoryPath(left: string[], right: string[]): boolean {
-  return left.length === right.length && left.every((part, index) => part.toLocaleLowerCase() === right[index]?.toLocaleLowerCase());
-}
+export type WikiOutlineLevel = Pick<WikiNavigationResult, "path" | "nodes" | "descendantTotal" | "readingCount" | "versions" | "search"> & {
+  ids: string[];
+  readable: boolean;
+};
+export type WikiOutlineIndex = Map<string, WikiOutlineLevel>;
 
-function isDirectoryDescendant(path: string[], parent: string[]): boolean {
-  return path.length > parent.length && parent.every((part, index) => path[index]?.toLocaleLowerCase() === part.toLocaleLowerCase());
+function isReadingTopic(row: Record<string,unknown>) {
+  return row.classification_source === "reading_topic" || row.classification_source === "api_topic";
 }
 
 function pageFromRow(row: Record<string, unknown>, duplicateOf?: string): WikiPage {
@@ -538,14 +542,15 @@ export class WikiService {
    * window when a reader requests the assembled topic.
    */
   listNavigation(input: WikiNavigationQuery): WikiNavigationResult {
-    const limit = Math.max(1, Math.min(input.readTopic ? 8 : 100, Math.trunc(input.limit ?? 50)));
-    const offset = Math.max(0, Math.trunc(input.offset ?? 0));
+    const index = this.navigationIndex(input,false);
+    return this.navigationWindow(input, index.get(directorySegments(input.path).join("/"))!);
+  }
+
+  navigationIndex(input: WikiNavigationQuery, reuse = true): WikiOutlineIndex {
     const projectId = optionalText(input.projectId, 200);
     const environment = optionalText(input.environment, 200);
     if (projectId) this.assertReader(input.actorId, projectId, "published", input.isAdmin, environment);
     const parentPath = directorySegments(input.path);
-    const parent = parentPath.join("/");
-    const escapedParent = parent.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
     const environmentSql = this.hasEnvironmentColumn() ? "p.environment" : "NULL";
     const where: string[] = [
       "p.id NOT LIKE 'engine-wiki:%'",
@@ -560,13 +565,6 @@ export class WikiService {
       scopeProject: projectId ?? "",
       scopeEnvironment: environment ?? "",
     };
-    if (parent) {
-      // A merged article can live outside an old draft's directory. Include
-      // visible replacements in the coverage check before narrowing the path.
-      where.push("(a.display_path=@directoryPath OR a.display_path LIKE @directoryPrefix ESCAPE '\\' OR p.topic_group_id LIKE 'synthesis:%')");
-      params.directoryPath = parent;
-      params.directoryPrefix = escapedParent + "/%";
-    }
     if (input.visiblePageIds) { where.push("p.id IN (SELECT value FROM json_each(@visiblePageIds))"); params.visiblePageIds = JSON.stringify(input.visiblePageIds); }
     if (projectId) {
       where.push(`(
@@ -623,91 +621,156 @@ export class WikiService {
       where.push("(LOWER(p.title) LIKE @search ESCAPE '\\' OR LOWER(p.body) LIKE @search ESCAPE '\\')");
       params.search = `%${escaped.toLocaleLowerCase()}%`;
     }
-    const summaryColumns = [
-      "p.id", "p.page_key", "p.title", "p.status", "p.project_id", environmentSql + " AS environment",
-      "p.product_version", "p.topic_id", "p.topic_group_id", "p.solution", "p.module",
-      "p.source_refs_json", "p.supported_versions_json", "p.generation_status", "p.generation_fingerprint",
-      "p.current_revision", "p.created_by", "p.created_at", "p.updated_at", "p.published_at", "p.deprecated_at",
-      "a.display_path AS directory_path", "a.directory_context", "a.classification_source",
-    ].join(",");
-    const rows = this.store.db.prepare(`SELECT ${summaryColumns}
+    // Only retain ordering keys and IDs in the index. Bodies, source details
+    // and full summaries are fetched for the requested window below.
+    const rows = this.store.db.prepare(`SELECT p.id,p.title,p.product_version,p.supported_versions_json,
+        p.project_id,a.display_path AS directory_path,a.classification_source
       FROM knowledge_wiki_directory_assignments a
       JOIN knowledge_wiki_pages p ON p.id=a.page_id
-      WHERE ${where.join("\n AND ")}
-      ORDER BY a.display_path,p.title,p.id`).all(params) as Array<Record<string, unknown>>;
-    const uniqueRows = withoutCoveredDrafts(this.store, [...new Map(rows.map((row) => [String(row.id), row])).values()])
-      .filter(row => !parent || row.directory_path === parent || String(row.directory_path).startsWith(parent + "/"));
-    const versions = [...new Set(uniqueRows.flatMap((row) => [
-      String(row.product_version ?? "").trim(),
-      ...parseStrings(row.supported_versions_json),
-    ].filter(Boolean)))].sort();
-    // Compact after access and version checks, before paging. Never make a
-    // reader open a folder for a single result, or walk an empty chain.
-    const entries = uniqueRows.map(row => ({ row, path: directorySegments(row.directory_path) }));
-    const firstPath = entries[0]?.path ?? [];
-    let branchDepth = parentPath.length;
-    // A single product or area with several subjects is the library itself.
-    // Retain full path keys even when the outline starts at its first fork.
-    if (!term && !parentPath.length) {
-      while (branchDepth < firstPath.length && entries.every(item => item.path[branchDepth] === firstPath[branchDepth])) branchDepth++;
-      if (entries.every(item => item.path.length === branchDepth && item.row.classification_source === "reading_topic")) branchDepth = 0;
-    }
-    const branches = new Map<string, typeof entries>();
-    const pageRows: Record<string, unknown>[] = [];
-    for (const { row, path } of entries) {
-      if (term || path.length === branchDepth) {
-        pageRows.push(row);
-        continue;
+      WHERE ${where.join("\n AND ")}`).all(params) as Array<Record<string, unknown>>;
+    const visible = withoutCoveredDrafts(this.store, rows);
+    // A replacement article can live outside the requested branch. Narrow
+    // only after the full visibility and coverage check, before sorting or
+    // allocating the remaining levels of an uncached outline.
+    let scoped = parentPath.length > 0 && (!reuse || !!term || visible.length > 100_000);
+    if (!scoped && parentPath.length && visible.length > 5_000) {
+      const paths = new Set<string>();
+      for (const row of visible) {
+        const path = String(row.directory_path ?? "");
+        if (paths.has(path)) continue;
+        for (let prefix=path; prefix && !paths.has(prefix); prefix=prefix.slice(0,Math.max(0,prefix.lastIndexOf("/"))))
+          paths.add(prefix);
+        if (paths.size >= 10_000) { scoped = true; break; }
       }
-      if (!isDirectoryDescendant(path, parentPath)) continue;
-      const key = path[branchDepth];
-      const branch = branches.get(key) ?? [];
-      branch.push({ path, row });
-      branches.set(key, branch);
     }
-    const nodes: WikiNavigationNode[] = [];
-    for (const branch of branches.values()) {
-      if (branch.length === 1) {
-        pageRows.push(branch[0].row);
-        continue;
-      }
-      const first = branch[0].path;
-      let depth = branchDepth + 1;
-      while (depth < first.length && branch.every(item => item.path[depth] === first[depth])) depth++;
-      const path = first.slice(0, depth);
-      const pageCount = branch.filter(item => item.path.length === depth).length;
-      nodes.push({ key: path.join("/"), path, label: path[depth - 1], count: branch.length, pageCount, hasChildren: pageCount < branch.length });
-    }
-    const topic = parentPath.at(-1) ?? "";
+    const selected = scoped ? visible.filter(row=>{
+      const path = directorySegments(row.directory_path);
+      return parentPath.every((part,i)=>path[i]===part);
+    }) : visible;
+    const entries = selected.map(row => ({row, path: directorySegments(row.directory_path),
+      versions: [String(row.product_version ?? "").trim(), ...parseStrings(row.supported_versions_json)].filter(Boolean),
+    }));
+    const levels: WikiOutlineIndex = new Map();
     const titles = new Intl.Collator(undefined, { numeric: true });
-    const uniquePages = pageRows.sort((left, right) =>
-      readingOrder(String(left.title), topic) - readingOrder(String(right.title), topic) ||
-      titles.compare(String(left.title), String(right.title)) || String(left.id).localeCompare(String(right.id)));
-    const selected = uniquePages.slice(offset, offset + limit).map((row) => {
+    const work = [{path: scoped ? parentPath : [], items: entries}];
+    while (work.length) {
+      const {path, items} = work.pop()!;
+      if (levels.has(path.join("/"))) continue;
+      const firstPath = items[0]?.path ?? [];
+      let depth = path.length;
+      if (!term && !depth) {
+        while (depth < firstPath.length && items.every(item => item.path[depth] === firstPath[depth])) depth++;
+        const shared = items.filter(item => item.path.length === depth);
+        if (shared.length > 1 && shared.every(item => isReadingTopic(item.row) &&
+            (item.row.project_id || "") === (shared[0].row.project_id || ""))) depth = 0;
+      }
+      const branches = new Map<string, typeof entries>();
+      const direct: typeof entries = [];
+      const versions = new Set<string>();
+      for (const item of items) {
+        for (const version of item.versions) versions.add(version);
+        if (term || item.path.length === depth) { direct.push(item); continue; }
+        const key = item.path[depth];
+        const group = branches.get(key) ?? [];
+        group.push(item);
+        branches.set(key,group);
+      }
+      const nodes: WikiNavigationNode[] = [];
+      // A child reduced to one page by a filter is still a separate topic
+      // if flattening it would break the parent's assembled chapters.
+      const keepChildren = path.length > 0 && direct.length > 1 && direct.every(({row}) =>
+        isReadingTopic(row) && (row.project_id || "") === (direct[0].row.project_id || ""));
+      const apiTitles = new Map<string,number>();
+      const compacted = [...branches.values()].map(branch => {
+        const head = branch[0].path;
+        let end = depth + 1;
+        while (end < head.length && branch.every(item => item.path[end] === head[end])) end++;
+        // A singleton would display its page title, whereas a larger
+        // branch displays the final segment of its compacted path.
+        const label = branch.length === 1 ? String(branch[0].row.title) : head[end-1];
+        if (branch.some(item=>item.row.classification_source === "api_topic"))
+          apiTitles.set(label,(apiTitles.get(label) ?? 0)+1);
+        return {branch,head,end,label};
+      });
+      for (const {branch,head,end,label} of compacted) {
+        const ambiguous = (apiTitles.get(label) ?? 0) > 1;
+        if (branch.length === 1 && !keepChildren && !ambiguous) { direct.push(branch[0]); continue; }
+        const child = head.slice(0, end);
+        const pageCount = branch.filter(item => item.path.length === end).length;
+        nodes.push({ key: child.join("/"), path: child, label: child[end-1], count: branch.length,
+          pageCount, hasChildren: pageCount < branch.length, readingCount: branch.length });
+        work.push({path: child, items: branch});
+      }
+      const topic = path.at(-1) ?? "";
+      // Compaction can leave two distinct namespaces displaying just the
+      // type name. Show enough of each path to distinguish sibling links.
+      const siblings = new Map<string, WikiNavigationNode[]>();
+      for (const node of nodes) {
+        if (!siblings.has(node.label)) siblings.set(node.label,[]);
+        siblings.get(node.label)!.push(node);
+      }
+      for (const group of siblings.values()) {
+        if (group.length < 2) continue;
+        let width = 2;
+        const longest = Math.max(...group.map(node => node.path.length));
+        while (width < longest && new Set(group.map(node=>node.path.slice(-width).join("/"))).size < group.length) width++;
+        for (const node of group) node.label = node.path.slice(-width).join(" / ");
+      }
+      const order = direct.map(({row}) => ({id:String(row.id),title:String(row.title),rank:readingOrder(String(row.title),topic)}))
+        .sort((a,b) => a.rank - b.rank || titles.compare(a.title,b.title) || a.id.localeCompare(b.id));
+      levels.set(path.join("/"), {
+        path, nodes: nodes.sort((a,b) => titles.compare(a.label,b.label) || a.key.localeCompare(b.key)),
+        ids: order.map(item => item.id), descendantTotal: items.length, readingCount: 0, versions: [...versions].sort(),
+        search: Boolean(term), readable: Boolean(topic && !term && direct.length && (!nodes.length || direct.length > 1) &&
+          direct.every(({row, path: parts}) => isReadingTopic(row) && parts.length === path.length &&
+            (row.project_id || "") === (direct[0].row.project_id || ""))),
+      });
+      // A bookmark may point to a formerly visible level that has since
+      // compacted, including paths narrowed to one result by a filter.
+      if (!path.length && parentPath.length) {
+        const matching = entries.filter(item => parentPath.every((part,i) => part === item.path[i]));
+        work.unshift({path: parentPath, items: matching});
+      }
+    }
+    // Count each assembled reading topic once, while retaining source page
+    // totals for pagination, search results and the directory compatibility API.
+    for (const level of [...levels.values()].sort((a,b) => b.path.length - a.path.length)) {
+      level.readingCount = level.readable && level.ids.length ? 1 : level.ids.length;
+      for (const node of level.nodes) {
+        node.readingCount = levels.get(node.key)!.readingCount;
+        level.readingCount += node.readingCount;
+      }
+    }
+    return levels;
+  }
+
+  navigationWindow(input: WikiNavigationQuery, level: WikiOutlineLevel): WikiNavigationResult {
+    const limit = Math.max(1, Math.min(input.readTopic ? 8 : 100, Math.trunc(input.limit ?? 50)));
+    const offset = Math.max(0, Math.trunc(input.offset ?? 0));
+    const ids = level.ids.slice(offset,offset+limit);
+    const environmentSql = this.hasEnvironmentColumn() ? "p.environment" : "NULL";
+    const rows = ids.length ? this.store.db.prepare(`SELECT p.id,p.page_key,p.title,p.status,p.project_id,${environmentSql} AS environment,
+        p.product_version,p.topic_id,p.topic_group_id,p.solution,p.module,p.source_refs_json,p.supported_versions_json,
+        p.generation_status,p.generation_fingerprint,p.current_revision,p.created_by,p.created_at,p.updated_at,
+        p.published_at,p.deprecated_at,a.display_path AS directory_path,a.directory_context
+      FROM json_each(?) j
+      CROSS JOIN knowledge_wiki_pages p ON p.id=j.value
+      CROSS JOIN knowledge_wiki_directory_assignments a ON a.page_id=p.id
+        AND a.scope_project_id=? AND a.scope_environment=? ORDER BY j.key`)
+      .all(JSON.stringify(ids),input.projectId?.trim() ?? "",input.environment?.trim() ?? "") as Record<string,unknown>[] : [];
+    const pages = rows.map(row => {
       const page = summaryFromRow(row);
       if (row.directory_context) page.directoryContext = String(row.directory_context);
       return page;
     });
-    const readable = input.readTopic && topic && !term && !nodes.length && selected.length &&
-      uniquePages.every(row => row.classification_source === "reading_topic" && sameDirectoryPath(directorySegments(row.directory_path), parentPath));
-    const articles = readable ? selected.map(summary => {
+    const articles = input.readTopic && level.readable && pages.length ? pages.map(summary => {
       const { body } = this.store.db.prepare("SELECT body FROM knowledge_wiki_pages WHERE id=?").get(summary.id) as { body: string };
       return hydrateSections(this.store, { ...summary, body });
     }) : undefined;
-    return {
-      path: parentPath,
-      nodes: nodes.sort((left, right) => left.label.localeCompare(right.label) || left.key.localeCompare(right.key)),
-      pages: selected,
-      ...(articles ? { articles } : {}),
-      total: uniquePages.length,
-      descendantTotal: uniqueRows.length,
-      versions,
-      limit,
-      offset,
-      search: Boolean(term),
-    };
+    const { path, nodes, descendantTotal, readingCount, versions, search } = level;
+    return { path, nodes, pages, readingCount, ...(articles ? { articles } : {}), total:level.ids.length,
+      descendantTotal, versions, limit, offset, search };
   }
-
 
   get(input: { actorId: number; isAdmin?: boolean; id: string; projectId?: string; environment?: string }): WikiPage {
     const row = this.loadRow(input.id);

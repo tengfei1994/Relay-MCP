@@ -1,7 +1,9 @@
 import { createRequire } from "node:module";
 import { Worker } from "node:worker_threads";
 import type Database from "better-sqlite3";
-import type { WikiRead, WikiRepair } from "./wiki-read.js";
+import type { WikiRead, WikiRepair, WikiSnapshot } from "./wiki-read.js";
+import type { WikiOutlineIndex } from "../knowledge/wiki.js";
+import type { WikiAccessSnapshot } from "../knowledge/wiki-access.js";
 
 /** Only server-created, parameterized read statements may be sent to this worker. */
 export interface KnowledgeReadStatement {
@@ -146,8 +148,39 @@ function startNext(): void {
   }
 }
 
-export function readKnowledgeInWorker(db: Database.Database, statements: KnowledgeReadStatement[] | WikiRead, signal?: AbortSignal): Promise<unknown[]> {
-  return enqueue(db, statements, signal);
+// Only IDs, counts and ordering survive a request. Never cache article bodies,
+// credentials or an unchecked HTTP response. Bound the LRU per open database.
+type Outline = { access: WikiAccessSnapshot; index: WikiOutlineIndex };
+const outlines = new WeakMap<Database.Database, Map<string, Outline>>();
+
+export async function readKnowledgeInWorker(db: Database.Database, statements: KnowledgeReadStatement[] | WikiRead, signal?: AbortSignal): Promise<unknown[]> {
+  if (Array.isArray(statements) || statements.kind !== "navigation" || db.memory)
+    return enqueue(db, statements, signal);
+  const {input, canProduct} = statements;
+  const {actorId, projectId, environment, isAdmin, productVersion, status, topicId, topicGroupId, solution, module, search} = input;
+  // Search queries can contain sensitive text and are typically single use.
+  if (search || input.visiblePageIds) return enqueue(db, {kind:"navigation",input,canProduct}, signal);
+  const key = JSON.stringify([actorId,isAdmin,canProduct,projectId,environment,productVersion,status,topicId,topicGroupId,solution,module]);
+  const path = (input.path ?? "").split(/[\\/]+/).map(part => part.trim()).filter(Boolean).join("/");
+  const cache = outlines.get(db) ?? new Map<string, Outline>();
+  outlines.set(db, cache);
+  const entry = cache.get(key);
+  const level = entry?.index.get(path);
+  const [result] = await enqueue(db, {
+    kind:"navigation",input,canProduct,buildIndex:true,
+    cached: entry && level ? {access:entry.access,level} : undefined,
+  },signal) as [WikiSnapshot];
+  if ("navigation" in result) {
+    const updated = result.index ? {index:result.index, access:result.access}
+      : level && entry?.access.epoch === result.access.epoch ? entry : undefined;
+    if (updated) {
+      cache.delete(key);
+      cache.set(key,updated);
+      if (cache.size > 4) cache.delete(cache.keys().next().value!);
+    } else if (cache.get(key) === entry) cache.delete(key);
+    return [{access:result.access, navigation:result.navigation}];
+  }
+  return [result];
 }
 
 interface PendingRepair {

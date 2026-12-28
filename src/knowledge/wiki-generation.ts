@@ -7,7 +7,7 @@ import { WikiService, type WikiCitation, type WikiGenerationInput, type WikiSect
 import { buildWikiDirectoryPath } from "./wiki-directory.js";
 import { refreshWikiDirectoryAssignments } from "./wiki-directory-assignments.js";
 
-import { articleLabel, articleManifest, articleTarget, describePlan, wikiCatalog, type ArticlePlan, type ArticleSource, type WikiScope } from "./wiki-plans.js";
+import { articleLabel, articleManifest, articleTarget, describePlan, pendingWikiWork, restoreWikiProgress, wikiCatalog, type ArticlePlan, type ArticleSource, type WikiScope } from "./wiki-plans.js";
 import { articleImages, figurePlanner, type FigurePlacement } from "./wiki-figures.js";
 
 type Row = Record<string, unknown>;
@@ -121,6 +121,7 @@ Common sections may contain only claims supported by every represented product v
 Version sections must cite chunks from exactly that product version. Difference sections must cite the versions being compared.
 Write for a person learning this topic. Open with what it is, why it matters and when to use it, wherever supported.
 Group related facts into a few descriptive sections. Keep individual fields, options and API members together in compact tables.
+${plan.apiType ? `This reference covers the declaring type ${JSON.stringify(plan.apiType)}. Use the supplied topic title. Start with its purpose. Group supported members by function, with separate compact Markdown tables for properties, methods and events. Preserve exact names, signatures, types and version restrictions. Combine overloads where possible. Cite every member family and retain examples and useful screenshots.` : ""}
 Use numbered steps for procedures and explain the expected result. Keep exact identifiers and meaningful examples.
 Avoid repeating the title, boilerplate headings and identical explanations across versions. State conflicts explicitly.
 Select only chunks that support each section, including relevant illustrated steps. Do not emit image URLs or Markdown images.
@@ -279,7 +280,7 @@ export class WikiGenerationService {
         layout.set(key, place(body, chunkRefs, array(candidate.figures)));
         sections.push({ key, kind, productVersion: kind === "version" ? productVersion : undefined, title: text(candidate.title) ?? (kind === "common" ? "Common" : kind === "difference" ? "Differences" : productVersion ?? "Version"), body, sortOrder: index, citations });
       }
-      const title = text(parsed.title) ?? subject.title;
+      const title = plan.apiType ? subject.title : text(parsed.title) ?? subject.title;
       const render = sections.map(section => `## ${section.title}\n\n${section.body}`).join("\n\n");
       const pageBody = `# ${title}\n\n${render}`.trim();
       const sourceRefs = [...new Set(sections.flatMap(section => section.citations.map(citation => citation.documentId)))];
@@ -349,15 +350,14 @@ export function listWikiTopicGenerationStatuses(store: KnowledgeStore, input: { 
   const scopeProject = input.projectId ?? "", scopeEnvironment = input.environment ?? "";
   const states = new Map((store.db.prepare("SELECT topic_group_id,status,generated_page_id,attempt_count,source_fingerprint,last_error,updated_at FROM knowledge_wiki_generation_state WHERE project_id=? AND environment=?").all(scopeProject, scopeEnvironment) as Row[]).map(row => [String(row.topic_group_id), row] as const));
   const active = new Map<string, { jobId: string; status: "queued" | "running" | "paused"; triggerKind?: "manual" | "automatic"; updatedAt?: string }>();
-  const jobs = store.db.prepare("SELECT id,status,control_state,trigger_kind,payload_json,updated_at FROM knowledge_ingest_jobs WHERE kind='wiki_generation' AND status IN ('queued','running') ORDER BY updated_at DESC").all() as Row[];
+  const jobs = store.db.prepare("SELECT id,status,control_state,trigger_kind,payload_json,result_json,updated_at FROM knowledge_ingest_jobs WHERE kind='wiki_generation' AND status IN ('queued','running') ORDER BY updated_at DESC").all() as Row[];
   for (const row of jobs) {
     const payload = object(parseJson(String(row.payload_json ?? "")));
+    restoreWikiProgress(payload,row.result_json);
     if (String(payload.projectId ?? "") !== scopeProject || String(payload.environment ?? "") !== scopeEnvironment) continue;
     const status = row.control_state === "paused" ? "paused" : String(row.status) === "running" ? "running" : "queued";
     const triggerKind = row.trigger_kind === "manual" || row.trigger_kind === "automatic" ? row.trigger_kind : undefined;
-    const topicGroupIds = Array.isArray(payload.topicGroupIds) ? payload.topicGroupIds.map(value => String(value)).filter(Boolean) : [];
-    for (const id of topicGroupIds) {
-      const topicGroupId = catalog.byId.get(id)?.topicGroupId ?? id;
+    for (const topicGroupId of pendingWikiWork(catalog,payload).topicGroupIds) {
       if (!active.has(topicGroupId)) active.set(topicGroupId, { jobId: String(row.id), status, ...(triggerKind ? { triggerKind } : {}), ...(row.updated_at ? { updatedAt: String(row.updated_at) } : {}) });
     }
   }

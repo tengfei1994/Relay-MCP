@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Maximize2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
@@ -29,7 +29,7 @@ export function IllustratedSection({ section, version, scope, pageKey, anchorSco
     const figures = images.filter(image => image.afterBlock === block);
     if (!figures.length) return null;
     return <div className="wiki-figures">{figures.map(image =>
-      <ImageWithCaption key={image.imageId} image={image} scope={scope} />)}</div>;
+      <ImageWithCaption key={JSON.stringify([scope.projectId,scope.environment,image.documentId,image.imageId])} image={image} scope={scope} />)}</div>;
   };
   return <>
     <KnowledgeMarkup source={section.body} wikiScope={scope} wikiPageKey={pageKey} anchorScope={anchorScope}
@@ -39,20 +39,38 @@ export function IllustratedSection({ section, version, scope, pageKey, anchorSco
 }
 
 function ImageWithCaption({ image, scope }: { image: WikiFigure; scope: KnowledgeScope }) {
-  const [url, setUrl] = useState("");
+  const figure = useRef<HTMLElement>(null);
+  const [url, setUrl] = useState<string>();
   const [zoom, setZoom] = useState(false);
   useEffect(() => {
-    let active = true, localUrl: string | undefined;
-    api.productImagePreview(image.documentId, image.imageId).then(blob => {
-      if (active) {
+    const controller = new AbortController();
+    let localUrl: string | undefined;
+    const load = () => {
+      api.productImagePreview(image.documentId, image.imageId, controller.signal).then(blob => {
+        if (controller.signal.aborted) return;
         localUrl = URL.createObjectURL(blob);
         setUrl(localUrl);
-      }
-    }).catch(() => { /* A revoked or missing image must not interrupt reading. */ });
-    return () => { active = false; if (localUrl) URL.revokeObjectURL(localUrl); };
+      }).catch(() => { if (!controller.signal.aborted) setUrl(""); });
+    };
+    let observer: IntersectionObserver | undefined;
+    if (typeof IntersectionObserver === "undefined" || !figure.current) load();
+    else {
+      observer = new IntersectionObserver(entries => {
+        if (!entries.some(entry => entry.isIntersecting)) return;
+        observer?.disconnect();
+        load();
+      }, { rootMargin: "400px" });
+      observer.observe(figure.current);
+    }
+    return () => {
+      controller.abort();
+      observer?.disconnect();
+      if (localUrl) URL.revokeObjectURL(localUrl);
+    };
   }, [image.documentId, image.imageId]);
-  if (!url) return null;
-  return <figure className="wiki-figure">
+  if (url === "") return null;
+  return <figure className="wiki-figure" ref={figure}>
+    {!url ? <div className="h-36" aria-hidden="true" /> : <>
     <button type="button" aria-label={"Enlarge " + image.caption} onClick={() => setZoom(true)}>
       <img src={url} alt={image.caption} onError={() => setUrl("")} />
       <Maximize2 size={16} aria-hidden="true" />
@@ -61,6 +79,7 @@ function ImageWithCaption({ image, scope }: { image: WikiFigure; scope: Knowledg
     <Dialog wide open={zoom} title={image.caption} onClose={() => setZoom(false)}>
       <img className="mx-auto max-w-none" src={url} alt={image.caption} />
     </Dialog>
+    </>}
   </figure>;
 }
 

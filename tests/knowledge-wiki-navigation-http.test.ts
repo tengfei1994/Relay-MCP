@@ -34,7 +34,7 @@ test('Wiki key resolution and ID deep links enforce exact current project/enviro
   guide("restricted", [], "production");
   store.db.prepare("UPDATE knowledge_wiki_directory_assignments SET taxonomy_version=2,display_path='Lab/Dev/Reports/Properties'").run();
   const directory = await app.inject({url:"/api/knowledge/wiki/directory?projectId=1"});
-  assert.equal(directory.json().directoryVersion, 3);
+  assert.equal(directory.json().directoryVersion, 4);
   assert.deepEqual(directory.json().nodes.map((node: {key: string}) => node.key), ["Lab/Reports"]);
   const path = "/api/knowledge/wiki/navigation?projectId=1&path=Lab%2FReports";
   assert.equal((await app.inject({url:path})).json().articles, undefined);

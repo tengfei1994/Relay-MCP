@@ -272,6 +272,7 @@ type WikiNavigationNode = {
   path: string[];
   label: string;
   count: number;
+  readingCount: number;
   pageCount: number;
   hasChildren: boolean;
 };
@@ -284,6 +285,7 @@ type WikiNavigationLevel = {
   readerRequested?: boolean;
   total: number;
   descendantTotal: number;
+  readingCount: number;
   versions: string[];
   limit: number;
   offset: number;
@@ -333,10 +335,14 @@ function WikiOutline({ level, depth = 0, ...actions }: OutlineActions & {
   selectedId?: string; selectedTopic: string; onToggle: (path: string) => void;
 }) {
   const { selectedId, selectedTopic, levels, expanded, onToggle, onOpenPage, onOpenTopic, onMore } = actions;
+  const [visible, setVisible] = useState(40);
   if (!level || (level.loading && !level.pages.length && !level.nodes.length)) return <p role="status" className="wiki-directory-empty">Loading topics…</p>;
   if (level.error) return <p role="alert" className="wiki-directory-empty text-coral">{level.error}</p>;
+  const branch = level.nodes.findIndex(node => selectedTopic === node.key || selectedTopic.startsWith(node.key + "/"));
+  const shown = level.nodes.slice(0,visible);
+  if (branch >= visible) shown.push(level.nodes[branch]);
   return <div className="wiki-directory-tree" data-nested={depth > 0 && depth <= 4}>
-    {level.nodes.map(node => {
+    {shown.map(node => {
       const open = expanded.has(node.key);
       const active = selectedTopic === node.key;
       return <div key={node.key}>
@@ -349,16 +355,36 @@ function WikiOutline({ level, depth = 0, ...actions }: OutlineActions & {
             aria-current={active ? "page" : undefined} title={node.path.join(" / ")}>
             <TopicBook path={node.key} />
             <span className="wiki-tree-label">{node.label}</span>
-            <span className="wiki-tree-count">{node.count}</span>
+            <span className="wiki-tree-count">{node.readingCount.toLocaleString()}</span>
           </button>
         </div>
         {open && <WikiOutline {...actions} level={levels.get(node.key)} depth={depth + 1} />}
       </div>;
     })}
+    {level.nodes.length > shown.length && <button type="button" className="wiki-more" onClick={() => setVisible(n=>n+40)}>
+      Show more topics · {shown.length} of {level.nodes.length}
+    </button>}
     {level.pages.map(page => <WikiOutlinePage key={wikiPageId(page)} page={page} selectedId={selectedId} onOpen={onOpenPage} showContext={level.search} />)}
     <MoreArticles level={level} onMore={onMore} />
     {!level.nodes.length && !level.pages.length && <p className="wiki-directory-empty">No matching articles.</p>}
   </div>;
+}
+
+function TopicLinks({ level, onOpenTopic }: Pick<OutlineActions,"onOpenTopic"> & { level: WikiNavigationLevel }) {
+  const [visible, setVisible] = useState(36);
+  return <>
+    {level.nodes.length ? <div className="wiki-topic-landing-grid">{level.nodes.slice(0,visible).map(node =>
+      <button key={node.key} type="button" onClick={() => onOpenTopic(node.key)} className="wiki-topic-landing-item">
+        <TopicBook path={node.key} />
+        <span><strong>{node.label}</strong><small>{node.readingCount === 1
+          ? node.count === 1 ? "1 page" : node.count.toLocaleString() + " chapters"
+          : node.readingCount.toLocaleString() + " topics"}</small></span>
+        <ChevronRight size={16} aria-hidden="true" />
+      </button>)}</div> : null}
+    {level.nodes.length > visible && <button type="button" className="wiki-more" onClick={() => setVisible(n => n+36)}>
+      Show more topics · {visible} of {level.nodes.length}
+    </button>}
+  </>;
 }
 
 function WikiTopicLanding({ path, level, onOpenPage, onOpenTopic, onMore }: OutlineActions & { path: string; level?: WikiNavigationLevel }) {
@@ -368,14 +394,9 @@ function WikiTopicLanding({ path, level, onOpenPage, onOpenTopic, onMore }: Outl
     <h2 id="wiki-topic-landing-title">{label || (level?.search ? "Search results" : "Topic library")}</h2>
     {!level || (level.loading && !articles) ? <p role="status">Loading topics…</p>
       : level.error ? <p role="alert">{level.error}</p>
-      : articles ? <p>{articles.toLocaleString()} {articles === 1 ? "article" : "articles"}{level.nodes.length ? " across " + level.nodes.length + (level.nodes.length === 1 ? " topic" : " topics") : ""}</p>
+      : articles ? <p>{!level.search && <>{level.readingCount.toLocaleString()} {level.readingCount === 1 ? "topic" : "topics"} · </>}{articles.toLocaleString()} {articles === 1 ? "page" : "pages"}</p>
       : <div className="wiki-reader-empty"><BookOpen size={36} aria-hidden="true" /><p>No articles here yet. Try another topic or adjust the filters.</p></div>}
-    {level?.nodes.length ? <div className="wiki-topic-landing-grid">{level.nodes.map(node =>
-      <button key={node.key} type="button" onClick={() => onOpenTopic(node.key)} className="wiki-topic-landing-item">
-        <TopicBook path={node.key} />
-        <span><strong>{node.label}</strong><small>{node.count} {node.count === 1 ? "article" : "articles"}</small></span>
-        <ChevronRight size={16} aria-hidden="true" />
-      </button>)}</div> : null}
+    {level && <TopicLinks key={path} level={level} onOpenTopic={onOpenTopic} />}
     {level?.pages.length ? <div className="wiki-topic-landing-pages">
       <h3>Articles</h3>
       {level.pages.map(page => <WikiOutlinePage key={wikiPageId(page)} page={page} onOpen={onOpenPage} showContext />)}
@@ -674,7 +695,7 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
     const id = new AbortController();
     requests.current.set(path, id);
     const loadingLevel: WikiNavigationLevel = {
-      path: path.split("/").filter(Boolean), nodes: [], pages: [], articles: [], total: 0, descendantTotal: 0, versions: [], limit: 50, offset: 0,
+      path: path.split("/").filter(Boolean), nodes: [], pages: [], articles: [], total: 0, descendantTotal: 0, readingCount: 0, versions: [], limit: 50, offset: 0,
       search: Boolean(filters.search.trim()), loading: true,
     };
     if (reset) {
@@ -693,6 +714,7 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
         path: Array.isArray(response.path) ? response.path.map((item) => text(item)).filter(Boolean) : path.split("/").filter(Boolean),
         nodes: records(response.nodes).map((node) => ({
           key: text(node.key), path: Array.isArray(node.path) ? node.path.map((item) => text(item)).filter(Boolean) : text(node.key).split("/").filter(Boolean),
+          readingCount: Number(node.readingCount ?? node.count ?? 0),
           label: text(node.label, "Topic"), count: Number(node.count ?? 0), pageCount: Number(node.pageCount ?? 0), hasChildren: Boolean(node.hasChildren),
         })).filter((node) => node.key),
         pages: [...(previous?.pages ?? []), ...records(response.pages)],
@@ -700,6 +722,7 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
         readerRequested: readTopic,
         total: Number(response.total ?? 0),
         descendantTotal: Number(response.descendantTotal ?? response.total ?? 0),
+        readingCount: Number(response.readingCount ?? response.descendantTotal ?? response.total ?? 0),
         versions: strings(response.versions),
         limit: Number(response.limit ?? 50),
         offset: Number(response.offset ?? 0),
@@ -762,6 +785,9 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
   const openTopic = (path: string) => {
     setExpanded(current => {
       const next = new Set(current);
+      for (const level of levels.values()) {
+        for (const node of level.nodes) if (path.startsWith(node.key + "/")) next.add(node.key);
+      }
       if (levels.get(path)?.nodes.length) next.add(path);
       else next.delete(path);
       return next;
@@ -892,6 +918,10 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
           }} />
           : <div className="wiki-directory-empty" role="status">{error || "Loading article…"}</div>
         : topicLevel?.articles.length ? <>
+          {topicLevel.nodes.length > 0 && <details className="mb-4">
+            <summary className="cursor-pointer">Related topics ({topicLevel.nodes.length})</summary>
+            <TopicLinks key={selectedTopic} level={topicLevel} onOpenTopic={openTopic} />
+          </details>}
           <WikiTopicReader articles={topicLevel.articles} path={selectedTopic} scope={scope} version={filters.version} onOpen={openPage}>
             {topicLevel.error && <Err message={topicLevel.error} />}
             <MoreArticles reading level={topicLevel} onMore={onMore} />

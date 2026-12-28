@@ -17,7 +17,7 @@ import { correctProductMetadata, updateProductDocumentLifecycle } from "../../kn
 import { ingestArtifactSet, ingestProjectSnapshot } from "../../knowledge/artifact-ingest.js";
 import { enqueueArtifactImport, enqueueProductImport, enqueueProductMigration, enqueueWikiGenerationDetailed, MigrationQueueBusyError } from "../../knowledge/ingest-worker.js";
 import { controlWikiGenerationJob, WikiGenerationControlError } from "../../knowledge/ingest-controls.js";
-import { normalizeWikiGenerationJob } from "../../knowledge/ingest-dispatch.js";
+import { wikiFailureMessage, wikiJobView } from "../../knowledge/wiki-job-view.js";
 import { listWikiTopicGenerationStatuses } from "../../knowledge/wiki-generation.js";
 import { ensureWikiDirectoryAssignments, WIKI_DIRECTORY_TAXONOMY_VERSION } from "../../knowledge/wiki-directory-assignments.js";
 import { attachWikiFigures } from "../../knowledge/wiki-figures.js";
@@ -2264,23 +2264,33 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     const query = request.query as Record<string, unknown>, projectId = queryValue(query, "projectId"), environment = queryValue(query, "environment");
     if (!projectId && environment) return reply.status(400).send({ error: "environment requires projectId" });
     const store = getKnowledgeStore();
-    if (projectId && !request.user.isAdmin && !store.canRead(request.user.id, projectId)) return reply.status(403).send({ error: "Project access denied" });
+    if (projectId && !canReadProject(request.user.id, projectId)) return reply.status(403).send({ error: "Project access denied" });
     const scopeProject = projectId ?? "", scopeEnvironment = environment ?? "";
     const jobLimit = parseBoundedInt(query.limit, 20, 1, 100), jobOffset = parseBoundedInt(query.offset, 0, 0, 1_000_000);
     const topicLimit = parseBoundedInt(query.topicLimit, 25, 1, 100), topicOffset = parseBoundedInt(query.topicOffset, 0, 0, 1_000_000);
-    const topicRecords = queryValue(query, "view") === "jobs" ? [] : listWikiTopicGenerationStatuses(store, { projectId, environment,includePublic:knowledgeUserEnabled(request.user.id) });
-    const topicStatuses = topicRecords.slice(topicOffset, topicOffset + topicLimit);
+    const includePublic = knowledgeUserEnabled(request.user.id);
+    const scope = { projectId, environment, includePublic };
+    const canManage = request.user.isAdmin && includePublic;
+    const view = wikiJobView(store, scope, canManage);
+    const topicRecords = queryValue(query, "view") === "jobs" ? [] : listWikiTopicGenerationStatuses(store, scope);
+    const topicStatuses = topicRecords.slice(topicOffset, topicOffset + topicLimit).map(view.topic);
     const jobScope = "kind='wiki_generation' AND COALESCE(json_extract(payload_json,'$.projectId'),'')=? AND COALESCE(json_extract(payload_json,'$.environment'),'')=?";
     const jobTotal = Number((store.db.prepare(`SELECT COUNT(*) AS count FROM knowledge_ingest_jobs WHERE ${jobScope}`).get(scopeProject, scopeEnvironment) as { count?: number } | undefined)?.count ?? 0);
-    const jobs = (store.db.prepare(`SELECT * FROM knowledge_ingest_jobs WHERE ${jobScope} ORDER BY CASE WHEN status IN ('queued','running') THEN 0 ELSE 1 END, updated_at DESC, id DESC LIMIT ? OFFSET ?`).all(scopeProject, scopeEnvironment, jobLimit, jobOffset) as KnowledgeRow[]).map((row) => normalizeWikiGenerationJob(row));
-    const activeJobs = (store.db.prepare(`SELECT * FROM knowledge_ingest_jobs WHERE ${jobScope} AND status IN ('queued','running') ORDER BY updated_at DESC, id DESC`).all(scopeProject, scopeEnvironment) as KnowledgeRow[]).map((row) => normalizeWikiGenerationJob(row));
-    const states = topicRecords.map((topic) => ({
+    const jobs = (store.db.prepare(`SELECT * FROM knowledge_ingest_jobs WHERE ${jobScope} ORDER BY CASE WHEN status IN ('queued','running') THEN 0 ELSE 1 END, updated_at DESC, id DESC LIMIT ? OFFSET ?`).all(scopeProject, scopeEnvironment, jobLimit, jobOffset) as KnowledgeRow[]).map(view.job);
+    const activeJobs = (store.db.prepare(`SELECT * FROM knowledge_ingest_jobs WHERE ${jobScope} AND status IN ('queued','running') ORDER BY updated_at DESC, id DESC`).all(scopeProject, scopeEnvironment) as KnowledgeRow[]).map(view.job);
+    const jobId = queryValue(query, "jobId");
+    const focusedRow = !canManage ? undefined : (jobId
+      ? store.db.prepare(`SELECT * FROM knowledge_ingest_jobs WHERE ${jobScope} AND id=?`).get(scopeProject, scopeEnvironment, jobId)
+      : store.db.prepare(`SELECT * FROM knowledge_ingest_jobs WHERE ${jobScope} AND trigger_kind='manual'
+          AND json_array_length(payload_json,'$.topicGroupIds')=1 ORDER BY created_at DESC,rowid DESC LIMIT 1`).get(scopeProject, scopeEnvironment)) as KnowledgeRow | undefined;
+    const focusedJob = focusedRow && view.job(focusedRow);
+    const states = queryValue(query, "view") === "topics" ? [] : topicRecords.map((topic) => ({
       topic_group_id: topic.topicGroupId,
       status: topic.generationStatus,
       generated_page_id: topic.generatedPageId ?? null,
       attempt_count: topic.attemptCount,
       source_fingerprint: topic.sourceFingerprint ?? null,
-      last_error: topic.lastError ?? null,
+      last_error: topic.lastError ? wikiFailureMessage(topic.lastError) : null,
       updated_at: topic.updatedAt ?? null,
       job_id: topic.jobId ?? null,
       trigger_kind: topic.triggerKind ?? null,
@@ -2296,7 +2306,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
       else result.notStarted += 1;
       return result;
     }, { total: 0, generated: 0, failed: 0, inProgress: 0, paused: 0, notStarted: 0, changed: 0, protected: 0 });
-    return reply.send({ states, jobs, activeJobs, jobsPage: { limit: jobLimit, offset: jobOffset, total: jobTotal }, topics: topicStatuses, topicsPage: { limit: topicLimit, offset: topicOffset, total: topicRecords.length }, summary });
+    return reply.send({ states, jobs, activeJobs, focusedJob, jobsPage: { limit: jobLimit, offset: jobOffset, total: jobTotal }, topics: topicStatuses, topicsPage: { limit: topicLimit, offset: topicOffset, total: topicRecords.length }, summary });
   });
   app.post("/api/knowledge/ingest-jobs/:id/control", { onRequest: [app.authenticate] }, async (request, reply) => {
     if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator permission is required" });

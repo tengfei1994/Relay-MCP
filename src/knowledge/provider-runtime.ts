@@ -41,7 +41,13 @@ export interface ProviderPolicyOptions {
   now?: () => number;
   sleep?: (delayMs: number) => Promise<void>;
 }
-export interface ProviderCallOptions { signal?: AbortSignal; timeoutMs?: number; }
+export interface ProviderCallOptions {
+  signal?: AbortSignal;
+  /** Optional end-to-end deadline, including time in the queue and retries. */
+  timeoutMs?: number;
+  /** A slow operation may need longer attempts without changing the shared policy. */
+  minAttemptTimeoutMs?: number;
+}
 
 /** A local binding guard, not an upstream failure or a retryable request. */
 export class ProviderBindingStaleError extends Error {
@@ -194,10 +200,11 @@ export class ProviderPolicy {
     const budgetMs=call.timeoutMs===undefined?undefined:bounded(call.timeoutMs,this.options.timeoutMs,1,600_000);
     const budgetTimer=budgetMs===undefined?undefined:setTimeout(()=>budget.abort(new ProviderTimeoutError(this.config.providerId,budgetMs)),budgetMs);
     const signal=call.signal?AbortSignal.any([budget.signal,call.signal]):budget.signal;
-    try{return await this.executeWithinBudget(operation,signal);}finally{if(budgetTimer)clearTimeout(budgetTimer);}
+    const minimum = bounded(call.minAttemptTimeoutMs, 0, 1, 600_000);
+    try{return await this.executeWithinBudget(operation,signal,minimum);}finally{if(budgetTimer)clearTimeout(budgetTimer);}
   }
 
-  private async executeWithinBudget<T>(operation:(signal:AbortSignal)=>Promise<T>,signal:AbortSignal):Promise<T> {
+  private async executeWithinBudget<T>(operation:(signal:AbortSignal)=>Promise<T>,signal:AbortSignal,minimum:number):Promise<T> {
     if(signal.aborted)throw abortError(signal);
     const probeOwner = Symbol("provider-probe");
     let acquired = false;
@@ -226,7 +233,8 @@ export class ProviderPolicy {
       for (let attempt = 0; attempt <= this.options.maxRetries; attempt++) {
         const controller = new AbortController();
         const combined=AbortSignal.any([controller.signal,signal]);
-        const timer = setTimeout(() => controller.abort(new ProviderTimeoutError(this.config.providerId, this.options.timeoutMs)), this.options.timeoutMs);
+        const attemptMs = Math.max(this.options.timeoutMs, minimum);
+        const timer = setTimeout(() => controller.abort(new ProviderTimeoutError(this.config.providerId, attemptMs)), attemptMs);
         try {
           if(signal.aborted)throw abortError(signal);
           const result = await withAbort(operation(combined),combined);

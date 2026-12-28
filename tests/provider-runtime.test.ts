@@ -30,6 +30,17 @@ test("provider policy opens a circuit after timeout failures", async () => {
   assert.equal(registry.health()[0].state, "open");
 });
 
+test("long attempts are isolated from simultaneous probes and respect caller deadlines", async () => {
+  const { ProviderPolicy } = await import("../src/knowledge/provider-runtime.ts");
+  const policy = new ProviderPolicy({kind:"inference",providerId:"wiki",modelId:"fixture",dataPolicy:"local",timeoutMs:5,maxRetries:0});
+  const slow = () => new Promise<string>(resolve => setTimeout(() => resolve("article"), 40));
+  const article = policy.execute(slow, {minAttemptTimeoutMs: 2000});
+  await assert.rejects(policy.execute(slow), /timed out after 5ms/);
+  await assert.rejects(policy.execute(slow, {minAttemptTimeoutMs: 2000, timeoutMs: 10}), /timed out after 10ms/);
+  assert.equal(await article, "article");
+  await assert.rejects(policy.execute(slow, {minAttemptTimeoutMs: 1}), /timed out after 5ms/);
+});
+
 test("provider quota is enforced without leaking secret values", async () => {
   const provider = new FakeEmbeddingProvider();
   const registry = new ProviderRegistry();

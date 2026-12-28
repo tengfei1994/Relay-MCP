@@ -154,7 +154,13 @@ test("Wiki generation UI exposes normalized progress and job-scoped pause/resume
   assert.match(wiki, /knowledgeWikiNavigation/);
   assert.match(navigationText(), /label: "Wiki generation"[\s\S]*adminOnly: true/);
   assert.match(generation, /const isAdmin = Boolean\(user\?\.isAdmin\)/);
-  assert.match(generation, /actions=\{isAdmin \?/);
+  assert.match(generation, /if \(!isAdmin \|\| !generation\)/);
+  assert.match(generation, /Latest article update/);
+  assert.match(generation, /Retry this article/);
+  assert.match(generation, /topicGroupIds: \[selected.topicGroupId\]/);
+  assert.match(generation, /withKnowledgeScope\("\/knowledge\/wiki\?wikiPage=/);
+  assert.match(generation, /activeJobs.some\(job => job.controlState !== "paused"\)/);
+  assert.match(generation, /view: "jobs"/);
 });
 
 function navigationText(): string {

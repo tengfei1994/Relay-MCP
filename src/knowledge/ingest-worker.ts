@@ -6,7 +6,7 @@ import type { KnowledgeStore } from "./store.js";
 import { readEngineControl, readEngineRuntime } from "./engine-config.js";
 import type { EngineModelBinding } from "./engine-model-gateway.js";
 import { importKnowledgeProductsAsync, type ProductDocumentImportOptions, type ProductDocumentImportReport } from "./knowledge-products.js";
-import { articleTarget, wikiCatalog } from "./wiki-plans.js";
+import { articleLabel, articleTarget, wikiCatalog } from "./wiki-plans.js";
 import { listWikiTopicGenerationStatuses, WikiGenerationService } from "./wiki-generation.js";
 import { ingestArtifactSet, type ArtifactIngestReport } from "./artifact-ingest.js";
 import { BackfillUnavailable, executeImageBackfill, IMAGE_BACKFILL_KIND } from "./product-image-backfill.js";
@@ -157,7 +157,9 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
         skippedTopicGroupIds: requested.filter(topicGroupId => !pending.includes(topicGroupId)),
       };
     }
-    const payload = { topicGroupIds: pending, projectId: input.projectId, environment: input.environment, triggerId, cursor: 0 };
+    const plan = pending.length === 1 ? catalog.byId.get(pending[0]) : undefined;
+    const article = plan && { title: articleLabel(plan), sourceRefs: plan.sources.map(source => source.id) };
+    const payload = { topicGroupIds: pending, article, projectId: input.projectId, environment: input.environment, triggerId, cursor: 0 };
     store.db.prepare("INSERT INTO knowledge_ingest_jobs(id,kind,payload_json,status,trigger_kind,control_state,available_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)").run(id, "wiki_generation", JSON.stringify(payload), "queued", triggerKind, "active", now, now, now);
     return { job: { id, kind: "wiki_generation", status: "queued", triggerKind, controlState: "active" }, queuedTopicGroupIds: pending, skippedTopicGroupIds: skipped };
   }).immediate();

@@ -122,7 +122,7 @@ export function WikiTopicReader({ articles, path, scope, version, onOpen, childr
               <ArrowUpRight size={17} aria-hidden="true" />
             </button>
           </header>
-          {sections.map(section => <div key={section.id} className="wiki-chapter-section">
+          {sections.map(section => <div key={section.id} className="wiki-chapter-section" id={"wiki-section-" + section.id}>
             {section.title !== page.title && section.title !== heading && !/^(common|overview|section)$/i.test(section.title) &&
               <h4>{section.title}</h4>}
             {section.productVersion && section.productVersion !== section.title && <span className="wiki-version">Version {section.productVersion}</span>}
@@ -144,7 +144,11 @@ export function WikiTopicReader({ articles, path, scope, version, onOpen, childr
       </div>
       <nav className="wiki-reader-aside" aria-label="Topic contents">
         <strong>Contents</strong>
-        {chapters.map(({ page, anchor, heading }) => <a key={page.id} href={"#" + anchor}>{heading}</a>)}
+        {chapters.map(({ page, anchor, heading, sections }) => <div key={page.id}>
+          <a href={"#" + anchor}>{heading}</a>
+          {sections.length > 1 && sections.map(section => section.title !== page.title && section.title !== heading &&
+            <a key={section.id} className="wiki-section-link" href={"#wiki-section-" + section.id}>{section.title}</a>)}
+        </div>)}
         {!!sources.size && <a href="#wiki-sources">References</a>}
       </nav>
     </div>

@@ -1,0 +1,148 @@
+import type Database from "better-sqlite3";
+import { posix } from "node:path";
+
+/** The parent is scoped to a specific help book. Keep its full breadcrumb
+ * for matching even when the reader shows a shorter version. */
+export interface SourceOutline {
+  book: string;
+  library: string;
+  parent: string;
+  path: string[];
+  order: number;
+}
+
+interface Node { id: string; title: string; url?: string; children: string[] }
+export interface OutlineScript { path: string; read(): string }
+const MAX_NODES = 150_000;
+
+export function outlineSourcePath(path: string) {
+  return path.replaceAll("\\","/").replace(/(\.(?:zip|chm))\.expanded-[0-9a-f]{12}\//gi, "$1/");
+}
+export const isOutlineScript = (path:string) =>
+  /(?:^|\/)(?:Data\/Tocs\/toc(?:_Chunk\d+)?|_toc\/c\d+)\.js$/i.test(path.replaceAll("\\","/"));
+
+function label(value:string) {
+  return value.replaceAll("&lt;","<").replaceAll("&gt;",">").replaceAll("&amp;","&")
+    .replaceAll("&quot;",'"').replaceAll("&#39;","'").replaceAll("&nbsp;"," ")
+    .replace(/[\x00-\x1f\\/]+/g," ").replace(/\s+/g," ").trim().slice(0,180);
+}
+
+// Only accept simple data literals. Never execute vendor scripts.
+function madcap(files:OutlineScript[]) {
+  const main = files.find(file=>/toc\.js$/i.test(file.path));
+  if (!main) throw Error("Missing MadCap tree");
+  const text = main.read().trim();
+  const start = text.indexOf("tree:");
+  if (start === -1 || !text.endsWith("});")) throw Error("Invalid MadCap tree");
+  const tree = JSON.parse(text.slice(start+5,-3).replace(/([{,])\s*([inc])\s*:/g,'$1"$2":'));
+  const entries = new Map<string,{title:string;url:string}>();
+  for (const file of files) {
+    if (file === main) continue;
+    const chunk = file.read();
+    for (const [,url,ids,titles] of chunk.matchAll(/'([^'\r\n]+)':\{i:\[([\d, ]+)\],t:\[((?:'(?:\\.|[^'\\])*'[,]?\s*)+)\],b:\[/g)) {
+      const names = Array.from(titles.matchAll(/'((?:\\.|[^'\\])*)'/g), m=>m[1].replace(/\\(['\\])/g,"$1"));
+      ids.split(",").forEach((id,index)=>{
+        if (entries.has(id.trim()) || entries.size>=MAX_NODES) throw Error("Invalid MadCap index");
+        entries.set(id.trim(),{url,title:names[index] ?? names[0]});
+      });
+    }
+  }
+  const nodes = new Map<string,Node>();
+  type Branch = {i:number;n?:Branch[]};
+  function visit(branch:Branch, depth:number):string {
+    const id=String(branch.i), entry=entries.get(id);
+    if (!entry || depth>24 || nodes.has(id)) throw Error("Incomplete MadCap tree");
+    const node = {id,...entry,children:[] as string[]};
+    nodes.set(id,node);
+    node.children=(branch.n ?? []).map(child=>visit(child,depth+1));
+    return id;
+  }
+  const roots = (tree.n as Branch[]).map(child=>visit(child,1));
+  return {roots,nodes};
+}
+
+function innovasys(files:OutlineScript[]) {
+  const nodes = new Map<string,Node>(), groups = new Map<string,string[]>();
+  let root: string | undefined;
+  for (const file of files) {
+    const text=file.read();
+    let count=0;
+    for (const [,id,chunk,rows] of text.matchAll(/injectNodeInfo\(\s*"([^"]+)",\s*(null|"[^"]+"),\s*\[([\s\S]*?)\]\s*\)\s*}/g)) {
+      if (groups.has(id) || (chunk==="null" && root!==undefined)) throw Error("Duplicate TOC root or group");
+      count++;
+      if (chunk==="null") root=id;
+      const children:string[]=[];
+      groups.set(id,children);
+      for (const item of JSON.parse("["+rows.trim().replace(/,$/,"")+"]")) {
+        if (typeof item.id!=="string" || typeof item.t!=="string" || nodes.has(item.id) || nodes.size>=MAX_NODES)
+          throw Error("Invalid Innovasys node");
+        children.push(item.id);
+        nodes.set(item.id,{id:item.id,title:item.t,url:item.u,children:[]});
+      }
+    }
+    if (!count || count!==text.split("injectNodeInfo").length-1) throw Error("Invalid Innovasys chunk");
+  }
+  if (root===undefined || nodes.has(root)) throw Error("Missing Innovasys root");
+  for (const node of nodes.values()) node.children=groups.get(node.id) ?? [];
+  return {roots:groups.get(root)!,nodes};
+}
+
+function localPath(book:string,url:string) {
+  const path=decodeURIComponent(url.split(/[?#]/,1)[0]).replaceAll("\\","/").replace(/^\/+/,"");
+  if (!/\.html?$/i.test(path) || /(^|\/)\.\.(\/|$)|[:\0]/.test(path)) return;
+  return posix.join(book,path);
+}
+
+/** Resolve once per import. Duplicate targets under different branches are
+ * deliberately left unassigned. Corrupt books never affect other books. */
+export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>void=()=>{}) {
+  const books=new Map<string,OutlineScript[]>(), targets=new Map<string,SourceOutline | null>();
+  for(const file of files) {
+    if (!isOutlineScript(file.path)) continue;
+    const folder=posix.dirname(outlineSourcePath(file.path));
+    if (!books.has(folder)) books.set(folder,[]);
+    books.get(folder)!.push(file);
+  }
+  for (const [folder,scripts] of books) {
+    try {
+      const guide=/Data\/Tocs$/i.test(folder);
+      const book=guide ? posix.dirname(posix.dirname(folder)) : posix.dirname(folder);
+      const library=guide ? "" : posix.basename(book).replace(/^SampleManager/i,"")
+        .replace(/RESTAPI/i,"REST API").replace(/([a-z])([A-Z])/g,"$1 $2");
+      const {roots,nodes}=guide ? madcap(scripts) : innovasys(scripts);
+      const seen=new Set<string>();
+      const found:[string,SourceOutline][]=[];
+      function walk(id:string,path:string[],parent?:string) {
+        const node=nodes.get(id);
+        if (!node || seen.has(id) || path.length>=24) throw Error("Invalid TOC hierarchy");
+        seen.add(id);
+        const name=label(node.title);
+        if (!name) throw Error("Empty TOC title");
+        const branch=[...path,name];
+        const owns=node.children.length>0 || parent===undefined;
+        if (node.url) {
+          const key=localPath(book,node.url);
+          if (key) found.push([key,{book,library,parent:owns?id:parent!,path:owns?branch:path,order:seen.size}]);
+        }
+        for (const child of node.children) walk(child,branch,id);
+      }
+      roots.forEach(root=>walk(root,[]));
+      if (seen.size!==nodes.size) throw Error("Unreachable TOC nodes");
+      for(const [key,item] of found) {
+        const old=targets.get(key);
+        if (old===undefined) targets.set(key,item);
+        else if (old?.parent!==item.parent || old.book!==item.book) targets.set(key,null);
+      }
+    } catch { warn("Ignored incomplete help outline in "+folder); }
+  }
+  const result=new Map<string,SourceOutline>();
+  for(const [path,entry] of targets) if (entry) result.set(path,entry);
+  return result;
+}
+
+export function outlineWriter(db: Database.Database) {
+  const write=db.prepare("INSERT INTO knowledge_wiki_source_outline(document_id,entry_json) VALUES (?,?) "+
+    "ON CONFLICT(document_id) DO UPDATE SET entry_json=excluded.entry_json WHERE entry_json<>excluded.entry_json");
+  const remove=db.prepare("DELETE FROM knowledge_wiki_source_outline WHERE document_id=?");
+  return (id:string,entry?:SourceOutline) => (entry ? write.run(id,JSON.stringify(entry)) : remove.run(id)).changes;
+}

@@ -167,7 +167,7 @@ export type WikiOutlineLevel = Pick<WikiNavigationResult, "path" | "nodes" | "de
 export type WikiOutlineIndex = Map<string, WikiOutlineLevel>;
 
 function isReadingTopic(row: Record<string,unknown>) {
-  return row.classification_source === "reading_topic" || row.classification_source === "api_topic";
+  return row.classification_source === "reading_topic" || row.classification_source === "api_topic" || row.classification_source === "official_topic";
 }
 
 function pageFromRow(row: Record<string, unknown>, duplicateOf?: string): WikiPage {
@@ -624,7 +624,7 @@ export class WikiService {
     // Only retain ordering keys and IDs in the index. Bodies, source details
     // and full summaries are fetched for the requested window below.
     const rows = this.store.db.prepare(`SELECT p.id,p.title,p.product_version,p.supported_versions_json,
-        p.project_id,a.display_path AS directory_path,a.classification_source
+        p.project_id,a.display_path AS directory_path,a.classification_source,a.official_order
       FROM knowledge_wiki_directory_assignments a
       JOIN knowledge_wiki_pages p ON p.id=a.page_id
       WHERE ${where.join("\n AND ")}`).all(params) as Array<Record<string, unknown>>;
@@ -676,6 +676,7 @@ export class WikiService {
         branches.set(key,group);
       }
       const nodes: WikiNavigationNode[] = [];
+      const positions=new Map<string,number>();
       // A child reduced to one page by a filter is still a separate topic
       // if flattening it would break the parent's assembled chapters.
       const keepChildren = path.length > 0 && direct.length > 1 && direct.every(({row}) =>
@@ -697,6 +698,10 @@ export class WikiService {
         if (branch.length === 1 && !keepChildren && !ambiguous) { direct.push(branch[0]); continue; }
         const child = head.slice(0, end);
         const pageCount = branch.filter(item => item.path.length === end).length;
+        for (const {row} of branch) if (row.official_order!=null) {
+          const key=child.join("/");
+          positions.set(key,Math.min(positions.get(key) ?? Infinity,Number(row.official_order)));
+        }
         nodes.push({ key: child.join("/"), path: child, label: child[end-1], count: branch.length,
           pageCount, hasChildren: pageCount < branch.length, readingCount: branch.length });
         work.push({path: child, items: branch});
@@ -716,10 +721,12 @@ export class WikiService {
         while (width < longest && new Set(group.map(node=>node.path.slice(-width).join("/"))).size < group.length) width++;
         for (const node of group) node.label = node.path.slice(-width).join(" / ");
       }
-      const order = direct.map(({row}) => ({id:String(row.id),title:String(row.title),rank:readingOrder(String(row.title),topic)}))
-        .sort((a,b) => a.rank - b.rank || titles.compare(a.title,b.title) || a.id.localeCompare(b.id));
+      const order = direct.map(({row}) => ({id:String(row.id),title:String(row.title),rank:readingOrder(String(row.title),topic),
+        position:Number(row.official_order ?? Infinity)}))
+        .sort((a,b) => a.position-b.position || a.rank - b.rank || titles.compare(a.title,b.title) || a.id.localeCompare(b.id));
       levels.set(path.join("/"), {
-        path, nodes: nodes.sort((a,b) => titles.compare(a.label,b.label) || a.key.localeCompare(b.key)),
+        path, nodes: nodes.sort((a,b) => (positions.get(a.key)??Infinity)-(positions.get(b.key)??Infinity) ||
+          titles.compare(a.label,b.label) || a.key.localeCompare(b.key)),
         ids: order.map(item => item.id), descendantTotal: items.length, readingCount: 0, versions: [...versions].sort(),
         search: Boolean(term), readable: Boolean(topic && !term && direct.length && (!nodes.length || direct.length > 1) &&
           direct.every(({row, path: parts}) => isReadingTopic(row) && parts.length === path.length &&

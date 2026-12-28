@@ -10,6 +10,7 @@
     "test:k10": "node scripts/k10-acceptance.mjs",
     "generate:mcp-baseline": "node --import tsx/esm scripts/generate-mcp-tools-baseline.mjs",
     "knowledge:images": "tsx scripts/knowledge-images-backfill.ts",
+    "knowledge:wiki-outline": "tsx scripts/knowledge-wiki-outline.ts",
     "benchmark:knowledge-fts": "tsx scripts/knowledge-fts-benchmark.ts",
     "test": "npm run check:mcp-boundary && tsx --test --test-concurrency=4 tests/*.test.ts",
     "relay-upload": "node scripts/relay-upload.mjs",

@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import type { KnowledgeStore } from "./store.js";
+import type { SourceOutline } from "./wiki-source-outline.js";
+import { groupOutlinePlans } from "./wiki-outline-plans.js";
 import { IMAGE_DESCRIPTION_VERSION } from "./product-images.js";
 import { readingOrder, titleSubject, topicKey, wikiSourceContext } from "./wiki-topics.js";
 import { apiTopic, type ApiTopic } from "./wiki-api-topic.js";
@@ -13,6 +15,9 @@ export interface ArticleSource {
 }
 export interface ArticlePlan {
   topicGroupId: string; title: string; memberTopics: string[]; sources: ArticleSource[];
+  outlinePath?: string[];
+  officialReference?: boolean;
+  previousTopics?: string[];
   apiType?: string;
   apiParent?: string;
   guideKey?: string;
@@ -150,7 +155,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
     if (!contexts.has(row.member)) contexts.set(row.member, new Set());
     contexts.get(row.member)!.add(id);
   }
-  const plans: ArticlePlan[] = [], byId = new Map<string, ArticlePlan>();
+  const subjectsOnly: ArticlePlan[] = [], byId = new Map<string, ArticlePlan>();
   const guideOwners = new Map<string,string>();
   const legacySources = new Map<string,Set<string>>();
   const split = new Map<string, Set<string>>();
@@ -173,7 +178,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
     const title = api && (!single || chapter) ? api.name + (chapter ? " — " + chapter : "")
       : single ? lead.title : subjectContext(lead).subject || lead.title;
     const plan: ArticlePlan = { topicGroupId, title, memberTopics, sources, ...(api ? { apiType: api.type, apiParent:parent } : {}) };
-    plans.push(plan);
+    subjectsOnly.push(plan);
     byId.set(topicGroupId, plan);
     // Include the scoped parent ID in every chapter ID, so queued work can
     // follow a type both growing into chapters and collapsing back to one.
@@ -209,6 +214,20 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
   for (const [id,targets] of split) {
     if (targets.size === 1 && legacyContexts.get(id) && !byId.has(id)) byId.set(id, byId.get([...targets][0])!);
   }
+  const links=new Map<string,SourceOutline>();
+  if (store.db.prepare("SELECT 1 FROM knowledge_wiki_source_outline LIMIT 1").get()) {
+    const lookup=store.db.prepare("SELECT document_id,entry_json FROM knowledge_wiki_source_outline WHERE document_id IN (SELECT value FROM json_each(?))");
+    const ids=rows.map(s=>s.id);
+    for(const {document_id,entry_json} of lookup.iterate(JSON.stringify(ids)) as Iterable<{document_id:string;entry_json:string}>)
+      links.set(document_id,JSON.parse(entry_json));
+    for (const plan of subjectsOnly) {
+      if (plan.apiType && plan.sources.some(s=>links.get(s.id)?.library==="Form Designer")) {
+        plan.officialReference=true;
+        plan.outlinePath=["API reference",plan.apiType];
+      }
+    }
+  }
+  const plans=links.size ? groupOutlinePlans(subjectsOnly,links,byId,split,guideOwners,legacySources) : subjectsOnly;
   plans.sort((a,b) => a.title.localeCompare(b.title) || a.topicGroupId.localeCompare(b.topicGroupId));
   const resolveIds = (id: string) => {
     const plan = byId.get(id);
@@ -477,6 +496,7 @@ export function describePlan(plan: ArticlePlan) {
   const { topicGroupId, title, sources, memberTopics } = plan;
   return { topicGroupId, title, solution: sources[0].solution ?? undefined, module: sources[0].module ?? undefined,
     supportedVersions: [...new Set(sources.map(source => source.version))].sort(),
+    ...(plan.outlinePath ? {outlinePath:plan.outlinePath} : {}),
     sourceCount: sources.length, memberCount: memberTopics.length };
 }
 
@@ -498,7 +518,8 @@ export function articleManifest(store: KnowledgeStore) {
       imageCount += images.length;
       return [source, chunks.all(source.id), images];
     });
-    const format = plan.apiType ? ["api-reference-v1",plan.apiParent,plan.apiType,plan.title] : "illustrated-article-v1";
+    const format = plan.apiType ? [plan.officialReference ? "api-reference-v2" : "api-reference-v1",plan.apiParent,plan.apiType,plan.title]
+      : plan.previousTopics ? ["outline-v1",plan.outlinePath,plan.title] : "illustrated-article-v1";
     return { fingerprint: digest([format, plan.topicGroupId, sources]), imageCount };
   };
 }

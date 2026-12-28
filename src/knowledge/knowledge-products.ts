@@ -7,7 +7,8 @@ import { parse as parseYaml } from "yaml";
 import { diffLines } from "diff";
 import type { KnowledgeStore } from "./store.js";
 import type { KnowledgeDocument } from "./domain.js";
-import { parseHelpHtml, parseToc, parsePdfBytes, type ParsedHelpHtml } from "./parsers.js";
+import { parseHelpHtml, parsePdfBytes, type ParsedHelpHtml } from "./parsers.js";
+import { isOutlineScript, outlineSourcePath, outlineWriter, parseHelpOutlines, type SourceOutline } from "./wiki-source-outline.js";
 import { resolveChmExtractor, chmExtractionArguments } from "./chm-extractor.js";
 import { IMAGE_EXTENSIONS, MAX_IMAGE_BYTES, refreshProductImages, type ProductImageImportStats } from "./product-image-import.js";
 import { legacyHtmlBody } from "./product-image-html2.js";
@@ -114,7 +115,7 @@ function files(root: string): string[] {
     const info = lstatSync(path);
     if (info.isSymbolicLink()) continue;
     if (info.isDirectory()) result.push(...files(path));
-    else if (SUPPORTED.has(extname(entry).toLowerCase()) || (extname(entry).toLowerCase() === ".js" && /(?:^|[\\/])(?:_toc|Data[\\/]Tocs)(?:[\\/]|$)/i.test(relative(root, path)))) result.push(path);
+    else if (SUPPORTED.has(extname(entry).toLowerCase()) || isOutlineScript(path)) result.push(path);
   }
   return result;
 }
@@ -330,6 +331,59 @@ export async function importKnowledgeProductsAsync(store: KnowledgeStore, option
   });
 }
 
+function sourceOutlines(root:string, paths:string[], warn:(message:string)=>void) {
+  let bytes=0;
+  return parseHelpOutlines(paths.filter(isOutlineScript).map(file=>({
+    path:relative(root,file),
+    read() {
+      const size=statSync(file).size;
+      bytes+=size;
+      if (size>8*1024*1024 || bytes>64*1024*1024) throw Error("TOC size limit exceeded");
+      return readFileSync(file,"utf8");
+    },
+  })),warn);
+}
+
+/** Source archives for pre-outline imports. Do not re-import documents,
+ * execute CHM tools, touch images/embeddings or enqueue generation. */
+export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, version:string, apply=false) {
+  const expanded:string[]=[];
+  try {
+    const {root,budget}=openProductSource(rootPath,expanded);
+    expandNestedZips(root,expanded,0,budget);
+    const paths=files(root), warnings:string[]=[];
+    const entries=sourceOutlines(root,paths,message=>warnings.push(message));
+    if (!entries.size || warnings.length) throw Error(warnings.join("; ") || "No official outline found");
+    const filesByKey=new Map<string,SourceOutline|null>();
+    for (const path of paths) {
+      if (!/\.html?$/i.test(path)) continue;
+      const key=outlineSourcePath(relative(root,path)), entry=entries.get(key);
+      if (!entry) continue;
+      const identity=sha256(readFileSync(path))+"|"+key;
+      filesByKey.set(identity,filesByKey.has(identity) ? null : entry);
+    }
+    const scan=store.db.transaction(()=>{
+      const docs=store.db.prepare("SELECT p.id,p.source_path,p.source_sha256 FROM knowledge_product_documents p INDEXED BY idx_wiki_source_products "+
+        "JOIN knowledge_documents d INDEXED BY idx_wiki_source_documents ON d.id=p.id "+
+        "JOIN knowledge_product_classifications c ON c.document_id=p.id "+
+        "WHERE d.kind='product_document' AND d.lifecycle IN ('approved','verified') AND c.classification='product' "+
+        "AND d.source_sha256=p.source_sha256 AND p.version=?").all(version) as {id:string;source_path:string;source_sha256:string}[];
+      const write=apply ? outlineWriter(store.db) : undefined;
+      let matched=0,changed=0;
+      for(const doc of docs) {
+        const entry=filesByKey.get(doc.source_sha256+"|"+outlineSourcePath(doc.source_path));
+        if (!entry) continue;
+        matched++;
+        if (write) changed+=write(doc.id,entry);
+      }
+      return {version,applied:apply,matched,changed,unmatched:docs.length-matched};
+    });
+    return apply ? scan.immediate() : scan();
+  } finally {
+    for (const path of expanded.reverse()) rmSync(path,{recursive:true,force:true});
+  }
+}
+
 type ImageBackfillOptions = { root: string; apply?: boolean; progress?: (processed: number, total: number) => void;
   onPageError?: (path: string, error: unknown) => void } & (
   { version: string } |
@@ -413,7 +467,12 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
     if (usage) report.imageUsage = usage.result;
     if (!base.sampleManagerVersion) throw new Error("sampleManagerVersion is required (or provide it in manifest.yaml)");
     // Synchronous imports record nested archive errors on the existing ingest run.
-    const { inputFiles, expanded: imageRoots, warnings } = prepare();
+    const { inputFiles: filesToImport, expanded: imageRoots, warnings } = prepare();
+    const inputFiles=filesToImport.filter(file=>!isOutlineScript(file));
+    const outlineWarnings:string[]=[];
+    const outline=sourceOutlines(root,filesToImport,message=>outlineWarnings.push(message));
+    report.warnings.push(...outlineWarnings);
+    const writeOutline=outlineWriter(store.db);
     report.warnings.push(...warnings);
     global.gc?.();
     store.db.exec("CREATE INDEX IF NOT EXISTS idx_knowledge_topics_lower_title ON knowledge_topics(lower(canonical_title))");
@@ -432,8 +491,8 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       const raw = readFileSync(path);
       const ext = extname(path).toLowerCase();
       const htmlParsed = ext === ".html" || ext === ".htm" ? parseHelpHtml(raw.toString("utf8")) : undefined;
-      const tocEntries = ext === ".js" ? parseToc(raw.toString("utf8")) : [];
-      const body = ext === ".pdf" ? (options.pdfText?.[path] ?? pdfToText(raw)) : ext === ".chm" ? `[CHM archive: ${raw.length} bytes; extraction is staged for the CHM parser]` : tocEntries.length ? `# Navigation\n\n${tocEntries.map((entry) => `- ${entry.title} -> ${entry.path}`).join("\n")}` : htmlParsed?.text ?? raw.toString("utf8");
+
+      const body = ext === ".pdf" ? (options.pdfText?.[path] ?? pdfToText(raw)) : ext === ".chm" ? `[CHM archive: ${raw.length} bytes; extraction is staged for the CHM parser]` : htmlParsed?.text ?? raw.toString("utf8");
       const sourceHash = sha256(raw);
       sourceHashes.push(`${relativePath}:${sourceHash}`);
       const parsed = infer(relativePath, body, local.documentFamilyId, local.documentType, local.module, ext === ".html" || ext === ".htm" ? raw.toString("utf8") : undefined, htmlParsed);
@@ -499,7 +558,7 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       const prior = (store.db.prepare("SELECT d.id,d.lifecycle FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id WHERE p.document_family_id=? AND p.version=? AND p.source_path=? AND d.id<>? ORDER BY d.updated_at DESC").all(familyId,version,relativePath,id) as Array<{id:string;lifecycle:string}>).find(row=>sameImportScope(store,row.id,options));
       const createdAt = now;
       store.upsertDocument({ id, kind: "product_document", title: parsed.title, body, lifecycle: "approved", projectNameSnapshot: local.product, sampleManagerVersion: version, solution: local.solution, module: parsed.module, visibility: "global", scopeType: "version", scopeKey: version, locator: `product-doc:${relativePath}`, commit: options.sourceCommit, sha256: sourceHash, createdAt, updatedAt: createdAt });
-      const metadata = { confidence: parsed.confidence, reasons: parsed.reasons, module: parsed.module, sourceFormat: htmlParsed?.sourceFormat ?? (tocEntries.length ? "toc" : parsed.sourceFormat), sourcePath: relativePath, sourceHash, normalizedContentSha256, parserVersion: HTML_PARSER_VERSION, ...(ext === ".pdf" && options.pdfText?.[path] !== undefined ? { pdfExtraction: "pdf-parse" } : {}), stableIdentifiers: parsed.stableIdentifiers, links: htmlParsed?.links ?? [], images: htmlParsed?.images ?? [], tocEntries, manifestRule: rule };
+      const metadata = { confidence: parsed.confidence, reasons: parsed.reasons, module: parsed.module, sourceFormat: htmlParsed?.sourceFormat ?? parsed.sourceFormat, sourcePath: relativePath, sourceHash, normalizedContentSha256, parserVersion: HTML_PARSER_VERSION, ...(ext === ".pdf" && options.pdfText?.[path] !== undefined ? { pdfExtraction: "pdf-parse" } : {}), stableIdentifiers: parsed.stableIdentifiers, links: htmlParsed?.links ?? [], images: htmlParsed?.images ?? [], tocEntries: [], manifestRule: rule };
       store.db.prepare(`INSERT INTO knowledge_product_documents(id,document_family_id,document_type,language,authority,source_path,source_sha256,version,sections_json,metadata_json,revision_id,topic_group_id,normalized_content_sha256,parser_version,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET normalized_content_sha256=excluded.normalized_content_sha256,parser_version=excluded.parser_version,updated_at=excluded.updated_at`).run(id, familyId, parsed.documentType, local.language ?? "en", local.authority ?? "official", relativePath, sourceHash, version, JSON.stringify(parsed.sections), JSON.stringify(metadata), revisionId, `family:${familyId}`, normalizedContentSha256, HTML_PARSER_VERSION, createdAt, createdAt);
       if (!advanceCurrentProductBinding(store, id, familyId, version, relativePath, now,options)) {
         // A document family is the compatibility identity used by the first
@@ -526,6 +585,11 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       report.documents.push(id); report.items.push({ path: relativePath, id, status: prior?.id ? "updated" : "imported" });
       if (hasBatchTables) store.db.prepare("INSERT OR REPLACE INTO knowledge_product_document_items(id,run_id,relative_path,document_id,status,source_sha256,metadata_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)").run(`${runId}:${relativePath}`, runId, relativePath, id, prior?.id ? "updated" : "imported", sourceHash, JSON.stringify(metadata), now, now);
       })();
+      // Unchanged HTML can move in the publisher's table of contents.
+      if (htmlParsed && outline.size) {
+        const entry=outline.get(outlineSourcePath(relativePath));
+        if (entry || !outlineWarnings.length) writeOutline(id,entry);
+      }
       // Also run on unchanged documents. Sibling images can change independently
       // of the HTML digest, including on a re-import of pre-image documents.
       if (options.classification !== "project" && (htmlParsed || ext === ".md" || ext === ".markdown")) {

@@ -4,6 +4,8 @@ import { buildWikiDirectoryPaths } from "./wiki-directory.js";
 import { apiTopic, apiTopicPath, guidePath, referencePath } from "./wiki-api-topic.js";
 import { readingPaths, wikiSourceContext } from "./wiki-topics.js";
 import { WikiReadConflict, wikiReadEpoch } from "./wiki-access.js";
+import { readingSection, sharedSection } from "./wiki-outline-plans.js";
+import type { SourceOutline } from "./wiki-source-outline.js";
 
 export const WIKI_DIRECTORY_TAXONOMY_VERSION = 4;
 
@@ -21,6 +23,8 @@ export interface WikiDirectoryCandidate {
   solution?: string;
   module?: string;
   apiPath?: string[];
+  officialPath?: string[];
+  officialOrder?: number;
 }
 
 export interface WikiDirectoryAssignment {
@@ -33,6 +37,7 @@ export interface WikiDirectoryAssignment {
   directoryContext?: string;
   rawPath?: string;
   classificationSource: string;
+  officialOrder?: number;
   taxonomyVersion: number;
   updatedAt?: string;
 }
@@ -137,7 +142,22 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
   // translated the title. Use covering indexes, never the document bodies.
   const refs = new Set(base.flatMap(item => item.sourceRefs));
   const apiPaths = new Map<string, string[]>();
+  const official = new Map<string,{version:string;entry?:SourceOutline;product:string;language:string}>();
+  const withOutline=store.db.prepare("SELECT 1 FROM knowledge_wiki_source_outline LIMIT 1").get();
   if (refs.size) {
+    if (withOutline) {
+      const sourceRows=store.db.prepare(`SELECT p.id,p.version,p.language,p.source_path AS path,d.solution,d.project_name_snapshot AS product,o.entry_json
+        FROM json_each(?) j
+        CROSS JOIN knowledge_product_documents p INDEXED BY idx_wiki_source_products ON p.id=j.value
+        CROSS JOIN knowledge_documents d INDEXED BY idx_wiki_source_documents ON d.id=p.id
+        LEFT JOIN knowledge_wiki_source_outline o ON o.document_id=p.id
+        WHERE d.kind='product_document' AND d.lifecycle IN ('approved','verified')`)
+        .iterate(JSON.stringify([...refs])) as Iterable<Record<string,string>>;
+      for(const doc of sourceRows) {
+        const product=wikiSourceContext(doc.path,doc.solution).product || doc.product || doc.solution;
+        official.set(doc.id,{version:doc.version,entry:doc.entry_json ? JSON.parse(doc.entry_json) : undefined,product,language:doc.language});
+      }
+    }
     const documents = store.db.prepare(`SELECT p.id,p.document_family_id AS family,p.language,p.source_path AS path,
         d.title,d.solution,d.module,d.project_name_snapshot AS product
       FROM json_each(?) j
@@ -182,6 +202,17 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     const path = apiPaths.get(refs[0]);
     return path && refs.every(ref => apiPaths.get(ref)?.join("/") === path.join("/")) ? path : undefined;
   }
+  function officialPath(ids:string[]) {
+    if (!withOutline || !ids.length) return;
+    const docs=ids.map(id=>official.get(id)!);
+    if (docs.some(d=>!d || d.product!==docs[0].product || d.language!==docs[0].language)) return;
+    const section=sharedSection(docs,d=>d.entry);
+    if (!section) return;
+    const path=readingSection(section);
+    const {language,product}=docs[0];
+    if (language && language!=="en") path[0]+=" ("+language+")";
+    return {officialPath:[cleanLabel(product),...path].filter((value):value is string=>!!value),officialOrder:section.order};
+  }
   const candidates = base.map((item) => ({
     identityKey: item.identityKey,
     pageId: item.pageId,
@@ -191,6 +222,7 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     solution: item.solution,
     module: item.module,
     apiPath: sharedApiPath(item.sourceRefs),
+    ...officialPath(item.sourceRefs),
   }));
   // A project outline may contain both public and project pages, even
   // pages citing exactly the same document. Qualify at page scope.
@@ -217,6 +249,22 @@ function scopeKey(scope: WikiDirectoryScope): { projectId: string; environment: 
   return { projectId: scopeValue(scope.projectId), environment: scopeValue(scope.environment) };
 }
 
+// Combine the old and new names for the same manual areas. These are
+// presentation aliases only. Source identities and prompts retain the TOC.
+function manualPath(path:string[], official:boolean) {
+  const [product,area,...rest]=path;
+  if (!/^samplemanager$/i.test(product)) return path;
+  if (!official) {
+    if (area==="Development") return [product,"Developer reference",...rest];
+    return [product,"Getting Started","Other guides",...path.slice(1).filter(x=>x!=="Product guides")];
+  }
+  if (area==="Connecting SampleManager to Other Applications") return [product,"Connectivity",...rest];
+  if (area==="Expressions, Statistical Scripts, and Calculations") return [product,"Expressions and calculations",...rest];
+  if (/^SampleManager (SQC|Stability|IDI|PIMS)$/.test(area))
+    return [product,"Specialized applications",area,...(rest.length?[rest.join(" › ")]:[])];
+  return path;
+}
+
 /** Preserve source provenance separately from the short, shared reading path. */
 export function classifyWikiDirectory(candidates: WikiDirectoryCandidate[], taxonomyVersion = WIKI_DIRECTORY_TAXONOMY_VERSION): Map<string, WikiDirectoryAssignment> {
   const prepared = candidates.map(candidate => {
@@ -225,7 +273,8 @@ export function classifyWikiDirectory(candidates: WikiDirectoryCandidate[], taxo
       : [candidate.solution, candidate.module].map(cleanLabel).filter((item): item is string => Boolean(item));
     return { raw, base, title: candidate.title };
   });
-  const paths = readingPaths(prepared.map((item,i) => candidates[i].apiPath ? {base:[], title:""} : item));
+  const paths = readingPaths(prepared.map((item,i) => candidates[i].apiPath || candidates[i].officialPath ? {base:[], title:""} : item));
+  const manual=candidates.some(item=>item.officialPath?.[0]?.toLowerCase()==="samplemanager" && !item.apiPath);
   const categories = new Map<string, Set<string>>();
   const guides = paths.map(path => {
     const guide = guidePath(path);
@@ -236,14 +285,28 @@ export function classifyWikiDirectory(candidates: WikiDirectoryCandidate[], taxo
     }
     return guide;
   });
+  // Small subsections are chapters of the parent in the reading view.
+  // Keep their exact official locations in the generation plan and context.
+  const sizes=new Map<string,number>();
+  for (const item of candidates) {
+    if (item.apiPath || !item.officialPath) continue;
+    const path=manualPath(item.officialPath,true);
+    const key=path.slice(0,3).join("/");
+    sizes.set(key,(sizes.get(key) ?? 0)+1);
+  }
   return new Map(candidates.map((candidate, index) => {
     const { raw, base } = prepared[index];
     const guide = guides[index];
     const productPage = paths[index].length === 1 && base.length > 0;
     const selected = (categories.get(guide[1])?.size ?? 0) > 1 ? guide : paths[index];
-    const displayPath = candidate.apiPath ?? (productPage && /^samplemanager$/i.test(selected[0]) && categories.size >= 3
+    const classified = candidate.apiPath ?? candidate.officialPath ?? (productPage && /^samplemanager$/i.test(selected[0]) && categories.size >= 3
       ? [...selected, "Product guides"] : referencePath(selected, candidate.title));
-    const context = base.filter(part => !displayPath.some(label => normalized(label) === normalized(part)));
+    const fullPath = manual && !candidate.apiPath ? manualPath(classified,!!candidate.officialPath) : classified;
+    const compact=!!candidate.officialPath && !candidate.apiPath && fullPath.length===4 &&
+      /^samplemanager$/i.test(fullPath[0]) && fullPath[1]!=="Developer reference" &&
+      (sizes.get(fullPath.slice(0,3).join("/")) ?? Infinity)<=12;
+    const displayPath=compact ? fullPath.slice(0,3) : fullPath;
+    const context = (compact ? fullPath : base).filter(part => !displayPath.some(label => normalized(label) === normalized(part)));
     return [candidate.identityKey, {
       scopeProjectId: "",
       scopeEnvironment: "",
@@ -251,9 +314,11 @@ export function classifyWikiDirectory(candidates: WikiDirectoryCandidate[], taxo
       pageId: candidate.pageId,
       topicGroupId: candidate.topicGroupId,
       displayPath,
+      officialOrder: candidate.apiPath ? undefined : candidate.officialOrder,
       directoryContext: context.join(" / ") || undefined,
       rawPath: raw.join("/"),
-      classificationSource: candidate.apiPath ? "api_topic" : !displayPath.length ? "article" : productPage ? "product" : "reading_topic",
+      classificationSource: candidate.apiPath ? "api_topic" : candidate.officialPath ? "official_topic"
+        : !displayPath.length ? "article" : productPage ? "product" : "reading_topic",
       taxonomyVersion,
     }];
   }));
@@ -270,18 +335,18 @@ function persistAssignments(store: KnowledgeStore, scope: WikiDirectoryScope, as
       release.run(key.projectId, key.environment, row.pageId, row.identityKey);
     }
     const write = store.db.prepare(`INSERT INTO knowledge_wiki_directory_assignments
-    (scope_project_id,scope_environment,identity_key,page_id,topic_group_id,display_path,directory_context,raw_path,classification_source,taxonomy_version,created_at,updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+    (scope_project_id,scope_environment,identity_key,page_id,topic_group_id,display_path,directory_context,raw_path,classification_source,taxonomy_version,created_at,updated_at,official_order)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(scope_project_id,scope_environment,identity_key) DO UPDATE SET
       page_id=excluded.page_id,topic_group_id=excluded.topic_group_id,display_path=excluded.display_path,
       directory_context=excluded.directory_context,raw_path=excluded.raw_path,classification_source=excluded.classification_source,
-      taxonomy_version=excluded.taxonomy_version,updated_at=excluded.updated_at`);
+      taxonomy_version=excluded.taxonomy_version,updated_at=excluded.updated_at,official_order=excluded.official_order`);
     const now = new Date().toISOString();
     for (const row of assignments) {
       check?.();
       write.run(key.projectId, key.environment, row.identityKey, row.pageId, row.topicGroupId ?? null,
         row.displayPath.join("/"), row.directoryContext ?? null, row.rawPath ?? null, row.classificationSource,
-        row.taxonomyVersion, now, now);
+        row.taxonomyVersion, now, now, row.officialOrder ?? null);
     }
   });
   persist.immediate();
@@ -290,7 +355,7 @@ function persistAssignments(store: KnowledgeStore, scope: WikiDirectoryScope, as
 
 export function listWikiDirectoryAssignments(store: KnowledgeStore, scope: WikiDirectoryScope = {}): WikiDirectoryAssignment[] {
   const key = scopeKey(scope);
-  const rows = store.db.prepare(`SELECT scope_project_id,scope_environment,identity_key,page_id,topic_group_id,display_path,directory_context,raw_path,classification_source,taxonomy_version,updated_at
+  const rows = store.db.prepare(`SELECT scope_project_id,scope_environment,identity_key,page_id,topic_group_id,display_path,directory_context,raw_path,classification_source,taxonomy_version,updated_at,official_order
     FROM knowledge_wiki_directory_assignments WHERE scope_project_id=? AND scope_environment=? ORDER BY display_path, page_id`).all(key.projectId, key.environment) as Row[];
   return rows.map((row) => ({
     scopeProjectId: String(row.scope_project_id ?? ""),
@@ -302,6 +367,7 @@ export function listWikiDirectoryAssignments(store: KnowledgeStore, scope: WikiD
     directoryContext: text(row.directory_context),
     rawPath: text(row.raw_path),
     classificationSource: String(row.classification_source ?? "derived"),
+    officialOrder: row.official_order==null ? undefined : Number(row.official_order),
     taxonomyVersion: Number(row.taxonomy_version ?? WIKI_DIRECTORY_TAXONOMY_VERSION),
     updatedAt: text(row.updated_at),
   }));
@@ -376,7 +442,7 @@ function planChanges(store: KnowledgeStore, rows: Row[], current: WikiDirectoryA
     // Only the matching page can inherit the normalized path below.
     const saved = previous.get(identity) ?? (identity.startsWith("project-topic:")
       ? previous.get(identity.slice("project-".length)) : undefined);
-    if (!saved?.rawPath || saved.taxonomyVersion < 2 || saved.pageId !== row.id || changed.has(String(row.topic_group_id))) return row;
+    if (!saved?.rawPath || saved.taxonomyVersion === 1 || saved.pageId !== row.id || changed.has(String(row.topic_group_id))) return row;
     return { ...row, directory_path: saved.rawPath };
   });
   const assignments = classifyWikiDirectory(candidatesFromRows(store, inputs));
@@ -384,7 +450,7 @@ function planChanges(store: KnowledgeStore, rows: Row[], current: WikiDirectoryA
     const old = previous.get(item.identityKey);
     return !old || old.taxonomyVersion !== item.taxonomyVersion || old.pageId !== item.pageId ||
       old.displayPath.join("/") !== item.displayPath.join("/") || old.directoryContext !== item.directoryContext ||
-      old.classificationSource !== item.classificationSource || old.rawPath !== item.rawPath;
+      old.classificationSource !== item.classificationSource || old.officialOrder !== item.officialOrder || old.rawPath !== item.rawPath;
   });
   const remove = current.map(row => row.identityKey).filter(key => !assignments.has(key));
   return { total: assignments.size, affected, remove };

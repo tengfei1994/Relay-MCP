@@ -57,6 +57,7 @@ import { PROVIDER_MODELS_MIGRATION } from "./migrations/061-provider-models.js";
 import { PROJECT_MEMORY_MIGRATION } from "./migrations/062-project-memory.js";
 import { WIKI_ARTICLES_MIGRATION } from "./migrations/063-wiki-articles.js";
 import { WIKI_READ_VISIBILITY_MIGRATION } from "./migrations/064-wiki-read-visibility.js";
+import { WIKI_SOURCE_OUTLINE_MIGRATION } from "./migrations/065-wiki-source-outline.js";
 import { PROVIDER_CONNECTIONS_MIGRATION } from "./migrations/060-provider-connections.js";
 import { localChunkRanges } from "./product-chunks.js";
 import { PROVIDER_SECRETS_MIGRATION } from "./migrations/039-provider-secrets.js";
@@ -149,6 +150,7 @@ const KNOWLEDGE_MIGRATIONS: Array<{ version: string; sql: string; requiresForeig
   PROJECT_MEMORY_MIGRATION,
   WIKI_ARTICLES_MIGRATION,
   WIKI_READ_VISIBILITY_MIGRATION,
+  WIKI_SOURCE_OUTLINE_MIGRATION,
 ];
 
 const KNOWLEDGE_BUSY_TIMEOUT_MS = parseBoundedNumber(

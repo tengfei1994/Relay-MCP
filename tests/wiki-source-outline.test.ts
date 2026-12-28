@@ -1,0 +1,206 @@
+import assert from "node:assert/strict";
+import test, {type TestContext} from "node:test";
+import {mkdtempSync,rmSync,writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {zipSync,strToU8} from "fflate";
+import {createKnowledgeStore} from "../src/knowledge/store.js";
+import {backfillWikiOutline,importKnowledgeProducts} from "../src/knowledge/knowledge-products.js";
+import {parseHelpOutlines,outlineWriter,type SourceOutline} from "../src/knowledge/wiki-source-outline.js";
+import {wikiCatalog,pendingWikiWork} from "../src/knowledge/wiki-plans.js";
+import {WikiGenerationService} from "../src/knowledge/wiki-generation.js";
+import {WikiService} from "../src/knowledge/wiki.js";
+import {wikiReadEpoch} from "../src/knowledge/wiki-access.js";
+import {classifyWikiDirectory,ensureWikiDirectoryAssignments,wikiDirectoryNeedsRepair} from "../src/knowledge/wiki-directory-assignments.js";
+import type {ManagedProviderHandle} from "../src/knowledge/provider-registry.js";
+
+function fixture(t:TestContext) {
+  const root=mkdtempSync(join(tmpdir(),"wiki-outline-"));
+  const store=createKnowledgeStore({dbPath:join(root,"test.db")});
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  const write=outlineWriter(store.db);
+  const chapter:SourceOutline={book:"21.3 Docs/User/DS_HTML5",library:"",parent:"41",path:["Workflows","Reporting nodes"],order:1};
+  function add(id:string,options:{lang?:string;project?:string;title?:string;version?:string;member?:string;owner?:string;module?:string}={}) {
+    const {lang="en",project,title="Guide "+id,version="21.3",member=id,owner,module="Lab"}=options;
+    const path=owner ? "SampleManagerDevDocs/Content/SampleManagerFormDesigner/"+id+".html" : "DS_HTML5/Content/SM/Workflow/"+id+".htm";
+    store.upsertDocument({id,kind:"product_document",title,body:"# "+title+"\n\nText "+id,lifecycle:"approved",
+      solution:"SampleManager",module,projectId:project,locator:"product-doc:"+path,sha256:id,createdAt:"now",updatedAt:"now"});
+    store.db.prepare("INSERT INTO knowledge_product_documents(id,document_family_id,document_type,language,source_path,source_sha256,version,topic_group_id,created_at,updated_at) VALUES (?,?, 'guide',?,?,?,?,?,'now','now')")
+      .run(id,owner ? "help:Thermo.SM~Thermo.SM."+owner+"~"+id : id,lang,path,id,version,"topic-"+member);
+    store.db.prepare("INSERT INTO knowledge_product_classifications(document_id,classification,updated_at) VALUES (?,?,'now')").run(id,project?"project":"product");
+  }
+  return {store,root,write,chapter,add};
+}
+
+const script=(path:string,body:string)=>({path,read:()=>body});
+const outline="DS_HTML5/Data/Tocs/";
+const tree="define({numchunks:1,tree:{n:[{i:0,c:0,n:[{i:1,c:0},{i:2,c:0}]}]}});";
+const chunk="define({'/Content/SM/Main.htm':{i:[0],t:['Batch Management'],b:['']},'/Content/SM/Add.htm':{i:[1],t:['New Batch'],b:['']},'/Content/SM/Edit.htm':{i:[2],t:['Batch Editor'],b:['']}});";
+
+test("original directory indexes are data, preserve vendor ordering and disambiguate nested books",()=>{
+  const prefix="Docs/Manual.zip.expanded-0123456789ab/";
+  const dev="SampleManagerDevDocs/Content/VGL/_toc/";
+  const entries=parseHelpOutlines([
+    script(prefix+outline+"toc.js",tree),
+    script(prefix+outline+"toc_Chunk0.js",chunk),
+    script(dev+"c0.js",'(function () { Innovasys.DynamicToc.injectNodeInfo("n0", null, [{"id":"n1","t":"Lists &amp; Sets","cc":"c1"},])})();'),
+    script(dev+"c1.js",'(function () { Innovasys.DynamicToc.injectNodeInfo("n1", "c1", [{"id":"n2","t":"Log(String[])","u":"Data%20Types.html#example"},{"id":"n3","t":"Bad","u":"../else.html"},])})();'),
+  ]);
+  assert.equal(entries.size,4);
+  const add=entries.get("Docs/Manual.zip/DS_HTML5/Content/SM/Add.htm")!;
+  assert.deepEqual(add.path,["Batch Management"]);assert.equal(add.order,2);
+  assert.deepEqual(entries.get("SampleManagerDevDocs/Content/VGL/Data Types.html")?.path,["Lists & Sets"]);
+});
+
+test("corrupt or cyclic indexes fall back independently and ambiguous links stay out of the catalog",()=>{
+  const bad=script("Other/_toc/c0.js",'(function () { Innovasys.DynamicToc.injectNodeInfo("n0",null,[{"id":"a","t":"oops","u":"x.htm"}])})();globalThis.fail()');
+  const warnings:string[]=[];
+  const entries=parseHelpOutlines([script(outline+"toc.js",tree.replace("i:2","i:0")),
+    script("Example/_toc/c0.js",'(function () { Innovasys.DynamicToc.injectNodeInfo("n0", null, [{"id":"a","t":"A","u":"same.htm"},{"id":"b","t":"B","u":"same.htm"}])})();'),
+    script(outline+"toc_Chunk0.js",chunk),bad],w=>warnings.push(w));
+  assert.equal(warnings.length,1);
+  assert.deepEqual([...entries.keys()],["Other/x.htm"]);
+});
+
+test("nested ZIP import attaches indexes to HTML only, backfill requires matching path, version, hash and public status",t=>{
+  const {store,root}=fixture(t);
+  const file=join(root,"manual.zip");
+  const pack=(change=false)=>writeFileSync(file,zipSync({"21.3 Docs/Manual.zip":zipSync({
+    [outline+"toc.js"]:strToU8(tree),[outline+"toc_Chunk0.js"]:strToU8(chunk),
+    "DS_HTML5/Content/SM/Main.htm":strToU8("<h1>Batch Management</h1>"),
+    "DS_HTML5/Content/SM/Edit.htm":strToU8("<h1>Set a status</h1>"),
+    "DS_HTML5/Content/SM/Add.htm":strToU8(change?"<h1>Different</h1>":"<h1>Plan a new batch</h1>"),
+  })}));
+  pack();
+  const options={root:file,sampleManagerVersion:"21.3",solution:"SampleManager",module:"Lab",classification:"product" as const};
+  const report=importKnowledgeProducts(store,options);
+  assert.equal(report.imported,3,JSON.stringify(report.errors));
+  assert.equal(store.db.prepare("select count(*) from knowledge_wiki_source_outline").pluck().get(),3);
+  for(const id of report.documents)store.db.prepare("INSERT OR REPLACE INTO knowledge_product_classifications(document_id,classification,updated_at) VALUES (?,'product','now')").run(id);
+  const before=wikiCatalog(store,{});assert.equal(before.plans.length,1);
+  store.db.exec("DELETE FROM knowledge_wiki_source_outline");
+  assert.equal(wikiCatalog(store,{}).plans.length,3);
+  assert.equal(backfillWikiOutline(store,file,"21.1").matched,0);
+  assert.equal(backfillWikiOutline(store,file,"21.3").matched,3);
+  assert.equal(store.db.prepare("select count(*) from knowledge_wiki_source_outline").pluck().get(),0);
+  pack(true);
+  assert.equal(backfillWikiOutline(store,file,"21.3",true).changed,2);
+  assert.equal(backfillWikiOutline(store,file,"21.3",true).changed,0);
+  pack();
+  store.db.exec("UPDATE knowledge_product_classifications SET classification='project'");
+  assert.equal(backfillWikiOutline(store,file,"21.3",true).matched,0);
+  store.db.exec("UPDATE knowledge_product_classifications SET classification='product'");
+  assert.equal(importKnowledgeProducts(store,options).unchanged,3);
+  assert.equal(wikiCatalog(store,{}).plans.length,1);
+  assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_ingest_jobs WHERE kind='wiki_generation'").pluck().get(),0);
+});
+
+test("12-topic chapters preserve scoped owners, edition pairs, source coverage and paused member selections",t=>{
+  const {store,add,chapter,write}=fixture(t);
+  for(let i=0;i<25;i++)add("s"+i);
+  const old=wikiCatalog(store,{});
+  const pending=pendingWikiWork(old,{topicGroupIds:["topic-s0"]});
+  for(let i=0;i<25;i++)write("s"+i,{...chapter,order:25-i});
+  const current=wikiCatalog(store,{});
+  assert.equal(current.plans.length,3);
+  assert.equal(new Set(current.plans.flatMap(p=>p.sources.map(s=>s.id))).size,25);
+  assert.equal(current.byId.get("topic-s24")!.sources[0].id,"s24");
+  const next=pendingWikiWork(current,pending);
+  assert.deepEqual(next.topicGroupIds,["topic-s0"]);
+  write("s0",{...chapter,order:0});
+  const moved=pendingWikiWork(wikiCatalog(store,{}),next);
+  assert.equal(moved.topicGroupIds.length,1);
+  assert.equal(moved.guideMembers[moved.topicGroupIds[0]].length,1);
+  for(const [id,options] of [["fr",{lang:"fr"}],["private",{project:"lab"}],["other",{module:"Other"}]] as const) {
+    add(id,options);write(id,chapter);
+  }
+  add("old",{version:"21.1",member:"s0"});write("old",{...chapter,parent:"older",path:["Former category"]});
+  const scoped=wikiCatalog(store,{projectId:"lab"});
+  for(const id of ["fr","private","other"]) assert.equal(scoped.byId.get("topic-"+id)?.sources.length,1);
+  const editions=scoped.byId.get("topic-s0")!;
+  assert.ok(editions.sources.some(s=>s.id==="old"));assert.deepEqual(editions.outlinePath,chapter.path);
+});
+
+test("outline write invalidates existing navigation, retains manual work and verifies every cited family",async t=>{
+  const {store,add,chapter,write}=fixture(t),wiki=new WikiService(store);
+  for (const id of ["foo","bar"]) {
+    add(id);
+    wiki.upsertGenerated({topicGroupId:"topic-"+id,pageKey:"old/"+id,title:"Read "+id,body:"Body",fingerprint:id,
+      sourceRefs:[id],supportedVersions:["21.3"],sections:[{key:"main",kind:"common",title:"Overview",body:"Body",
+        citations:[{documentId:id,chunkIds:[id+":chunk:0"]}],sortOrder:0}]});
+  }
+  ensureWikiDirectoryAssignments(store);
+  const old=wikiReadEpoch(store,{},true);
+  write("foo",chapter);write("bar",{...chapter,order:2});
+  assert.ok(wikiReadEpoch(store,{},true)>old && wikiDirectoryNeedsRepair(store,{}));
+  ensureWikiDirectoryAssignments(store);
+  const read={actorId:0,isAdmin:true,readTopic:true,path:"SampleManager/Workflows/Reporting nodes"};
+  const legacy=wiki.listNavigation(read);
+  assert.deepEqual(legacy.articles?.map(p=>p.title),["Read foo","Read bar"]);
+  const edited=legacy.articles![0];
+  wiki.edit({...read,id:edited.id,body:"Keep this edit",reason:"Reviewed"});
+  let refs=["foo"];
+  const driver=new WikiGenerationService(store,undefined,{chat:async messages=>{
+    assert.match(messages[1].content,/one integrated chapter/);
+    return {text:JSON.stringify({title:"Wrong heading",sections:[{key:"one",title:"Steps",kind:"common",body:"Steps",sourceRefs:refs}]})};
+  }} as ManagedProviderHandle);
+  await assert.rejects(driver.generate({topicGroupId:"topic-foo"}),/omitted a source family/);
+  refs=["foo","bar"];
+  const page=await driver.generate({topicGroupId:"topic-foo"});
+  assert.equal(page.title,"Reporting nodes");
+  assert.equal(wiki.get({...read,id:edited.id}).body,"Keep this edit");
+  assert.equal(wiki.listNavigation(read).descendantTotal,2);
+  assert.equal((await driver.generate({topicGroupId:"topic-bar"})).skipped,"unchanged");
+});
+
+test("short official API references retain signatures, detail and citations without sending a model request",async t=>{
+  const {store,add,chapter,write}=fixture(t);
+  for(const id of ["Show(String[])","Hide"]) {
+    add(id,{owner:"View",title:id+" Method"});write(id,{...chapter,library:"Form Designer"});
+  }
+  const service=new WikiGenerationService(store,undefined,{chat:async()=>{throw Error("unexpected provider call")}} as ManagedProviderHandle);
+  const result=await service.generate({topicGroupId:"topic-Hide"});
+  const page=new WikiService(store).get({actorId:0,isAdmin:true,id:result.pageId});
+  assert.match(page.body,/Member index/);
+  assert.match(page.body,/Text Show\(String\[\]\)/);
+  assert.equal(page.sections?.length,3);
+  assert.deepEqual(new Set(page.sourceRefs),new Set(["Show(String[])","Hide"]));
+});
+
+test("a book change invalidates an in-flight chapter and leaves no incomplete revision",async t=>{
+  const {store,add,chapter,write}=fixture(t);
+  for(const id of ["one","two"]) {add(id);write(id,chapter);}
+  const previous=wikiCatalog(store,{}).plans[0];
+  assert.ok(previous.previousTopics);
+  const driver=new WikiGenerationService(store,undefined,{chat:async()=>{
+    write("two",{...chapter,parent:"different",path:["Workflows","Lab nodes"]});
+    return {text:JSON.stringify({sections:[{key:"main",kind:"common",body:"old grouping",title:"Old",sourceRefs:["one","two"]}]})};
+  }} as ManagedProviderHandle);
+  await assert.rejects(driver.generate({topicGroupId:previous.topicGroupId}),/sources changed/);
+  assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_wiki_pages").pluck().get(),0);
+  assert.equal(wikiCatalog(store,{}).plans.length,2);
+});
+
+test("different books, incomplete editions and repeated old topic titles cannot pull other manuals into an article",t=>{
+  const {store,add,chapter,write}=fixture(t);
+  add("here");write("here",chapter);
+  add("here-old",{member:"here",version:"21.1"});write("here-old",{...chapter,book:"21.1 Docs/Other/DS_HTML5"});
+  add("missing");write("missing",chapter);
+  add("missing-old",{member:"missing",version:"21.1"});
+  add("single");write("single",chapter);
+  assert.equal(wikiCatalog(store,{}).plans.length,3);
+  const old=wikiCatalog(store,{}).byId.get("topic-single")!;
+  assert.deepEqual(old.sources.map(s=>s.id),["single"]);
+  store.db.prepare("UPDATE knowledge_product_documents SET source_path='Other.htm' WHERE id='single'").run();
+  assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_wiki_source_outline WHERE document_id='single'").pluck().get(),0);
+});
+
+test("a short guide reads as one chapter list while large sections retain their subsections",()=>{
+  const candidates=Array.from({length:13},(_,i)=>({identityKey:"id"+i,pageId:"page"+i,title:"Entry "+i,
+    officialPath:["SampleManager","Dynamic Data","Batch Management","Section "+i],officialOrder:i+1}));
+  const short=classifyWikiDirectory(candidates.slice(0,12));
+  assert.deepEqual(short.get("id0")!.displayPath,["SampleManager","Dynamic Data","Batch Management"]);
+  assert.equal(short.get("id0")!.directoryContext,"Section 0");
+  const large=classifyWikiDirectory(candidates);
+  assert.deepEqual(large.get("id0")!.displayPath,candidates[0].officialPath);
+});

@@ -99,6 +99,7 @@ test("TOC paths normalize inside the book and escaping links cannot authorize re
   assert.equal(scanned.size,1);
   scanned.clear();
   assert.equal(parse("Content/%2e%2e/../outside.htm").size,2);
+  assert.equal(parse("%2fother.example/test.htm").size,2);
   assert.equal(scanned.size,0);
 });
 
@@ -377,6 +378,20 @@ test("an outline article keeps its current location when only the older edition 
   assert.ok(wikiDirectoryNeedsRepair(store,{}));
   ensureWikiDirectoryAssignments(store);
   assert.equal(listWikiDirectoryAssignments(store)[0].officialOrder,2);
+});
+
+test("a standalone guide citing only the previous edition follows the current official heading",t=>{
+  const {store,add,chapter,write}=fixture(t);
+  add("a");add("old",{member:"a",version:"21.1"});
+  write("a",chapter);
+  write("old",{...chapter,book:"21.1 Docs/User/DS_HTML5",parent:"former",path:["Legacy"]});
+  const plan=wikiCatalog(store,{}).plans[0];
+  assert.equal(plan.previousTopics,undefined);
+  new WikiService(store).upsertGenerated({topicGroupId:plan.topicGroupId,pageKey:"a",title:"Guide",body:"Body",fingerprint:"a",
+    sourceRefs:["old"],supportedVersions:["21.1","21.3"],sections:[{key:"main",kind:"common",title:"Overview",body:"Body",
+      citations:[{documentId:"old",chunkIds:["old:chunk:0"]}],sortOrder:0}]});
+  ensureWikiDirectoryAssignments(store);
+  assert.deepEqual(listWikiDirectoryAssignments(store)[0].displayPath,["SampleManager",...chapter.path]);
 });
 
 test("the directory follows the latest chapter for editions linked by an active binding",t=>{
@@ -667,6 +682,9 @@ test("a missing child chunk never turns an index page into a leaf and localized 
   assert.equal(parseHelpOutlines([missing,script("VGL/_toc/c2.js",scriptBody("c2"))]).size,0);
   assert.equal(parseHelpOutlines([missing,script("VGL/_toc/c3.js",scriptBody("c2"))]).size,0);
   assert.equal(parseHelpOutlines([missing,script("VGL/_toc/c3.js",scriptBody("c0"))]).size,2);
+  const scanned=new Set<string>();
+  assert.equal(parseHelpOutlines([missing,script("VGL/_toc/c3.js",scriptBody("c0").replace(/\[.*\]/,"[]"))],undefined,scanned).size,0);
+  assert.equal(scanned.size,0);
   assert.equal(parseHelpOutlines([script(outline+"toc.js",tree),script(outline+"toc_Chunk1.js",chunk)]).size,0);
   const entry={book:"Test",library:"",order:1,path:["Actions"],parent:"p"};
   readingSection(entry)[0]+=" (fr)";

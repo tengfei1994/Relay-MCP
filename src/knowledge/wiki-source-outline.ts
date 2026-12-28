@@ -99,7 +99,7 @@ function innovasys(files:OutlineScript[]) {
   // to injectNodeInfo can name the declaring file, e.g. c0 inside c1.js.
   for (const [id,expected] of required) {
     const actual=locations.get(id);
-    if (actual?.file!==expected.file || (actual.link!==expected.parent && actual.link!==expected.file))
+    if (!groups.get(id)?.length || actual?.file!==expected.file || (actual.link!==expected.parent && actual.link!==expected.file))
       throw Error("Missing or misplaced Innovasys child chunk");
   }
   if (locations.size!==required.size+1) throw Error("Unexpected Innovasys group");
@@ -109,8 +109,10 @@ function innovasys(files:OutlineScript[]) {
 
 function localPath(book:string,url:string) {
   let path:string;
-  try { path=decodeURIComponent(url.split(/[?#]/,1)[0]).replaceAll("\\","/").replace(/^\/+/,""); }
+  try { path=decodeURIComponent(url.split(/[?#]/,1)[0]).replaceAll("\\","/"); }
   catch { return null; }
+  if (path.startsWith("//")) return null;
+  if (path.startsWith("/")) path=path.slice(1);
   if (!/\.html?$/i.test(path)) return;
   // Normalize within the book before adding its archive prefix. A broken
   // link cannot establish that another page was deliberately unlisted.

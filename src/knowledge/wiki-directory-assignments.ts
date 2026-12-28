@@ -230,12 +230,12 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     // Only consult its own live, scoped plan if the citations are incomplete.
     const hasMissingEdition=()=>item.versions.some(version=>docs.some(family=>
       !docs.some(d=>d.version===version && d.member===family.member)));
-    if (item.topicGroupId?.startsWith("outline:") && (!section || hasMissingEdition())) {
+    if (item.topicGroupId && (hasMissingEdition() || (!section && item.topicGroupId.startsWith("outline:")))) {
       const scope={projectId:text(row.project_id),environment:text(row.environment)};
       const key=JSON.stringify(scope);
       if (!scopedCatalogs.has(key)) scopedCatalogs.set(key,wikiCatalog(store,scope));
       const plan=scopedCatalogs.get(key)!.byId.get(item.topicGroupId);
-      if (plan?.previousTopics && plan.topicGroupId===item.topicGroupId && ids.every(id=>plan.sources.some(s=>s.id===id))) {
+      if (plan?.guideKey && plan.outlinePath && plan.topicGroupId===item.topicGroupId && ids.every(id=>plan.sources.some(s=>s.id===id))) {
         const lookup=store.db.prepare("SELECT entry_json FROM knowledge_wiki_source_outline WHERE document_id=?").pluck();
         section=sharedSection(plan.sources,s=>{
           const existing=official.get(s.id);

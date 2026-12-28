@@ -80,7 +80,7 @@ function humanizeSegment(value: string): string {
     .trim();
 }
 
-function sourceHierarchyPrefix(sourcePath: string | undefined, solution?: string): string[] | undefined {
+export function sourceHierarchyPrefix(sourcePath: string | undefined, solution?: string): string[] | undefined {
   const parts = splitPath(sourcePath);
   if (parts.length < 2) return undefined;
   let expandedIndex = -1;
@@ -112,16 +112,6 @@ function sourceHierarchyPrefix(sourcePath: string | undefined, solution?: string
     result.push(humanizeSegment(value));
   }
   return result;
-}
-/**
- * Source-derived paths are intentionally recognizable by the assignment
- * classifier. Graph/API paths keep the legacy topic-family projection.
- */
-export function isSourceHierarchyPath(path: string | undefined): boolean {
-  const parts = splitPath(path);
-  const area = normalized(parts[1] ?? "");
-  const normalizedArea = area.replace(/[_-]+/g, " ");
-  return parts.length >= 3 && (normalizedArea === "dev" || normalizedArea === "user" || normalizedArea === "admin" || normalizedArea === "ds html5");
 }
 
 function propertyOwner(title: string): string | undefined {

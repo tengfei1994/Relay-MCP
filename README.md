@@ -268,11 +268,11 @@ Knowledge Plane 是 Relay 内独立的知识层（独立 `knowledge.db`），把
 |---|---|
 | **Product Document** | 保存规范化正文、Solution、Module、Topic、版本、语言、来源和 ACL |
 | **Engine projection** | 保存外部文档 ID、Chunk、解析/验证/失败状态、模型 provenance 和索引状态 |
-| **Wiki** | 组织跨版本的 Common、Version、Difference 章节，保存逐章节来源引用；一个 `topic_group_id` 对应一个 Wiki 页面 |
+| **Wiki** | 将同一主题的多个文档组和版本编成一篇文章，按章节保存引用和原图位置 |
 
-Wiki 的目录是面向阅读的导航投影，不替代 Product Document/Chunk 检索。对可识别的厂商文档层级，目录会保留规范化的来源路径（例如 `SampleManager / Dev / Form Designer`），并在其下按 API 对象和 `Properties` 组织原子参考页；未识别的来源继续使用稳定的 Topic family 分类。
+Wiki 目录保留来源路径供追溯，阅读时折叠单一分支，直接展示只有一篇文章的主题。旧页可以按主题连续阅读。生成器在同一权限范围、产品、语言和模块内，根据资料所在区域及归一化后的标题或 API 所属对象合并资料。例如同一区域中的 `Reports overview`、`Creating a report` 和 `Report Settings` 可合写为一篇。RAG 仍保留原始文档及分块。
 
-同一主题的多个版本合并为一个 Wiki 页面：
+文章按内容需要区分通用说明、版本说明与版本差异。
 
 ```text
 Topic Wiki
@@ -282,7 +282,11 @@ Topic Wiki
 └── Differences  ← 只描述版本差异，至少引用两个版本
 ```
 
-Product import 会自动排队后台 `wiki_generation`，由 managed `wiki_llm` 生成带章节级来源引用的 draft Wiki；生成失败保留状态、错误和尝试次数，不会产生无来源的 fallback 内容，Review/Publish 仍是独立的人工动作。管理员也可在 **Knowledge → Wiki** 点击 **Generate all**（`POST /api/knowledge/wiki/generation`）重新排队缺失和失败的 topic group。
+**首次更新现有资料库**　管理员进入 **Operations → Wiki generation → Preview topics**，先对一个主题点 **Generate** 或 **Update**，在 Wiki 中检查草稿。**Generate new and changed topics** 会排队新增、需要合并、内容变化或上次失败的主题。也可调用 `POST /api/knowledge/wiki/generation`，通过 `topicGroupIds` 指定预览列表中的主题，通过 `retryFailed` 控制重试。升级后不会自动整库重写。
+
+**增量生成**　产品导入会自动排队相关主题。生成器比较来源、分块、原图和可用的图片描述，跳过未变化的文章。后台任务只更新未经人工编辑的自动草稿。人工页、已编辑页、已发布页和已弃用页受保护。合并后，已被新文完整覆盖的旧自动草稿从阅读列表收起，原链接和历史仍可访问。长文会先分批提取带出处的要点，超出预算或缺少文档组引用时保留旧页并记录失败。
+
+**原图排版**　生成器向 Wiki 模型提供已批准产品文档中与分块对应的截图编号、图注和已有视觉描述。模型返回插图对应的分块、图注及段落或步骤序号。每段最多两张，每节最多四张，全文最多八张。读者可放大原图或回到来源。阅读时重新核对版本、引用、原图摘要及权限。缺失或失效的图片会被略过。没有排版记录的旧页可在节末显示对应分块的原图。
 
 Job 和 Deployment 仅通过失败隔离的 domain-event outbox 通知 Knowledge Plane：知识库不可用时，不会影响远程执行、部署、审计或回滚主路径。
 
@@ -552,7 +556,7 @@ cd frontend && npx tsc --noEmit --jsx react-jsx --module ESNext --moduleResoluti
 <summary><strong>v0.6.3</strong></summary>
 
 - Product Document 成为唯一的产品文档领域对象，索引引擎字段作为同一对象的 projection。
-- 同一 `topic_group_id` 的多版本内容合并为一个 Wiki 页面，并按 Common / Version / Differences 组织。
+- 同主题的多个文档组与版本合并为一篇 Wiki 文章，正文可按步骤插入带来源的截图。
 - Product import 自动排队后台 `wiki_generation`，生成带章节级来源引用的 draft Wiki。
 - Wiki 前端提供 Solution → Module → Topic 目录、版本筛选、稳定 TOC 和生成状态。
 - Agent 通过 `artifact-upload` job 将远程文件流式上传到 Relay，不再把大型二进制塞进 Base64/JSON。

@@ -24,6 +24,27 @@ test('Wiki key resolution and ID deep links enforce exact current project/enviro
   try {
   const outline=await app.inject({url:"/api/knowledge/wiki/navigation?projectId=1"});
   assert.equal(outline.statusCode,200,outline.body);assert.ok(Array.isArray(outline.json().nodes));assert.equal(outline.json().descendantTotal,1);
+  const wiki = new WikiService(store);
+  const guide = (name: string, sourceRefs: string[] = [], environment?: string) => wiki.create({
+    actorId: 7, projectId: "1", environment, pageKey: "guides/" + name, topicGroupId: name,
+    title: "Reports " + name, body: "Body for " + name, sourceRefs, solution: "Lab", module: "Reports", reason: "fixture",
+  });
+  const overview = guide("overview"), reference = guide("reference");
+  guide("unavailable", ["missing-document"]);
+  guide("restricted", [], "production");
+  store.db.prepare("UPDATE knowledge_wiki_directory_assignments SET taxonomy_version=2,display_path='Lab/Dev/Reports/Properties'").run();
+  const directory = await app.inject({url:"/api/knowledge/wiki/directory?projectId=1"});
+  assert.equal(directory.json().directoryVersion, 3);
+  assert.deepEqual(directory.json().nodes.map((node: {key: string}) => node.key), ["Lab/Reports"]);
+  const path = "/api/knowledge/wiki/navigation?projectId=1&path=Lab%2FReports";
+  assert.equal((await app.inject({url:path})).json().articles, undefined);
+  const topic = await app.inject({url:path + "&view=reader"});
+  assert.equal(topic.statusCode, 200, topic.body);
+  assert.deepEqual(topic.json().articles.map((item: {body: string}) => item.body), [overview.body, reference.body]);
+  assert.doesNotMatch(topic.body, /Body for (restricted|unavailable)/);
+  const other = await app.inject({url:path + "&view=reader",headers:{"x-other":"1"}});
+  assert.equal(other.statusCode, 403);
+  assert.doesNotMatch(other.body, /Body for/);
   const query=new URLSearchParams({pageKey:page.pageKey,projectId:'1'});
   const ok=await app.inject({url:`/api/knowledge/wiki/resolve?${query}`});
   assert.equal(ok.statusCode,200,ok.body);assert.equal(ok.json().page.id,page.id);

@@ -36,6 +36,7 @@ function pageTitle(page: WikiDirectoryPage): string {
  * page-window thresholds are applied here.
  */
 export function wikiDirectoryPath(page: WikiDirectoryPage): string[] {
+  if (page.directoryPath === "") return [];
   const title = pageTitle(page);
   const path = splitPath(page.directoryPath);
   if (path.length > 0) {

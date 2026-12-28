@@ -28,6 +28,9 @@ export class ActiveWikiService {
 
 
   private enginePageShadowed(item: WikiPageListResult["items"][number], local: WikiPageListResult["items"]): boolean {
+    const articles = local.filter(page => page.topicGroupId?.startsWith("synthesis:") && page.status !== "deprecated"
+      && page.projectId === item.projectId && page.environment === item.environment);
+    if (item.sourceRefs.length && articles.some(page => item.sourceRefs.every(id => page.sourceRefs.includes(id)))) return true;
     const generatedGroups = [...new Set(local
       .filter(page => page.generationStatus === "succeeded")
       .map(page => page.topicGroupId)

@@ -338,7 +338,7 @@ export class EngineWikiService {
   async adopt(input: Scope & { actorId: number; isAdmin?: boolean; slug: string; reason: string }): Promise<EngineWikiPage> {
     return this.adoptFromEngine(input, false);
   }
-  private async adoptFromEngine(input: Scope & { actorId: number; isAdmin?: boolean; slug: string; reason: string; signal?: AbortSignal }, fromList: boolean): Promise<EngineWikiPage> {
+  private async adoptFromEngine(input: Scope & { actorId: number; isAdmin?: boolean; slug: string; reason: string; signal?: AbortSignal }, fromList: boolean, retry = true): Promise<EngineWikiPage> {
     input.signal?.throwIfAborted();
     this.assertReviewer(input.actorId, input.projectId, input.isAdmin);
     const changeReason = reason(input.reason), slug = input.slug?.trim();
@@ -389,12 +389,16 @@ export class EngineWikiService {
     input.signal?.throwIfAborted();
     // Another reviewer can finish the same discovery during either remote
     // read. Reuse an identical draft only after releasing our transaction.
-    const loadWinner = async () => {
+    const resolveConcurrentDiscovery = async (): Promise<EngineWikiPage> => {
       input.signal?.throwIfAborted();
       this.assertReviewer(input.actorId, input.projectId, input.isAdmin);
       this.assertReviewer(input.actorId, binding.projectId, input.isAdmin);
-      const winner = this.store.db.prepare("SELECT * FROM knowledge_wiki_pages WHERE id=?").get(id) as Row | undefined;
-      const keys = ["external_slug","page_key","project_id","environment","product_version","topic_id","solution","module",
+      const winner = this.store.db.prepare("SELECT * FROM knowledge_wiki_pages WHERE id=? OR (external_slug=? AND id LIKE ?)")
+        .get(id, slug, this.prefix + "%") as Row | undefined;
+      // An unrelated edit in this scope also invalidates the classification.
+      // Restart once outside the lock, including source and permission checks.
+      if (!winner && retry) return this.adoptFromEngine(input, fromList, false);
+      const keys = ["id","external_slug","page_key","project_id","environment","product_version","topic_id","solution","module",
         "status","source_refs_json","current_revision"];
       if (!winner || keys.some(key => winner[key] !== row[key]))
         throw new EngineWikiError("conflict", "Wiki discovery changed concurrently; reload and retry");
@@ -421,7 +425,7 @@ export class EngineWikiService {
       const ids = JSON.stringify([...new Set([...page.sourceRefs, ...retained.sourceRefs])]);
       return { page, retained, combinedRefs, ids, sourceEpoch: wikiEngineSourceEpoch(this.store, ids) };
     })();
-    if (!snapshot) return loadWinner();
+    if (!snapshot) return resolveConcurrentDiscovery();
     const { page, retained, combinedRefs, ids, sourceEpoch } = snapshot;
     input.signal?.throwIfAborted();
     const saved = this.store.db.transaction(() => {
@@ -442,7 +446,7 @@ export class EngineWikiService {
         .run(JSON.stringify(combinedRefs), now, duplicateOf);
       return canonicalRemote && !optional(canonicalRemote.updated_at) ? { ...retained, updatedAt: now } : retained;
     }).immediate();
-    return saved ?? loadWinner();
+    return saved ?? resolveConcurrentDiscovery();
   }
 
   async edit(input: ChangeInput & { title?: string; body?: string }): Promise<EngineWikiPage> {

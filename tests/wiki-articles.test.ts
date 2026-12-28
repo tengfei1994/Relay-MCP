@@ -242,9 +242,18 @@ test("a paused API plan follows a growing type across the chapter threshold", t 
   const [old] = queued.queuedTopicGroupIds;
   assert.match(old,/^synthesis:/);
   store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(queued.job!.id);
+  const whole = pendingWikiWork(wikiCatalog(store,{}),{topicGroupIds:[old]});
+  for (const topicGroupIds of [[old,"topic-item0"],["topic-item0",old]]) {
+    assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),{topicGroupIds}),whole);
+  }
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id<>'item0'");
+  const singleton = pendingWikiWork(wikiCatalog(store,{}),whole);
+  assert.deepEqual(singleton.topicGroupIds,["topic-item0"]);
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='approved'");
   put(40);
   const {plans,resolveIds} = wikiCatalog(store,{});
   assert.equal(plans.length,2);
+  assert.deepEqual(new Set(pendingWikiWork(wikiCatalog(store,{}),singleton).topicGroupIds),new Set(plans.map(p=>p.topicGroupId)));
   assert.deepEqual(new Set(resolveIds(old)),new Set(plans.map(plan=>plan.topicGroupId)));
   assert.equal(statuses(store).filter(p=>p.generationStatus==="paused").length,2);
   const [first,second] = plans.map(p=>p.topicGroupId);
@@ -304,8 +313,11 @@ test("a large legacy alias pauses after five resolved plans and resumes without 
   const job = queued.job!.id;
   store.db.exec(`UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.'||id||'~Name'`);
   const calls:string[] = [];
+  const checkpoints:number[] = [];
   t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
     calls.push(topicGroupId);
+    const state = JSON.parse(store.db.prepare("SELECT payload_json FROM knowledge_ingest_jobs WHERE id=?").pluck().get(job) as string);
+    if (state.topicGroupIds[state.cursor] === topicGroupId && state.topicGroupIds.length === 7) checkpoints.push(state.cursor);
     if (calls.length===1) store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='pause_requested' WHERE id=?").run(job);
     return {topicGroupId};
   });
@@ -321,6 +333,7 @@ test("a large legacy alias pauses after five resolved plans and resumes without 
   assert.equal(payload.topicGroupIds.length,7);
   assert.equal((await run()).status,"succeeded");
   assert.deepEqual(calls,payload.topicGroupIds);
+  assert.deepEqual(checkpoints,[0,1,2,3,4,5,6]);
   assert.equal(new Set(calls).size,7);
 });
 

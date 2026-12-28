@@ -214,6 +214,7 @@ export function pendingWikiWork(catalog: Catalog, payload: {
   const cursor = Math.max(0,Number(payload.cursor) || 0);
   const completed = new Set(ids.slice(0,cursor));
   const pending = new Set<string>();
+  const unrestricted = new Set<string>();
   const chapters = new Map<string, Set<string>>();
   const owners = new Map<string, Map<string,string>>();
   const parents = payload.chapterParents as Record<string,string> | undefined;
@@ -231,7 +232,11 @@ export function pendingWikiWork(catalog: Catalog, payload: {
       if (!source || !Array.isArray(processed) || processed.includes(source)) return;
     }
     pending.add(id);
-    if (source && (parent || chapterId.test(id))) {
+    if (!source && parent) {
+      unrestricted.add(id);
+      chapters.delete(id);
+      collapsed.set(id,parent);
+    } else if (source && !unrestricted.has(id) && (parent || chapterId.test(id))) {
       // Keep the scoped type even if a chapter temporarily becomes a
       // singleton or an unchaptered article between worker batches.
       if (parent && !chapterId.test(id)) collapsed.set(id,parent);
@@ -240,8 +245,10 @@ export function pendingWikiWork(catalog: Catalog, payload: {
     }
   }
   for (const id of ids.slice(cursor)) {
-    const parent = chapterId.exec(id)?.[1] ?? (parents && Object.hasOwn(parents,id) ? parents[id] : undefined);
+    const retained = parents && Object.hasOwn(parents,id) ? parents[id] : undefined;
+    const parent = chapterId.exec(id)?.[1] ?? retained;
     const refs = saved?.[id];
+    const requested = guides && Object.hasOwn(guides,id) ? guides[id] : retained ?? id;
     if (parent && Array.isArray(refs)) {
       if (!owners.has(parent)) {
         const bySource = new Map<string,string>();
@@ -254,7 +261,7 @@ export function pendingWikiWork(catalog: Catalog, payload: {
         const target = owners.get(parent)!.get(ref);
         if (target) add(target,ref,parent);
       }
-    } else for (const target of catalog.resolveIds(guides && Object.hasOwn(guides,id) ? guides[id] : id)) {
+    } else for (const target of catalog.resolveIds(requested)) {
       const plan = catalog.byId.get(target);
       if (!plan?.apiType) {
         // A guide-only job must never expand into API siblings if its
@@ -265,8 +272,11 @@ export function pendingWikiWork(catalog: Catalog, payload: {
         add(target);
         continue;
       }
-      const member = plan.memberTopics.includes(id);
-      if (!chapterId.test(target) && (!member || id === target)) { add(target); continue; }
+      const member = plan.memberTopics.includes(requested);
+      if (!chapterId.test(target) && (!member || requested === target)) {
+        add(target,undefined,plan.apiParent);
+        continue;
+      }
       for (const source of plan.sources) if (!member || source.member === id) add(target,source.id,plan.apiParent);
     }
   }

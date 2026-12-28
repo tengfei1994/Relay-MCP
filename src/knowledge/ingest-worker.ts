@@ -327,6 +327,13 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
       }
       const generated: unknown[] = [], failures: Array<{ topicGroupId: string; error: string }> = [];
       let nextCursor = cursor, catalogKey: string | undefined;
+      const previousResult = control.result_json ? JSON.parse(control.result_json) as { generatedTotal?: unknown; failureTotal?: unknown; generated?: unknown; failures?: unknown } : {};
+      const priorGenerated = Number(previousResult.generatedTotal ?? (Array.isArray(previousResult.generated) ? previousResult.generated.length : 0)) || 0;
+      const priorFailures = Number(previousResult.failureTotal ?? (Array.isArray(previousResult.failures) ? previousResult.failures.length : 0)) || 0;
+      const progress = () => ({ processed:nextCursor, total:payload.topicGroupIds.length, generated, failures,
+        generatedTotal:priorGenerated + generated.length, failureTotal:priorFailures + failures.length });
+      const checkpoint = store.db.prepare(`UPDATE knowledge_ingest_jobs SET payload_json=?,result_json=?,updated_at=?
+        WHERE id=? AND status='running' AND owner_token=?`);
       while (nextCursor < payload.topicGroupIds.length && nextCursor < cursor + 5) {
         assertOwner();
         // Inference yields to concurrent imports. Resolve unfinished work
@@ -345,6 +352,11 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         }
         const topicGroupId = payload.topicGroupIds[nextCursor];
         if (!topicGroupId) break;
+        // Concurrent enqueues and restarts must observe the same outstanding
+        // sources and cursor as this worker before it yields to inference.
+        payload.cursor = nextCursor;
+        if (!checkpoint.run(JSON.stringify(payload),JSON.stringify(progress()),new Date().toISOString(),id,ownerToken).changes)
+          return ingestJobSnapshot(store,id);
         try {
           const result = await new WikiGenerationService(store).generate({ topicGroupId, projectId: payload.projectId, environment: payload.environment, assertOwner });
           if (!result.skipped) generated.push(result);
@@ -362,10 +374,8 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         nextCursor++;
       }
       assertOwner();
-      const previousResult = control.result_json ? JSON.parse(control.result_json) as { generatedTotal?: unknown; failureTotal?: unknown; generated?: unknown; failures?: unknown } : {};
-      const generatedTotal = (Number(previousResult.generatedTotal ?? (Array.isArray(previousResult.generated) ? previousResult.generated.length : 0)) || 0) + generated.length;
-      const failureTotal = (Number(previousResult.failureTotal ?? (Array.isArray(previousResult.failures) ? previousResult.failures.length : 0)) || 0) + failures.length;
-      const summary = { processed: nextCursor, total: payload.topicGroupIds.length, generated, failures, generatedTotal, failureTotal };
+      const summary = progress();
+      const {failureTotal} = summary;
       const afterBatch = store.db.prepare("SELECT control_state FROM knowledge_ingest_jobs WHERE id=? AND status='running' AND owner_token=?").get(id, ownerToken) as { control_state?: string } | undefined;
       if (afterBatch?.control_state === "pause_requested" || afterBatch?.control_state === "paused") {
         const pausedAt = new Date().toISOString(), nextPayload = { ...payload, cursor: nextCursor };

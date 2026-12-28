@@ -103,7 +103,8 @@ test("engine validation enforces live draft grants and batches source permission
   const parse = t.mock.method(JSON, "parse");
   try {
     engine.assertListSources(pages, true, reader);
-    assert.equal(parse.mock.calls.filter(call => call.arguments[0] === chunks).length, 1);
+    assert.equal(parse.mock.calls.filter(call => call.arguments[0] === chunks).length, 0,
+      "a page citing a document without a chunk does not need its chunk catalog");
   } finally { parse.mock.restore(); }
   assert.equal(spy.mock.callCount(), 1);
   store.db.exec("UPDATE knowledge_product_classifications SET classification='pending' WHERE document_id='doc250'");

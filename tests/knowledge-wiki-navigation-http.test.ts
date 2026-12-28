@@ -155,6 +155,16 @@ test('Wiki key resolution and ID deep links enforce exact current project/enviro
   assert.equal(allowed.statusCode,200,allowed.body);
   assert.equal(allowed.json().total,1);
   assert.deepEqual(allowed.json().items,[]);
+  const previousRequest = manager.request;
+  manager.request=async()=>{
+    process.env.WEKNORA_KNOWLEDGE_BASE_ID="different-kb";
+    return {pages:[],total_pages:1};
+  };
+  const switched=await app.inject(emptyWindow);
+  assert.equal(switched.statusCode,409,switched.body);
+  assert.equal(switched.json().total,undefined);
+  process.env.WEKNORA_KNOWLEDGE_BASE_ID="private-fixture-kb";
+  manager.request=previousRequest;
   rebind=true;
   const rebound=await app.inject(emptyWindow);
   assert.equal(rebound.statusCode,403,rebound.body);

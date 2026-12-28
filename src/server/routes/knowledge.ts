@@ -1,6 +1,6 @@
 import { completeVerifiedEngineReindex } from "../../knowledge/engine-reindex.js";
 import { assertProductScope, searchProductBackend, getProductBackend, listEngineProductBackend, diffProductBackend, productCatalogVisibility } from "../../knowledge/product-backend.js";
-import { managedControlPlane, activeWikiService, getEngineManager } from "../../knowledge/engine-service.js";
+import { managedControlPlane, activeWikiService, getEngineManager, wikiListService } from "../../knowledge/engine-service.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { eq } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
@@ -2267,14 +2267,17 @@ export async function knowledgeRoutes(app: FastifyInstance) {
       };
       let access: WikiAccessSnapshot | undefined;
       let validateEngine: ValidateWikiEngine | undefined;
-      const result = await activeWikiService(store).list(input, async merge => {
+      const provider = wikiListService(store);
+      const result = await provider.service.list(input, async merge => {
         const snapshot = await wikiRead(read.signal, store, { kind: "list", input, canProduct, merge });
+        provider.assertCurrent();
         if (!("local" in snapshot)) throw new Error("Invalid Wiki list result");
         access = snapshot.access;
         return { ...snapshot, onEngineRead: check => { validateEngine = check; } };
       }, read.signal);
       read.signal.throwIfAborted();
       assertWikiActor(input, canProduct);
+      provider.assertCurrent();
       if (!access) throw new Error("Missing Wiki access snapshot");
       assertWikiWindowAccess(store, input, canProduct, result.items, access, validateEngine);
       return reply.send(result);

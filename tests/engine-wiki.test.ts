@@ -347,6 +347,22 @@ test("source-verified generated Wiki pages are discovered as drafts for reviewer
   assert.equal((store.db.prepare("SELECT COUNT(*) n FROM knowledge_audit WHERE action='wiki.discover'").get() as any).n, 1);
 }));
 
+test("final validation reads a shared chunk catalog once and checks every page scope", t => fixture(async ({ store, wiki }) => {
+  document(store);
+  const page = await create(wiki);
+  const pages = Array.from({length:250}, (_, i) => ({ ...page, id: "engine-wiki:" + i }));
+  const access = {epoch:1, drafts:true, globalReview:false, projectReview:true};
+  const chunks = JSON.stringify(["chunk-doc-1", ...Array.from({length:1000}, (_, i) => "other-" + i)]);
+  store.db.prepare("UPDATE knowledge_weknora_documents SET external_chunk_ids_json=? WHERE id='doc-1'").run(chunks);
+  const parse = t.mock.method(JSON, "parse");
+  try {
+    wiki.assertListSources(pages, true, access);
+    assert.equal(parse.mock.calls.filter(call => call.arguments[0] === chunks).length, 1);
+  } finally { parse.mock.restore(); }
+  pages[249].environment = "foreign";
+  assert.throws(() => wiki.assertListSources(pages, true, access), /authorized scope/);
+}));
+
 test("cancelling a reviewer list during discovery stops the upstream read and leaves no draft", () => fixture(async ({ store, remote }) => {
   document(store);
   const controller = new AbortController();

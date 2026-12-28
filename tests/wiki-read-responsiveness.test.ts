@@ -126,6 +126,20 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
     return prepare(sql);
   });
   const headers = { "x-public": "1" };
+  await t.test("a provider switch during the queued local snapshot rejects the old list", async () => {
+    onSnapshot = () => {
+      onSnapshot = () => {};
+      store.db.exec(`INSERT OR REPLACE INTO knowledge_integration_settings(key,value,updated_by,updated_at)
+        VALUES('product_provider','weknora',7,'now')`);
+    };
+    try {
+      const response = await fetch(base + "/api/knowledge/wiki?limit=2");
+      assert.equal(response.status, 409);
+      assert.doesNotMatch(await response.text(), /"total"|"items"/);
+    } finally {
+      store.db.exec("DELETE FROM knowledge_integration_settings WHERE key='product_provider'");
+    }
+  });
   await t.test("unrelated ingestion cannot invalidate the outline", async () => {
     let changes = 0;
     onSnapshot = () => {

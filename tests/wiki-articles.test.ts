@@ -193,6 +193,9 @@ test("a paused guide does not claim another member across a temporary subject me
   store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(first.job!.id);
   store.db.exec("UPDATE knowledge_documents SET title='Creating a report' WHERE id='b'");
   const merged = wikiCatalog(store,{}).byId.get("topic-a")!.topicGroupId;
+  assert.equal(enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-a"]}).coveredByJobId,first.job!.id);
+  const member = pendingWikiWork(wikiCatalog(store,{}),{topicGroupIds:["topic-b"]});
+  const whole = pendingWikiWork(wikiCatalog(store,{}),{topicGroupIds:[merged]});
   const second = enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-b"]});
   assert.deepEqual(second.queuedTopicGroupIds,[merged]);
   assert.notEqual(second.job!.id,first.job!.id);
@@ -203,6 +206,8 @@ test("a paused guide does not claim another member across a temporary subject me
   store.db.exec("UPDATE knowledge_documents SET title='Samples overview' WHERE id='b'");
   assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),a).topicGroupIds,["topic-a"]);
   assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),b).topicGroupIds,["topic-b"]);
+  assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),member).topicGroupIds,["topic-b"]);
+  assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),whole).topicGroupIds.sort(),["topic-a","topic-b"]);
 });
 
 test("raw guide IDs are plain data in persisted and restored progress", async t => {

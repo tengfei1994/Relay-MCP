@@ -25,6 +25,8 @@ interface Catalog {
 }
 const catalogs = new WeakMap<KnowledgeStore, Catalog>();
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const guideMemberKey = (row: ArticleSource) => digest([row.member,row.publicSource,
+  row.language,row.product,row.solution,row.module]).slice(0,32);
 
 function subjectContext(row: ArticleSource, api?: ApiTopic) {
   const [product, ...areas] = sourceHierarchyPrefix(row.sourcePath, row.solution ?? undefined) ??
@@ -169,8 +171,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
       plan.guideKey = separated;
       // The subject may change on edit. A member is stable only inside its
       // own language, product, module and public/project access boundary.
-      plan.guideMembers = parts.map(({sources:[row]}) => digest([row.member,row.publicSource,
-        row.language,row.product,row.solution,row.module]).slice(0,32));
+      plan.guideMembers = parts.map(part => guideMemberKey(part.sources[0]));
       for (const member of plan.guideMembers) guideOwners.set(member,topicGroupId);
       if (separated !== topicGroupId) alias(separated,topicGroupId);
       if (single && !moved.has(key)) alias(parent,topicGroupId);
@@ -334,8 +335,12 @@ export function pendingWikiWork(catalog: Catalog, payload: {
       if (!plan?.apiType) {
         // A guide-only job must never expand into API siblings if its
         // canonical ID temporarily reverts to the old shared digest.
-        if (plan?.guideKey && plan.guideMembers) addGuide(plan,plan.guideMembers);
-        else add(target);
+        if (plan?.guideKey && plan.guideMembers) {
+          // A raw member resolves to this article today, but after a split
+          // only an explicit article request should follow all its members.
+          const member = plan.sources.find(source => source.member === requested);
+          addGuide(plan,member ? [guideMemberKey(member)] : plan.guideMembers);
+        } else add(target);
         continue;
       }
       const member = plan.memberTopics.includes(requested);

@@ -339,9 +339,10 @@ function WikiOutline({ level, depth = 0, ...actions }: OutlineActions & {
   if (!level || (level.loading && !level.pages.length && !level.nodes.length)) return <p role="status" className="wiki-directory-empty">Loading topics…</p>;
   if (level.error) return <p role="alert" className="wiki-directory-empty text-coral">{level.error}</p>;
   const branch = level.nodes.findIndex(node => selectedTopic === node.key || selectedTopic.startsWith(node.key + "/"));
-  const shown = Math.max(visible,branch+1);
+  const shown = level.nodes.slice(0,visible);
+  if (branch >= visible) shown.push(level.nodes[branch]);
   return <div className="wiki-directory-tree" data-nested={depth > 0 && depth <= 4}>
-    {level.nodes.slice(0,shown).map(node => {
+    {shown.map(node => {
       const open = expanded.has(node.key);
       const active = selectedTopic === node.key;
       return <div key={node.key}>
@@ -360,8 +361,8 @@ function WikiOutline({ level, depth = 0, ...actions }: OutlineActions & {
         {open && <WikiOutline {...actions} level={levels.get(node.key)} depth={depth + 1} />}
       </div>;
     })}
-    {level.nodes.length > shown && <button type="button" className="wiki-more" onClick={() => setVisible(shown+40)}>
-      Show more topics · {shown} of {level.nodes.length}
+    {level.nodes.length > shown.length && <button type="button" className="wiki-more" onClick={() => setVisible(n=>n+40)}>
+      Show more topics · {shown.length} of {level.nodes.length}
     </button>}
     {level.pages.map(page => <WikiOutlinePage key={wikiPageId(page)} page={page} selectedId={selectedId} onOpen={onOpenPage} showContext={level.search} />)}
     <MoreArticles level={level} onMore={onMore} />

@@ -9,7 +9,7 @@ export interface ArticleSource {
   id: string; member: string; title: string; version: string; language: string;
   product: string | null; solution: string | null; module: string | null;
   sourcePath: string; sourceSha256: string | null; publicSource: number;
-  apiKind?: ApiTopic["kind"];
+  apiKind?: ApiTopic["kind"]; apiSignature?: string;
 }
 export interface ArticlePlan {
   topicGroupId: string; title: string; memberTopics: string[]; sources: ArticleSource[];
@@ -134,7 +134,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
       if (!subjects.has(key)) subjects.set(key, []);
       subjects.get(key)!.push(family);
     }
-    families.get(id)!.sources.push(api ? {...row,apiKind:api.kind} : row);
+    families.get(id)!.sources.push(api ? {...row,apiKind:api.kind,apiSignature:familyId} : row);
     if (!contexts.has(row.member)) contexts.set(row.member, new Set());
     contexts.get(row.member)!.add(id);
   }
@@ -295,7 +295,7 @@ export function pendingWikiWork(catalog: Catalog, payload: {
         // A whole-type request follows the current edition of each chapter.
         // Preserve historical cursors for old jobs with no chapter snapshot.
         if (!versions || !Object.hasOwn(versions,id) || versions[id] === catalog.chapterVersion(catalog.byId.get(id)!)) return;
-      } else if (!source || !Array.isArray(processed) || processed.includes(source)) return;
+      } else if (!source || (Array.isArray(processed) && processed.includes(source))) return;
     }
     pending.add(id);
     if (!source && parent) {
@@ -430,7 +430,7 @@ export function articleManifest(store: KnowledgeStore) {
       imageCount += images.length;
       return [source, chunks.all(source.id), images];
     });
-    const format = plan.apiType ? ["api-reference-v1",plan.apiType,plan.title] : "illustrated-article-v1";
+    const format = plan.apiType ? ["api-reference-v1",plan.apiParent,plan.apiType,plan.title] : "illustrated-article-v1";
     return { fingerprint: digest([format, plan.topicGroupId, sources]), imageCount };
   };
 }

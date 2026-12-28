@@ -201,6 +201,10 @@ test("a queued guide joining an already processed subject still has work to do",
   const current = wikiCatalog(store,{});
   assert.equal(current.byId.get(reports)!.memberTopics.length,3);
   assert.deepEqual(pendingWikiWork(current,work).topicGroupIds,[reports]);
+  const oldJob = {topicGroupIds:[reports,"topic-c"],cursor:1};
+  const restored = pendingWikiWork(current,oldJob);
+  assert.deepEqual(restored.topicGroupIds,[reports]);
+  assert.equal(restored.guideMembers[reports].length,1);
 });
 
 test("a paused guide does not claim another member across a temporary subject merge", t => {
@@ -266,8 +270,12 @@ test("reusing an import trigger cannot redirect a singleton API request to a dif
   const owner = store.db.prepare("UPDATE knowledge_product_documents SET document_family_id=? WHERE id='name'");
   const enqueue = () => enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-name"],triggerId:"same-import"});
   owner.run("help:Lib~Lib.Box~Name");
+  const original = wikiCatalog(store,{});
+  const version = original.chapterVersion(original.plans[0]);
   const first = enqueue();
-  owner.run("help:Lib~Lib.Item~Name");
+  owner.run("help:Other~Lib.Box~Name");
+  const current = wikiCatalog(store,{});
+  assert.notEqual(current.chapterVersion(current.plans[0]),version);
   const second = enqueue();
   assert.notEqual(first.job!.id,second.job!.id);
   assert.equal(enqueue().coveredByJobId,second.job!.id);

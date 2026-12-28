@@ -739,6 +739,35 @@ test("short official API references retain signatures, detail and citations with
   assert.deepEqual(new Set(page.sourceRefs),new Set(["Show(String[])","Hide"]));
 });
 
+test("guide citations resolve only within their prompt, preserving real IDs and edition constraints",async t=>{
+  const {store,add,chapter,write}=fixture(t);
+  const long="product-document-"+"b".repeat(32);
+  add("D1",{member:"first"});add(long,{member:"first",version:"21.1"});add("peer");
+  for(const id of ["D1",long,"peer"])write(id,{...chapter,book:"Manual"});
+  let fault="unknown";
+  const service=new WikiGenerationService(store,undefined,{chat:async messages=>{
+    const prompt=messages[1].content;
+    const catalog=JSON.parse(prompt.split("SOURCE CATALOG:\n")[1]);
+    assert.deepEqual(catalog.map((s:{documentId:string})=>s.documentId),["D2","D3","D4"]);
+    assert.deepEqual(catalog.map((s:{family:string})=>s.family),["F1","F1","F2"]);
+    assert.ok(!prompt.includes(long+":chunk:"));
+    const first={kind:"common",body:"Read",title:"Read",chunkRefs:["C1","C2","C3"]};
+    const second={kind:"version",productVersion:"21.3",body:"Details",title:"Details",
+      sourceRefs:[fault==="mismatch"?"D4":"D3"],chunkRefs:[fault==="unknown"?"C99":fault==="edition"?"C1":"C2"]};
+    return {text:JSON.stringify({sections:[first,second]})};
+  }} as ManagedProviderHandle);
+  const request={topicGroupId:"topic-first"};
+  await assert.rejects(service.generate(request),/invalid chunk citation/);
+  fault="mismatch";await assert.rejects(service.generate(request),/no matching chunk/);
+  fault="edition";await assert.rejects(service.generate(request),/another version/);
+  assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_wiki_pages").pluck().get(),0);
+  fault="";
+  const generated=await service.generate(request);
+  const page=new WikiService(store).get({id:generated.pageId,actorId:0,isAdmin:true});
+  assert.deepEqual(new Set(page.sourceRefs),new Set(["D1",long,"peer"]));
+  assert.deepEqual(page.sections![1].citations[0].chunkIds,["D1:chunk:0"]);
+});
+
 test("a short API reference with missing text cannot be published as complete",async t=>{
   const {store,add,chapter,write}=fixture(t);
   add("Draw",{owner:"View",title:"Draw Method"});

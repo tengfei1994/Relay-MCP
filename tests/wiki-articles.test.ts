@@ -1015,7 +1015,10 @@ test("long articles process all batches and cite original chunks, including the 
     assert.ok(prompt.length < 120000);
     if (prompt.includes("SOURCE CATALOG:")) {
       assert.match(prompt,/end of source/);
-      return { text:JSON.stringify({ title:"Reports", sections:[{ kind:"common",title:"Export",body:"Report export",sourceRefs:["a"],chunkRefs:[last] }] }) };
+      const [source]=JSON.parse(prompt.split("SOURCE CATALOG:\n")[1]);
+      const alias=source.chunks.at(-1).chunkId;
+      assert.match(alias,/^C\d+$/);
+      return { text:JSON.stringify({ title:"Reports", sections:[{ kind:"common",title:"Export",body:"Report export",chunkRefs:[alias] }] }) };
     }
     const batch = JSON.parse(prompt.split("\n").at(-1)!);
     passes++;

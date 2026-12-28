@@ -25,6 +25,7 @@ export interface WikiDirectoryCandidate {
   apiPath?: string[];
   officialPath?: string[];
   officialBoundary?: string;
+  officialLibrary?: string;
   officialOrder?: number;
 }
 
@@ -214,7 +215,7 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     const {language,product}=docs[0];
     if (language && language!=="en") path[0]+=" ("+language+")";
     return {officialPath:[cleanLabel(product),...path].filter((value):value is string=>!!value),officialOrder:section.order,
-      officialBoundary:JSON.stringify([docs[0].boundary,outlineVolume(section.book)])};
+      officialLibrary:section.library,officialBoundary:JSON.stringify([docs[0].boundary,outlineVolume(section.book),section.library])};
   }
   const candidates = base.map((item) => ({
     identityKey: item.identityKey,
@@ -308,7 +309,7 @@ export function classifyWikiDirectory(candidates: WikiDirectoryCandidate[], taxo
       ? [...selected, "Product guides"] : referencePath(selected, candidate.title));
     const fullPath = manual && !candidate.apiPath ? manualPath(classified,!!candidate.officialPath) : classified;
     const compact=!!candidate.officialPath && !candidate.apiPath && fullPath.length===4 &&
-      /^samplemanager$/i.test(fullPath[0]) && fullPath[1]!=="Developer reference" &&
+      /^samplemanager$/i.test(fullPath[0]) && !candidate.officialLibrary &&
       (sizes.get(fullPath.slice(0,3).join("/")) ?? Infinity)<=12;
     const displayPath=compact ? fullPath.slice(0,3) : fullPath;
     const context = (compact ? fullPath : base).filter(part => !displayPath.some(label => normalized(label) === normalized(part)));

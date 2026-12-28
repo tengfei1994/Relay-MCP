@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, {type TestContext} from "node:test";
-import {mkdtempSync,rmSync,writeFileSync} from "node:fs";
+import {mkdirSync,mkdtempSync,rmSync,truncateSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {zipSync,strToU8} from "fflate";
@@ -8,7 +8,7 @@ import {createKnowledgeStore} from "../src/knowledge/store.js";
 import {backfillWikiOutline,importKnowledgeProducts} from "../src/knowledge/knowledge-products.js";
 import {parseHelpOutlines,outlineWriter,type SourceOutline} from "../src/knowledge/wiki-source-outline.js";
 import {wikiCatalog,pendingWikiWork} from "../src/knowledge/wiki-plans.js";
-import {readingSection} from "../src/knowledge/wiki-outline-plans.js";
+import {readingSection,sharedSection} from "../src/knowledge/wiki-outline-plans.js";
 import {WikiGenerationService} from "../src/knowledge/wiki-generation.js";
 import {WikiService} from "../src/knowledge/wiki.js";
 import {wikiReadEpoch} from "../src/knowledge/wiki-access.js";
@@ -153,6 +153,45 @@ test("a partial archive removes obsolete links only from the book with an update
   assert.deepEqual(books.all(),["A/DS_HTML5","B/DS_HTML5"]);
 });
 
+test("a rejected oversized index leaves the read budget for the next book",t=>{
+  const {store,root}=fixture(t);
+  const docs=join(root,"docs");
+  mkdirSync(join(docs,"A/_toc"),{recursive:true});
+  const huge=join(docs,"A/_toc/c0.js");
+  writeFileSync(huge,"");
+  truncateSync(huge,65*1024*1024);
+  mkdirSync(join(docs,"B",outline),{recursive:true});
+  mkdirSync(join(docs,"B/DS_HTML5/Content/SM"),{recursive:true});
+  writeFileSync(join(docs,"B",outline,"toc.js"),tree);
+  writeFileSync(join(docs,"B",outline,"toc_Chunk0.js"),chunk);
+  writeFileSync(join(docs,"B/DS_HTML5/Content/SM/Add.htm"),"<h1>Plan a batch</h1>");
+  const report=importKnowledgeProducts(store,{root:docs,sampleManagerVersion:"21.3",solution:"SampleManager",module:"Lab",classification:"product"});
+  assert.equal(report.imported,1);
+  assert.equal(report.warnings.filter(w=>w.includes("Ignored incomplete help outline")).length,1);
+  assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_wiki_source_outline").pluck().get(),1);
+});
+
+test("root libraries with identical parent IDs keep their own plans and localized subsections",t=>{
+  const {store,add,chapter,write}=fixture(t);
+  const wiki=new WikiService(store);
+  const entries=["VGL","REST API","VGL"].map((library,i)=>({
+    ...chapter,book:".",library,order:i+1,path:[i===2 ? "Connect" : "Getting started"],
+  }));
+  assert.equal(sharedSection(entries.slice(0,2).map(entry=>({version:"21.3",entry})),s=>s.entry),undefined);
+  for(const [i,entry] of entries.entries()) {
+    const id="guide"+i;
+    add(id,{lang:"fr"});
+    write(id,entry);
+    wiki.upsertGenerated({topicGroupId:"topic-"+id,pageKey:"guide/"+id,title:"Read "+id,body:"Body",fingerprint:id,
+      sourceRefs:[id],supportedVersions:["21.3"],sections:[{key:"main",kind:"common",title:"Overview",body:"Body",
+        citations:[{documentId:id,chunkIds:[id+":chunk:0"]}],sortOrder:0}]});
+  }
+  assert.equal(wikiCatalog(store,{}).plans.length,3);
+  ensureWikiDirectoryAssignments(store);
+  const paths=listWikiDirectoryAssignments(store).map(a=>a.displayPath.join("/"));
+  assert.deepEqual(new Set(paths),new Set(entries.map(e=>"SampleManager/Developer reference (fr)/"+e.library+"/"+e.path[0])));
+});
+
 test("same-named reader chapters stay separate across books and modules",t=>{
   const {store,add,chapter,write}=fixture(t);
   const wiki=new WikiService(store);
@@ -242,6 +281,8 @@ test("short official API references retain signatures, detail and citations with
   assert.match(page.body,/Member index/);
   assert.match(page.body,/Text Show\(String\[\]\)/);
   assert.equal(page.sections?.length,3);
+  write("Hide",{...chapter,library:"VGL"});
+  assert.equal(wikiCatalog(store,{}).byId.get("topic-Hide")!.officialReference,undefined);
   write("Hide");
   assert.equal(wikiCatalog(store,{}).byId.get("topic-Hide")!.officialReference,undefined);
   await assert.rejects(service.generate({topicGroupId:"topic-Hide"}),/unexpected provider call/);

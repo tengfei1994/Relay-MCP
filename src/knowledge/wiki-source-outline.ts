@@ -96,6 +96,10 @@ function localPath(book:string,url:string) {
   return posix.join(book,path);
 }
 
+export function outlineBookKey(entry:Pick<SourceOutline,"book"|"library">) {
+  return JSON.stringify([entry.book,entry.library]);
+}
+
 function developerLibrary(book:string,heading:string) {
   const manuals=["Form Designer","REST API","VGL"];
   const named=label(heading).match(/^(?:Thermo Scientific )?(?:SampleManager (?:LIMS )?)?(.+) Documentation$/i)?.[1];
@@ -141,7 +145,7 @@ export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>
       }
       roots.forEach(root=>walk(root,[]));
       if (seen.size!==nodes.size) throw Error("Unreachable TOC nodes");
-      scannedBooks.add(book);
+      scannedBooks.add(outlineBookKey({book,library}));
       for(const [key,item] of found) {
         const old=targets.get(key);
         if (old===undefined) targets.set(key,item);

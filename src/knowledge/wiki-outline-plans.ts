@@ -18,7 +18,7 @@ export function sharedSection<T extends {version:string}>(sources:T[], lookup:(s
   for(const source of sources) {
     if (source.version!==version) continue;
     const item=lookup(source);
-    if (!item || (entry && (entry.book!==item.book || entry.parent!==item.parent))) return;
+    if (!item || (entry && (entry.book!==item.book || entry.library!==item.library || entry.parent!==item.parent))) return;
     if (!entry || item.order<entry.order) entry=item;
   }
   if (!entry) return;
@@ -58,7 +58,7 @@ export function groupOutlinePlans(
     if (entry.library==="Form Designer" && / Assembly$/i.test(entry.path[0])) continue;
     const context=JSON.stringify([source.publicSource,source.language,source.product,source.solution,source.module]);
     if (plan.sources.some(s=>JSON.stringify([s.publicSource,s.language,s.product,s.solution,s.module])!==context)) continue;
-    const key=JSON.stringify([context,entry.book,entry.parent,entry.path]);
+    const key=JSON.stringify([context,entry.book,entry.library,entry.parent,entry.path]);
     if (!groups.has(key)) groups.set(key,[]);
     groups.get(key)!.push({plan,entry});
   }

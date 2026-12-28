@@ -222,7 +222,10 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
       links.set(document_id,JSON.parse(entry_json));
     for (const plan of subjectsOnly) {
       const book=links.get(plan.sources[0].id);
-      if (plan.apiType && book?.library==="Form Designer" && plan.sources.every(s=>links.get(s.id)?.book===book.book)) {
+      if (plan.apiType && book?.library==="Form Designer" && plan.sources.every(s=>{
+        const linked=links.get(s.id);
+        return linked?.book===book.book && linked.library===book.library;
+      })) {
         plan.officialReference=true;
         plan.outlinePath=["API reference",plan.apiType];
       }

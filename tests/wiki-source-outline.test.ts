@@ -126,7 +126,7 @@ test("corrupt or cyclic indexes fall back independently and ambiguous links stay
 
 test("nested ZIP import attaches indexes to HTML only, backfill requires matching path, version, hash and public status",t=>{
   const {store,root}=fixture(t);
-  const file=join(root,"manual.zip");
+  const file=join(root,"manual 21.3.zip");
   const pack=(change=false,toc:string|undefined=chunk)=>writeFileSync(file,zipSync({"21.3 Docs/Manual.zip":zipSync({
     ...(toc ? {[outline+"toc.js"]:strToU8(tree),[outline+"toc_Chunk0.js"]:strToU8(toc)} : {}),
     "DS_HTML5/Content/SM/Main.htm":strToU8("<h1>Batch Management</h1>"),
@@ -144,7 +144,7 @@ test("nested ZIP import attaches indexes to HTML only, backfill requires matchin
   assert.equal(wikiCatalog(store,{}).plans.length,3);
   assert.equal(backfillWikiOutline(store,file,"21.1").matched,0);
   assert.equal(backfillWikiOutline(store,file,"21.3").matched,3);
-  const copy=join(root,"another.zip");
+  const copy=join(root,"manual 21.1.zip");
   store.db.prepare("UPDATE knowledge_ingest_runs SET source_root=? WHERE id=?").run(copy,report.runId);
   assert.equal(backfillWikiOutline(store,file,"21.3",true).matched,0);
   store.db.prepare("UPDATE knowledge_ingest_runs SET source_root=NULL WHERE id=?").run(report.runId);
@@ -338,6 +338,16 @@ test("reviewed chapters do not mark newly inserted members as generated",async t
   add("tail");write("tail",{...chapter,order:15});
   const separated=wikiCatalog(store,{});
   assert.notEqual(separated.byId.get("topic-new")!.topicGroupId,separated.byId.get("topic-tail")!.topicGroupId);
+  add("same-title",{title:"Guide old1"});
+  write("same-title",{...chapter,order:16});
+  const mixed=wikiCatalog(store,{});
+  assert.equal(mixed.byId.get("topic-old1")!.topicGroupId,generated.topicGroupId);
+  assert.notEqual(mixed.byId.get("topic-same-title")!.topicGroupId,generated.topicGroupId);
+  for (const [i,id] of original.entries()) {
+    add(id+"-v2",{version:"21.4",member:id});
+    write(id+"-v2",{...chapter,book:"21.4 Docs/User/DS_HTML5",order:i+1});
+  }
+  assert.equal(wikiCatalog(store,{}).byId.get("topic-old1")!.topicGroupId,generated.topicGroupId);
 });
 
 test("a previous edition's independent family has to agree with the chapter of the current family",t=>{

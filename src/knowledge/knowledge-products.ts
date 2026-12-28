@@ -8,7 +8,7 @@ import { diffLines } from "diff";
 import type { KnowledgeStore } from "./store.js";
 import type { KnowledgeDocument } from "./domain.js";
 import { parseHelpHtml, parsePdfBytes, type ParsedHelpHtml } from "./parsers.js";
-import { archiveIdentity, isOutlineScript, outlineBookKey, outlineSourcePath, outlineWriter, parseHelpOutlines, type SourceOutline } from "./wiki-source-outline.js";
+import { isOutlineScript, outlineBookKey, outlineSourcePath, outlineWriter, parseHelpOutlines, type SourceOutline } from "./wiki-source-outline.js";
 import { resolveChmExtractor, chmExtractionArguments } from "./chm-extractor.js";
 import { IMAGE_EXTENSIONS, MAX_IMAGE_BYTES, refreshProductImages, type ProductImageImportStats } from "./product-image-import.js";
 import { legacyHtmlBody } from "./product-image-html2.js";
@@ -376,13 +376,17 @@ export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, versi
       // A shared relative path and identical bytes do not establish the
       // owner of reused help pages. Honor recorded archive provenance and
       // leave ambiguous matches untouched, even on the first backfill.
-      const archive=archiveIdentity(resolve(rootPath));
+      // Unlike chapter grouping, backfill must retain the edition token.
+      const archiveName=(path:string)=>outlineSourcePath(path).split("/").filter(Boolean).at(-1);
+      const archive=archiveName(resolve(rootPath));
+      if (!archive) throw Error("Missing source archive name");
       const history=new Map<string,Set<string>>();
       const runs=store.db.prepare("SELECT id,source_root FROM knowledge_ingest_runs WHERE source_root IS NOT NULL").all() as {id:string;source_root:string}[];
       const members=store.db.prepare("SELECT document_id FROM knowledge_product_document_items WHERE run_id=? AND document_id IS NOT NULL").pluck();
       const allowed=new Set(docs.map(doc=>doc.id));
       for (const run of runs) {
-        const owner=archiveIdentity(run.source_root);
+        const owner=archiveName(run.source_root);
+        if (!owner) continue;
         for (const id of members.iterate(run.id) as Iterable<string>) {
           if (!allowed.has(id)) continue;
           if (!history.has(id)) history.set(id,new Set());

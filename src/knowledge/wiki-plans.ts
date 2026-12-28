@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { KnowledgeStore } from "./store.js";
 import type { SourceOutline } from "./wiki-source-outline.js";
-import { groupOutlinePlans } from "./wiki-outline-plans.js";
+import { groupOutlinePlans, reviewedChapter } from "./wiki-outline-plans.js";
 import { IMAGE_DESCRIPTION_VERSION } from "./product-images.js";
 import { readingOrder, titleSubject, topicKey, wikiSourceContext } from "./wiki-topics.js";
 import { apiTopic, type ApiTopic } from "./wiki-api-topic.js";
@@ -155,6 +155,52 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
     if (!contexts.has(row.member)) contexts.set(row.member, new Set());
     contexts.get(row.member)!.add(id);
   }
+  const links=new Map<string,SourceOutline>();
+  if (store.db.prepare("SELECT 1 FROM knowledge_wiki_source_outline LIMIT 1").get()) {
+    const lookup=store.db.prepare("SELECT document_id,entry_json FROM knowledge_wiki_source_outline WHERE document_id IN (SELECT value FROM json_each(?))");
+    const ids=rows.map(s=>s.id);
+    for(const {document_id,entry_json} of lookup.iterate(JSON.stringify(ids)) as Iterable<{document_id:string;entry_json:string}>)
+      links.set(document_id,JSON.parse(entry_json));
+  }
+  const chunkCounts=new Map<string,number>(), protectedChapters=new Map<string,Set<string>>();
+  if (links.size) {
+    // Count indexed passages without reading their content or the page bodies.
+    const counts=store.db.prepare("SELECT j.value AS id,(SELECT count(*) FROM knowledge_chunks WHERE document_id=j.value) AS n FROM json_each(?) j");
+    for (const row of counts.iterate(JSON.stringify([...links.keys()])) as Iterable<{id:string;n:number}>)
+      chunkCounts.set(row.id,row.n);
+    const protectedPages=store.db.prepare(`SELECT p.topic_group_id AS id,
+        (SELECT member_topics_json FROM knowledge_wiki_article_revisions r WHERE r.page_id=p.id ORDER BY r.revision DESC LIMIT 1) AS members
+      FROM knowledge_wiki_pages p INDEXED BY idx_wiki_article_topic
+      WHERE p.topic_group_id GLOB 'outline:*' AND p.project_id IS ? AND p.environment IS ?
+        AND p.id NOT LIKE 'engine-wiki:%'
+        AND (p.status<>'draft' OR p.generation_status<>'succeeded' OR p.created_by<>0 OR
+          EXISTS(SELECT 1 FROM knowledge_wiki_page_revisions h WHERE h.page_id=p.id AND h.author_id<>0))
+      ORDER BY (p.status='published') DESC,p.created_at,p.rowid`);
+    for (const row of protectedPages.iterate(scope.projectId ?? null,scope.environment ?? null) as Iterable<{id:string;members:string|null}>)
+      if (!protectedChapters.has(row.id)) protectedChapters.set(row.id,new Set(JSON.parse(row.members ?? "[]")));
+  }
+  // A title-based subject can gain a new family between editions. Keep
+  // review ownership at the family level before forming subject plans.
+  if (protectedChapters.size) {
+    const reservations=new Map<string,string[]>();
+    for (const [id,members] of protectedChapters) for (const member of members) {
+      if (!reservations.has(member)) reservations.set(member,[]);
+      reservations.get(member)!.push(id);
+    }
+    for (const [key,group] of [...subjects]) {
+      if (group.length<2 || group[0].api) continue;
+      const partitions=new Map<string,Family[]>();
+      for (const family of group) {
+        const owner=reviewedChapter(family.sources,links,reservations) ?? "";
+        if (!partitions.has(owner)) partitions.set(owner,[]);
+        partitions.get(owner)!.push(family);
+      }
+      if (partitions.size<2) continue;
+      moved.add(key);
+      subjects.delete(key);
+      for (const [owner,parts] of partitions) subjects.set(digest(["reviewed",key,owner]),parts);
+    }
+  }
   const subjectsOnly: ArticlePlan[] = [], byId = new Map<string, ArticlePlan>();
   const guideOwners = new Map<string,string>();
   const legacySources = new Map<string,Set<string>>();
@@ -214,12 +260,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
   for (const [id,targets] of split) {
     if (targets.size === 1 && legacyContexts.get(id) && !byId.has(id)) byId.set(id, byId.get([...targets][0])!);
   }
-  const links=new Map<string,SourceOutline>();
-  if (store.db.prepare("SELECT 1 FROM knowledge_wiki_source_outline LIMIT 1").get()) {
-    const lookup=store.db.prepare("SELECT document_id,entry_json FROM knowledge_wiki_source_outline WHERE document_id IN (SELECT value FROM json_each(?))");
-    const ids=rows.map(s=>s.id);
-    for(const {document_id,entry_json} of lookup.iterate(JSON.stringify(ids)) as Iterable<{document_id:string;entry_json:string}>)
-      links.set(document_id,JSON.parse(entry_json));
+  if (links.size) {
     for (const plan of subjectsOnly) {
       const book=links.get(plan.sources[0].id);
       if (plan.apiType && book?.library==="Form Designer" && plan.sources.every(s=>{
@@ -230,23 +271,6 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
         plan.outlinePath=["API reference",plan.apiType];
       }
     }
-  }
-  const chunkCounts=new Map<string,number>(), protectedChapters=new Map<string,Set<string>>();
-  if (links.size) {
-    // Count indexed passages without reading their content or the page bodies.
-    const counts=store.db.prepare("SELECT j.value AS id,(SELECT count(*) FROM knowledge_chunks WHERE document_id=j.value) AS n FROM json_each(?) j");
-    for (const row of counts.iterate(JSON.stringify([...links.keys()])) as Iterable<{id:string;n:number}>)
-      chunkCounts.set(row.id,row.n);
-    const protectedPages=store.db.prepare(`SELECT p.topic_group_id AS id,
-        (SELECT member_topics_json FROM knowledge_wiki_article_revisions r WHERE r.page_id=p.id ORDER BY r.revision DESC LIMIT 1) AS members
-      FROM knowledge_wiki_pages p INDEXED BY idx_wiki_article_topic
-      WHERE p.topic_group_id GLOB 'outline:*' AND p.project_id IS ? AND p.environment IS ?
-        AND p.id NOT LIKE 'engine-wiki:%'
-        AND (p.status<>'draft' OR p.generation_status<>'succeeded' OR p.created_by<>0 OR
-          EXISTS(SELECT 1 FROM knowledge_wiki_page_revisions h WHERE h.page_id=p.id AND h.author_id<>0))
-      ORDER BY (p.status='published') DESC,p.created_at,p.rowid`);
-    for (const row of protectedPages.iterate(scope.projectId ?? null,scope.environment ?? null) as Iterable<{id:string;members:string|null}>)
-      if (!protectedChapters.has(row.id)) protectedChapters.set(row.id,new Set(JSON.parse(row.members ?? "[]")));
   }
   const plans=links.size ? groupOutlinePlans(subjectsOnly,links,byId,split,guideOwners,legacySources,chunkCounts,protectedChapters) : subjectsOnly;
   plans.sort((a,b) => a.title.localeCompare(b.title) || a.topicGroupId.localeCompare(b.topicGroupId));

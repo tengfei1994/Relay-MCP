@@ -55,6 +55,20 @@ function sourceBoundary(source:ArticleSource) {
   return JSON.stringify([source.publicSource,source.language,source.product,product,source.solution,source.module]);
 }
 
+function sectionPrefix(source:ArticleSource,entry:SourceOutline) {
+  const key=[sourceBoundary(source),entry.archive,outlineVolume(entry.book),entry.library,entry.parent,entry.path];
+  return "outline:"+createHash("sha256").update(JSON.stringify(key)).digest("hex").slice(0,32)+":";
+}
+
+export function reviewedChapter(sources:ArticleSource[],entries:Map<string,SourceOutline>,reservations:Map<string,string[]>) {
+  const owners=reservations.get(sources[0].member);
+  if (!owners) return;
+  const entry=sharedSection(sources,s=>entries.get(s.id));
+  if (!entry) return;
+  const prefix=sectionPrefix(sources[0],entry);
+  return owners.find(id=>id.startsWith(prefix));
+}
+
 // Group the editions of a family at its latest publication position, even
 // when a previous subject already contains several families in title order.
 function orderedSources(plans:ArticlePlan[],entries:Map<string,SourceOutline>) {
@@ -86,14 +100,13 @@ export function groupOutlinePlans(
     if (entry.library==="Form Designer" && / Assembly$/i.test(entry.path[0])) continue;
     const context=sourceBoundary(source);
     if (plan.sources.some(s=>sourceBoundary(s)!==context)) continue;
-    const key=JSON.stringify([context,entry.archive,entry.book,entry.library,entry.parent,entry.path]);
+    const key=sectionPrefix(source,entry);
     if (!groups.has(key)) groups.set(key,[]);
     groups.get(key)!.push({plan,entry});
   }
   const joined:ArticlePlan[]=[];
-  for(const [key,items] of groups) {
+  for(const [prefix,items] of groups) {
     items.sort((a,b)=>a.entry.order-b.entry.order || a.plan.topicGroupId.localeCompare(b.plan.topicGroupId));
-    const prefix="outline:"+createHash("sha256").update(key).digest("hex").slice(0,32)+":";
     const reserved=[...protectedChapters].filter(([id])=>id.startsWith(prefix));
     const batches=new Map<string,ArticlePlan[]>();
     let size=0,passages=0,maxCost=0,slot=0;

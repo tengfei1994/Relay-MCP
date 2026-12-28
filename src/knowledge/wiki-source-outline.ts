@@ -116,7 +116,7 @@ function localPath(book:string,url:string) {
 
 // A book can be at the archive root. Use the logical archive name without
 // temporary extraction directories or version tokens, never an absolute path.
-export function archiveIdentity(source:string) {
+function archiveIdentity(source:string) {
   const name=posix.basename(outlineSourcePath(source)).replace(/\.zip$/i,"")
     .replace(/(?:^|[ _-])v?\d+(?:\.\d+)+(?=$|[ _-])/ig," ")
     .replace(/[ _-]+/g," ").trim().toLowerCase();

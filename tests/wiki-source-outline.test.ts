@@ -97,7 +97,9 @@ test("TOC paths normalize inside the book and escaping links cannot authorize re
     script(outline+"toc_Chunk0.js",chunk.replace("Content/SM/Add.htm",target))],undefined,scanned);
   assert.equal(parse("Content/../Content/SM/Add.htm").get("DS_HTML5/Content/SM/Add.htm")?.order,2);
   assert.equal(scanned.size,1);
+  assert.ok(parse("Content/Caf\\u00e9.htm").has("DS_HTML5/Content/Café.htm"));
   scanned.clear();
+  assert.equal(parse("Content/Bad\\uZZZZ.htm").size,0);
   assert.equal(parse("Content/%2e%2e/../outside.htm").size,2);
   assert.equal(parse("%2fother.example/test.htm").size,2);
   assert.equal(scanned.size,0);
@@ -400,6 +402,10 @@ test("a standalone guide citing only the previous edition follows the current of
   assert.ok(wikiDirectoryNeedsRepair(store,{}));
   ensureWikiDirectoryAssignments(store);
   assert.equal(listWikiDirectoryAssignments(store)[0].officialOrder,3);
+  add("peer");write("peer",chapter);
+  ensureWikiDirectoryAssignments(store);
+  assert.equal(wikiCatalog(store,{}).plans.length,1);
+  assert.equal(listWikiDirectoryAssignments(store)[0].officialOrder,3);
   write("a",undefined);
   ensureWikiDirectoryAssignments(store);
   assert.equal(listWikiDirectoryAssignments(store)[0].officialOrder,undefined);
@@ -427,11 +433,11 @@ test("an unindexed subject stays independent and indexed siblings follow officia
   add("alpha",{member:"family"});
   add("zulu",{member:"family"});
   add("peer");add("offline");
-  for(const [order,id] of ["zulu","alpha","peer","offline"].entries()) write(id,{...chapter,order});
+  for(const [order,id] of ["zulu","peer","alpha","offline"].entries()) write(id,{...chapter,order});
   store.db.prepare("DELETE FROM knowledge_chunks WHERE document_id='offline'").run();
   const catalog=wikiCatalog(store,{});
   assert.deepEqual(catalog.byId.get("topic-offline")?.sources.map(s=>s.id),["offline"]);
-  assert.deepEqual(catalog.byId.get("topic-peer")?.sources.map(s=>s.id),["zulu","alpha","peer"]);
+  assert.deepEqual(catalog.byId.get("topic-peer")?.sources.map(s=>s.id),["zulu","peer","alpha"]);
   const plan=catalog.byId.get("topic-peer")!;
   const pending={...pendingWikiWork(catalog,{topicGroupIds:[plan.topicGroupId]}),catalogKey:catalog.key};
   restoreWikiProgress(pending,{inBatchCursor:1,failures:[{topicGroupId:plan.topicGroupId}],

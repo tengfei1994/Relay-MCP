@@ -78,10 +78,15 @@ function orderedSources(plans:ArticlePlan[],entries:Map<string,SourceOutline>) {
     if (!families.has(source.member)) families.set(source.member,[]);
     families.get(source.member)!.push(source);
   }
-  return [...families.values()].map(sources=>({
-    sources:sources.sort((a,b)=>versions.compare(a.version,b.version) || entries.get(a.id)!.order-entries.get(b.id)!.order),
-    order:sharedSection(sources,s=>entries.get(s.id))?.order ?? Infinity,
-  })).sort((a,b)=>a.order-b.order).flatMap(family=>family.sources);
+  // Attach earlier editions to their family's first current entry. A
+  // second current entry can follow other families in the same book.
+  return [...families.values()].flatMap(sources=>{
+    sources.sort((a,b)=>versions.compare(a.version,b.version) || entries.get(a.id)!.order-entries.get(b.id)!.order);
+    const first=sources.findIndex(s=>s.version===sources.at(-1)!.version);
+    return sources.slice(first).map((source,i)=>({
+      sources:i===0 ? sources.slice(0,first+1) : [source], order:entries.get(source.id)!.order,
+    }));
+  }).sort((a,b)=>a.order-b.order).flatMap(item=>item.sources);
 }
 
 /** Keep the existing subject planner and exact API owners intact. Partition

@@ -235,9 +235,12 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
       const key=JSON.stringify(scope);
       if (!scopedCatalogs.has(key)) scopedCatalogs.set(key,wikiCatalog(store,scope));
       const plan=scopedCatalogs.get(key)!.byId.get(item.topicGroupId);
-      if (plan?.guideKey && plan.topicGroupId===item.topicGroupId && ids.every(id=>plan.sources.some(s=>s.id===id))) {
+      if (plan?.guideKey && ids.every(id=>plan.sources.some(s=>s.id===id))) {
         const lookup=store.db.prepare("SELECT entry_json FROM knowledge_wiki_source_outline WHERE document_id=?").pluck();
-        section=sharedSection(plan.sources,s=>{
+        const citedMembers=new Set(docs.map(doc=>doc.member));
+        const sources=plan.topicGroupId===item.topicGroupId ? plan.sources :
+          plan.sources.filter(source=>citedMembers.has(source.member));
+        section=sharedSection(sources,s=>{
           const existing=official.get(s.id);
           if (existing) return existing.entry;
           const raw=lookup.get(s.id);

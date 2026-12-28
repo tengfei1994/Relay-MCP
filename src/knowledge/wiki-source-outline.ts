@@ -30,6 +30,15 @@ function label(value:string) {
 }
 
 // Only accept simple data literals. Never execute vendor scripts.
+function madcapString(literal:string) {
+  const simple:Record<string,string>={"'":"'","\\":"\\",'"':'"',"/":"/",r:"\r",n:"\n",t:"\t",b:"\b",f:"\f",v:"\v"};
+  return literal.replace(/\\(u\{[0-9a-f]+\}|u[0-9a-f]{4}|x[0-9a-f]{2}|[\s\S])/gi,(_,escape:string)=>{
+    if (Object.hasOwn(simple,escape)) return simple[escape];
+    if (/^[ux].+/.test(escape)) return String.fromCodePoint(parseInt(escape.slice(1).replace(/[{}]/g,""),16));
+    throw Error("Unsupported MadCap escape");
+  });
+}
+
 function madcap(files:OutlineScript[]) {
   const main = files.find(file=>/toc\.js$/i.test(file.path));
   if (!main) throw Error("Missing MadCap tree");
@@ -49,8 +58,8 @@ function madcap(files:OutlineScript[]) {
       const match=record.exec(rows);
       if (!match) throw Error("Invalid MadCap chunk entry");
       const [,literal,ids,titles]=match;
-      const url=literal.replace(/\\(['\\])/g,"$1");
-      const names = Array.from(titles.matchAll(/'((?:\\.|[^'\\])*)'/g), m=>m[1].replace(/\\(['\\])/g,"$1"));
+      const url=madcapString(literal);
+      const names = Array.from(titles.matchAll(/'((?:\\.|[^'\\])*)'/g), m=>madcapString(m[1]));
       ids.split(",").forEach((id,index)=>{
         if (entries.has(id.trim()) || entries.size>=MAX_NODES) throw Error("Invalid MadCap index");
         entries.set(id.trim(),{url,title:names[index] ?? names[0],chunk:chunkId});

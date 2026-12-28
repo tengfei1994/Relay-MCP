@@ -243,12 +243,17 @@ function FileGlyph({ file, layout }: { file: FileEntry; layout: FileLayout }) {
   return <Icon className="file-glyph" size={22} strokeWidth={1.7} aria-hidden="true" />;
 }
 
-function FileRow({ file, path, projectId, actions, layout, sort, depth = 0 }: {
+type FolderExpansion = {
+  paths: ReadonlySet<string>;
+  toggle: (path: string) => void;
+};
+
+function FileRow({ file, path, projectId, actions, layout, sort, expansion, depth = 0 }: {
   file: FileEntry; path: string; projectId: number; actions: FileActions; layout: FileLayout; sort: FileSort; depth?: number;
+  expansion: FolderExpansion;
 }) {
   const id = useId();
   const menu = useRef<HTMLButtonElement>(null);
-  const [expanded, setExpanded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [children, setChildren] = useState<FileEntry[]>();
   const [loadError, setLoadError] = useState("");
@@ -257,6 +262,7 @@ function FileRow({ file, path, projectId, actions, layout, sort, depth = 0 }: {
   const target = file.target;
   const grid = layout === "grid";
   const tree = layout === "tree";
+  const expanded = tree && isDirectory && expansion.paths.has(path);
   const orderedChildren = useMemo(() => children && orderEntries(children, sort), [children, sort]);
   const targetInfo = target
     ? [target.server, target.instance ?? "No instance", target.environment, file.targetInherited ? "Inherited" : ""].filter(Boolean).join(" · ")
@@ -264,7 +270,7 @@ function FileRow({ file, path, projectId, actions, layout, sort, depth = 0 }: {
   const modified = formatDate(file.modifiedAt);
   const dateLabel = modified && file.modifiedAt && modifiedDate.format(new Date(file.modifiedAt));
   useEffect(() => {
-    if (!tree || !expanded) return;
+    if (!expanded) return;
     const controller = new AbortController();
     setChildren(undefined);
     setLoadError("");
@@ -272,7 +278,7 @@ function FileRow({ file, path, projectId, actions, layout, sort, depth = 0 }: {
       .then((result) => { if (!controller.signal.aborted) setChildren(filesFrom(result)); })
       .catch((reason) => { if (!controller.signal.aborted) setLoadError(reason instanceof Error ? reason.message : "Could not load this folder."); });
     return () => controller.abort();
-  }, [tree, expanded, projectId, path, attempt]);
+  }, [expanded, projectId, path, attempt]);
 
   function run(action: keyof FileActions) {
     menu.current?.focus();
@@ -281,7 +287,7 @@ function FileRow({ file, path, projectId, actions, layout, sort, depth = 0 }: {
   }
 
   return <li className="file-entry">
-    <div className="file-row" data-open={isDirectory && expanded && tree} data-menu={menuOpen}
+    <div className="file-row" data-open={expanded} data-menu={menuOpen}
       onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMenuOpen(false); }}
       onKeyDown={event => {
         if (event.key === "Escape" && menuOpen) {
@@ -297,7 +303,7 @@ function FileRow({ file, path, projectId, actions, layout, sort, depth = 0 }: {
       }}>
       {tree && (isDirectory ? <button type="button" className="file-toggle"
         aria-label={(expanded ? "Collapse " : "Expand ") + file.name} aria-expanded={expanded} aria-controls={expanded ? id + "-children" : undefined}
-        onClick={() => setExpanded(!expanded)}>
+        onClick={() => expansion.toggle(path)}>
         <ChevronRight size={15} aria-hidden="true" />
       </button> : <span className="file-spacer" />)}
       <button type="button" className="file-open" aria-describedby={id + "-info"}
@@ -328,11 +334,12 @@ function FileRow({ file, path, projectId, actions, layout, sort, depth = 0 }: {
         <button type="button" onClick={() => run("remove")} aria-label={"Delete " + file.name}><Trash2 size={15} />Delete</button>
       </div>}
     </div>
-    {tree && expanded && <div id={id + "-children"} className={depth < 5 ? "file-children" : undefined}>
+    {expanded && <div id={id + "-children"} className={depth < 5 ? "file-children" : undefined}>
       {loadError ? <div className="px-3 text-sm text-coral" role="alert">{loadError} <Button variant="ghost" type="button" onClick={() => setAttempt((value) => value + 1)}>Retry</Button></div>
         : !orderedChildren ? <p className="px-3 text-sm text-muted" role="status">Loading folder…</p>
           : orderedChildren.length === 0 ? <p className="px-3 text-sm text-muted">Empty directory</p>
-            : <ul>{orderedChildren.map((child) => <FileRow layout={layout} sort={sort} key={child.name} file={child} path={path + "/" + child.name} projectId={projectId} actions={actions} depth={depth + 1} />)}</ul>}
+            : <ul>{orderedChildren.map((child) => <FileRow layout={layout} sort={sort} expansion={expansion}
+                key={child.name} file={child} path={path + "/" + child.name} projectId={projectId} actions={actions} depth={depth + 1} />)}</ul>}
     </div>}
   </li>;
 }
@@ -354,6 +361,7 @@ export default function ProjectsPage() {
   const [fileQuery, setFileQuery] = useState("");
   const [layout, setLayout] = useState<FileLayout>("list");
   const [fileSort, setFileSort] = useState<FileSort>("name");
+  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set());
   const [filesLoading, setFilesLoading] = useState(false);
   const [projectSize, setProjectSize] = useState<number>();
   const [projectSizeLoading, setProjectSizeLoading] = useState(false);
@@ -462,6 +470,7 @@ export default function ProjectsPage() {
     setDeleteFileTarget(null);
     setConfirm(null);
     setFileQuery("");
+    setExpandedPaths(new Set());
     if (selected && !showServers) void refreshFiles(selected.id, currentPath);
     return () => { filesRequest.current += 1; previewRequest.current += 1; targetRequest.current += 1; };
   }, [selected?.id, currentPath, showServers]);
@@ -778,10 +787,18 @@ export default function ProjectsPage() {
   const { ordered: visibleFiles, folders, files: documents } = useMemo(
     () => directoryContents(files, fileQuery, fileSort), [files, fileQuery, fileSort],
   );
+  const expansion: FolderExpansion = {
+    paths: expandedPaths,
+    toggle: path => setExpandedPaths(current => {
+      const next = new Set(current);
+      if (!next.delete(path)) next.add(path);
+      return next;
+    }),
+  };
   function renderEntry(file: FileEntry) {
     if (!selected) return null;
     const path = pathFor(file.name);
-    return <FileRow key={path} layout={layout} sort={fileSort} file={file} path={path} projectId={selected.id} actions={{
+    return <FileRow key={path} layout={layout} sort={fileSort} expansion={expansion} file={file} path={path} projectId={selected.id} actions={{
       open: (item, path) => item.type === "directory" ? openLocation(selected.id, path) : void openPreview(path, item),
       assign: (item, path) => void editFileTarget(item, path),
       rename: (item, path) => { setRenameTarget({ path, name: item.name }); setRenameName(item.name); },

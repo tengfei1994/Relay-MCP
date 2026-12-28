@@ -14,6 +14,8 @@ export interface ArticleSource {
 export interface ArticlePlan {
   topicGroupId: string; title: string; memberTopics: string[]; sources: ArticleSource[];
   apiType?: string;
+  apiParent?: string;
+  guideKey?: string;
 }
 interface Catalog {
   key: string; plans: ArticlePlan[]; byId: Map<string, ArticlePlan>;
@@ -151,7 +153,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
     const lead = sources.reduce((a, b) => readingOrder(b.title, titleSubject(b.title)) < readingOrder(a.title, titleSubject(a.title)) ? b : a);
     const title = api && (!single || chapter) ? api.name + (chapter ? " — " + chapter : "")
       : single ? lead.title : subjectContext(lead).subject || lead.title;
-    const plan = { topicGroupId, title, memberTopics, sources, ...(api ? { apiType: api.type } : {}) };
+    const plan: ArticlePlan = { topicGroupId, title, memberTopics, sources, ...(api ? { apiType: api.type, apiParent:parent } : {}) };
     plans.push(plan);
     byId.set(topicGroupId, plan);
     // Include the scoped parent ID in every chapter ID, so queued work can
@@ -161,6 +163,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
       // A previously separated guide may outlive all API siblings that
       // originally occupied its pre-upgrade synthesis ID.
       const separated = "synthesis:" + digest(["guides",key]).slice(0,32);
+      plan.guideKey = separated;
       if (separated !== topicGroupId) alias(separated,topicGroupId);
       if (single && !moved.has(key)) alias(parent,topicGroupId);
     }
@@ -205,6 +208,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
  * same scoped declaring type. A withdrawn source cannot select a new owner. */
 export function pendingWikiWork(catalog: Catalog, payload: {
   topicGroupIds?: unknown; cursor?: unknown; chapterSources?: unknown; completedChapters?: unknown; chapterParents?: unknown;
+  guideKeys?: unknown;
 }) {
   const ids = Array.isArray(payload.topicGroupIds) ? payload.topicGroupIds.map(String) : [];
   const cursor = Math.max(0,Number(payload.cursor) || 0);
@@ -214,6 +218,8 @@ export function pendingWikiWork(catalog: Catalog, payload: {
   const owners = new Map<string, Map<string,string>>();
   const parents = payload.chapterParents as Record<string,string> | undefined;
   const collapsed = new Map<string,string>();
+  const guides = payload.guideKeys as Record<string,string> | undefined;
+  const guideKeys = new Map<string,string>();
   const saved = payload.chapterSources as Record<string,unknown> | undefined;
   const covered = payload.completedChapters as Record<string,unknown> | undefined;
   function add(id: string, source?: string, parent?: string) {
@@ -248,15 +254,24 @@ export function pendingWikiWork(catalog: Catalog, payload: {
         const target = owners.get(parent)!.get(ref);
         if (target) add(target,ref,parent);
       }
-    } else for (const target of catalog.resolveIds(id)) {
-      const plan = chapterId.test(target) && catalog.byId.get(target);
-      if (!plan) { add(target); continue; }
+    } else for (const target of catalog.resolveIds(guides && Object.hasOwn(guides,id) ? guides[id] : id)) {
+      const plan = catalog.byId.get(target);
+      if (!plan?.apiType) {
+        // A guide-only job must never expand into API siblings if its
+        // canonical ID temporarily reverts to the old shared digest.
+        if (plan?.guideKey && (plan.guideKey === id || (guides && Object.hasOwn(guides,id)))) {
+          guideKeys.set(target,plan.guideKey);
+        }
+        add(target);
+        continue;
+      }
       const member = plan.memberTopics.includes(id);
-      for (const source of plan.sources) if (!member || source.member === id) add(target,source.id);
+      if (!chapterId.test(target) && (!member || id === target)) { add(target); continue; }
+      for (const source of plan.sources) if (!member || source.member === id) add(target,source.id,plan.apiParent);
     }
   }
   const chapterSources = Object.fromEntries([...chapters].map(([id,refs])=>[id,[...refs]]));
-  return { topicGroupIds:[...pending], chapterSources, chapterParents:Object.fromEntries(collapsed) };
+  return { topicGroupIds:[...pending], chapterSources, chapterParents:Object.fromEntries(collapsed), guideKeys:Object.fromEntries(guideKeys) };
 }
 
 export function articleLabel(plan: ArticlePlan): string {

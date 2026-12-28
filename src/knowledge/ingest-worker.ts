@@ -133,27 +133,42 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
   const triggerKind = input.triggerKind ?? (triggerId.startsWith("manual-") ? "manual" : "automatic");
   const result = store.db.transaction(() => {
     const activeRows = store.db.prepare("SELECT * FROM knowledge_ingest_jobs WHERE kind='wiki_generation' AND status IN ('queued','running') ORDER BY updated_at DESC").all() as Array<Record<string, unknown>>;
-    const coveredBy = new Map<string, string>();
+    const covered = new Set<string>();
+    const contributors = new Set<string>();
+    const requestedIds = new Set(requested);
     const remaining = new Map(Object.entries(work.chapterSources).map(([id,refs])=>[id,new Set(refs)]));
     for (const row of activeRows) {
       const payload = parseJobJson(row.payload_json);
       if (!wikiJobScopeMatches(payload, input)) continue;
       const active = pendingWikiWork(catalog,payload);
       for (const topicGroupId of active.topicGroupIds) {
+        if (!requestedIds.has(topicGroupId) || covered.has(topicGroupId)) continue;
         // A job requested by member may only follow that member if the
         // chapter is repartitioned. Other members still need durable work.
-        const refs = remaining.get(topicGroupId);
-        if (refs) {
-          for (const ref of active.chapterSources[topicGroupId] ?? []) refs.delete(ref);
+        const pinned = active.chapterSources[topicGroupId];
+        if (Array.isArray(pinned)) {
+          // Compare a collapsed parent's full source list against a pinned
+          // member request as well. A union of members may cover it all.
+          if (!remaining.has(topicGroupId)) {
+            const plan = catalog.byId.get(topicGroupId);
+            if (!plan?.apiParent) continue;
+            remaining.set(topicGroupId,new Set(plan.sources.map(source=>source.id)));
+            work.chapterParents[topicGroupId] = plan.apiParent;
+          }
+          const refs = remaining.get(topicGroupId)!;
+          const before = refs.size;
+          for (const ref of pinned) refs.delete(ref);
+          if (before !== refs.size) contributors.add(String(row.id));
           if (refs.size) continue;
         }
-        if (!coveredBy.has(topicGroupId)) coveredBy.set(topicGroupId, String(row.id));
+        contributors.add(String(row.id));
+        covered.add(topicGroupId);
       }
     }
-    const pending = requested.filter(topicGroupId => !coveredBy.has(topicGroupId));
-    const skipped = requested.filter(topicGroupId => coveredBy.has(topicGroupId));
+    const pending = requested.filter(topicGroupId => !covered.has(topicGroupId));
+    const skipped = requested.filter(topicGroupId => covered.has(topicGroupId));
     if (!pending.length) {
-      const coveredByJobId = skipped.length ? coveredBy.get(skipped[0]) : undefined;
+      const coveredByJobId = contributors.size === 1 ? [...contributors][0] : undefined;
       const row = coveredByJobId ? store.db.prepare("SELECT * FROM knowledge_ingest_jobs WHERE id=?").get(coveredByJobId) as Record<string, unknown> | undefined : undefined;
       return { job: row ? wikiJobFromRow(row, triggerKind) : undefined, queuedTopicGroupIds: [], skippedTopicGroupIds: skipped, ...(coveredByJobId ? { coveredByJobId } : {}) };
     }
@@ -172,7 +187,9 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
     }
     const plan = pending.length === 1 ? catalog.byId.get(pending[0]) : undefined;
     const article = plan && { title: articleLabel(plan), sourceRefs: plan.sources.map(source => source.id) };
-    const payload = { topicGroupIds: pending, chapterSources, article, projectId: input.projectId, environment: input.environment, triggerId, cursor: 0 };
+    const chapterParents = Object.fromEntries(Object.entries(work.chapterParents).filter(([id])=>!covered.has(id)));
+    const guideKeys = Object.fromEntries(Object.entries(work.guideKeys).filter(([id])=>!covered.has(id)));
+    const payload = { topicGroupIds: pending, chapterSources, chapterParents, guideKeys, article, projectId: input.projectId, environment: input.environment, triggerId, cursor: 0 };
     store.db.prepare("INSERT INTO knowledge_ingest_jobs(id,kind,payload_json,status,trigger_kind,control_state,available_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)").run(id, "wiki_generation", JSON.stringify(payload), "queued", triggerKind, "active", now, now, now);
     return { job: { id, kind: "wiki_generation", status: "queued", triggerKind, controlState: "active" }, queuedTopicGroupIds: pending, skippedTopicGroupIds: skipped };
   }).immediate();
@@ -298,6 +315,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
       const payload = JSON.parse(String(row.payload_json)) as {
         topicGroupIds: string[]; projectId?: string; environment?: string; cursor?: number; article?: unknown;
         chapterSources?:Record<string,string[]>; completedChapters?:Record<string,string[]>; chapterParents?:Record<string,string>;
+        guideKeys?:Record<string,string>;
       };
       const cursor = Math.max(0, Number(payload.cursor ?? 0));
       const control = store.db.prepare("SELECT control_state,result_json FROM knowledge_ingest_jobs WHERE id=? AND status='running' AND owner_token=?").get(id, ownerToken) as { control_state?: string; result_json?: string } | undefined;
@@ -319,6 +337,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
           payload.topicGroupIds = [...payload.topicGroupIds.slice(0,nextCursor), ...outstanding.topicGroupIds];
           payload.chapterSources = outstanding.chapterSources;
           payload.chapterParents = outstanding.chapterParents;
+          payload.guideKeys = outstanding.guideKeys;
           const single = payload.topicGroupIds.length === 1 && catalog.byId.get(payload.topicGroupIds[0]);
           if (single) payload.article = { title:articleLabel(single), sourceRefs:single.sources.map(source=>source.id) };
           else if (payload.topicGroupIds.length !== 1) delete payload.article;
@@ -339,6 +358,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         }
         delete payload.chapterSources?.[topicGroupId];
         delete payload.chapterParents?.[topicGroupId];
+        delete payload.guideKeys?.[topicGroupId];
         nextCursor++;
       }
       assertOwner();

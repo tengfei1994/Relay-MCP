@@ -115,6 +115,7 @@ test("paused synthesis IDs expand to new API types and any remaining guides only
   assert.equal(statuses(store).filter(topic=>topic.generationStatus==="paused").length,3);
   assert.equal(enqueueWikiGenerationDetailed(store,{}).coveredByJobId,queued.job!.id);
   const guide = plans.find(p=>!p.apiType)!;
+  const guideWork = pendingWikiWork(wikiCatalog(store,{}),{topicGroupIds:[guide.topicGroupId]});
   store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='guide2'");
   assert.deepEqual(wikiCatalog(store,{}).resolveIds(guide.topicGroupId),["topic-guide1"]);
   store.db.exec("UPDATE knowledge_documents SET lifecycle='approved' WHERE id='guide2'");
@@ -122,6 +123,9 @@ test("paused synthesis IDs expand to new API types and any remaining guides only
   const onlyGuides = wikiCatalog(store,{});
   assert.deepEqual(onlyGuides.resolveIds(guide.topicGroupId),[onlyGuides.plans[0].topicGroupId]);
   assert.equal(onlyGuides.plans[0].sources.length,2);
+  const remapped = pendingWikiWork(onlyGuides,guideWork);
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='approved' WHERE id IN ('a','b')");
+  assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),remapped).topicGroupIds,[guide.topicGroupId]);
 });
 
 test("an assembly-relative namespace never aliases an external namespace", () => {
@@ -160,10 +164,16 @@ test("a paused member request follows its source when an import shifts chapter b
   const queued = enqueueWikiGenerationDetailed(store,{topicGroupIds:[member]});
   const job = queued.job!.id;
   store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(job);
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='item50'");
+  assert.equal(enqueueWikiGenerationDetailed(store,{topicGroupIds:[member]}).coveredByJobId,job);
   const sibling = enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-item10"]});
-  assert.deepEqual(sibling.queuedTopicGroupIds,queued.queuedTopicGroupIds);
+  assert.equal(sibling.queuedTopicGroupIds.length,1);
   assert.notEqual(sibling.job!.id,job);
-  assert.equal(enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-item10",member]}).queuedTopicGroupIds.length,0);
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='approved' WHERE id='item50'");
+  const combined = enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-item10",member]});
+  assert.equal(combined.queuedTopicGroupIds.length,0);
+  assert.equal(combined.coveredByJobId,undefined);
+  assert.equal(combined.job,undefined);
   put("item00");
   const current = wikiCatalog(store,{}).byId.get(member)!.topicGroupId;
   assert.notEqual(queued.queuedTopicGroupIds[0],current);
@@ -228,7 +238,7 @@ test("a paused API plan follows a growing type across the chapter threshold", t 
       .run("help:Company~Company.Box~Run("+i+")",id);
   };
   for(let i=0;i<40;i++) put(i);
-  const queued = enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-item0"]});
+  const queued = enqueueWikiGenerationDetailed(store,{topicGroupIds:[wikiCatalog(store,{}).plans[0].topicGroupId]});
   const [old] = queued.queuedTopicGroupIds;
   assert.match(old,/^synthesis:/);
   store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(queued.job!.id);

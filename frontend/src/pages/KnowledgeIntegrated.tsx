@@ -784,6 +784,9 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
   const openTopic = (path: string) => {
     setExpanded(current => {
       const next = new Set(current);
+      for (const level of levels.values()) {
+        for (const node of level.nodes) if (path.startsWith(node.key + "/")) next.add(node.key);
+      }
       if (levels.get(path)?.nodes.length) next.add(path);
       else next.delete(path);
       return next;

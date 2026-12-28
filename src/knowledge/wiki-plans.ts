@@ -97,6 +97,12 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
   return catalog;
 }
 
+export function articleLabel(plan: ArticlePlan): string {
+  return plan.title.trim() || plan.sources.find(source => source.title.trim())?.title.trim()
+    || plan.sources[0]?.sourcePath.split(/[\\/]/).pop()?.replace(/\.[a-z0-9]+$/i, "").replace(/[_-]+/g, " ").trim()
+    || plan.topicGroupId;
+}
+
 export function describePlan(plan: ArticlePlan) {
   const { topicGroupId, title, sources, memberTopics } = plan;
   return { topicGroupId, title, solution: sources[0].solution ?? undefined, module: sources[0].module ?? undefined,

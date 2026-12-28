@@ -127,6 +127,19 @@ test("source withdrawal and publication during inference block the transaction",
   assert.equal(wiki.listRevisions(request).length,1);
 });
 
+test("an untitled source keeps the existing article subject through a refresh", async t => {
+  const { add, store, generate } = fixture(t);
+  add("sample-tests","Sample tests");
+  const first = await generate("sample-tests",["sample-tests"],"Add Analyses as Tests to a Sample");
+  store.db.prepare("UPDATE knowledge_documents SET title='' WHERE id='sample-tests'").run();
+  const refreshed = await generate("sample-tests",["sample-tests"],"",prompt => {
+    assert.match(prompt,/on "Add Analyses as Tests to a Sample"/);
+  });
+  assert.equal(refreshed.title,first.title);
+  assert.equal(refreshed.pageId,first.pageId);
+  assert.equal(refreshed.skipped,undefined);
+});
+
 test("long articles process all batches and cite original chunks, including the final passage", async t => {
   const { add, store, wiki } = fixture(t);
   add("a", "Reports overview");
@@ -134,7 +147,9 @@ test("long articles process all batches and cite original chunks, including the 
     lifecycle:"approved", solution:"samplemanager", module:"samplemanager", locator:"fixture://a", sha256:"a", createdAt:"now",updatedAt:"now" });
   const last = store.db.prepare("SELECT id FROM knowledge_chunks WHERE document_id='a' ORDER BY ordinal DESC LIMIT 1").pluck().get();
   let passes = 0;
-  const provider = { chat: async (messages: {content:string}[]) => {
+  const provider = { chat: async (messages: {content:string}[], _tokens, _format, options) => {
+    assert.equal(options?.minAttemptTimeoutMs, 180_000);
+    assert.equal(typeof options?.assertAccess, "function");
     const prompt = messages[1].content;
     assert.ok(prompt.length < 120000);
     if (prompt.includes("SOURCE CATALOG:")) {

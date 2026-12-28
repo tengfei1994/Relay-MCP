@@ -70,6 +70,43 @@ test("Wiki generation status exposes normalized progress and admin controls", as
     assert.equal(preview.summary.changed,1);
     assert.equal(preview.summary.total,2);
     assert.equal(preview.topics.find((topic:any)=>topic.needsUpdate).memberCount,2);
+    assert.equal(preview.topics.find((topic:any)=>topic.needsUpdate).title, "Reports");
+    // Old failed jobs have just a topic ID and an unhelpful top-level error.
+    const failure = "Provider 'private-id' timed out after 30000ms";
+    const failedAt = new Date().toISOString();
+    store.db.prepare(`INSERT INTO knowledge_ingest_jobs
+      (id,kind,payload_json,status,trigger_kind,available_at,result_json,error,created_at,updated_at,finished_at)
+      VALUES (?,'wiki_generation',?,'failed','manual',?,?,?,?,?,?)`).run(
+      "old-update", JSON.stringify(payload), failedAt, JSON.stringify({ processed:1, total:1, failures:[{topicGroupId:page.topicGroupId,error:failure}] }),
+      "1 Wiki topic generation(s) failed", failedAt, failedAt, failedAt);
+    store.db.prepare("UPDATE knowledge_wiki_generation_state SET status='failed',last_error=?,updated_at=? WHERE topic_group_id=?").run(failure,failedAt,page.topicGroupId);
+    const monitor = url + "?view=jobs&limit=1&offset=1";
+    const old = await app.inject({url:monitor});
+    assert.deepEqual(old.json().topics,[]);
+    assert.doesNotMatch(old.body,/private-id/);
+    assert.deepEqual(old.json().focusedJob.article, {
+      topicGroupId:page.topicGroupId, title:"Reports", pageId:page.pageId, canRetry:true, failure:"Wiki model timed out after 30 seconds."
+    });
+    const reader = await app.inject({url:monitor,headers:{"x-nonadmin":"1"}});
+    assert.doesNotMatch(reader.body,/private-id|Reports|old-update.*article/);
+    assert.equal(reader.json().focusedJob,undefined);
+    const retry = await app.inject({method:"POST",url,payload:{...payload,retryFailed:true}});
+    assert.equal(retry.statusCode,202);
+    assert.equal(retry.json().queued,1);
+    const retryId = retry.json().job.id;
+    store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(retryId);
+    const tracked = monitor + "&jobId=" + retryId;
+    assert.equal((await app.inject({url:tracked})).json().focusedJob.article.title,"Reports");
+    store.db.prepare("UPDATE knowledge_ingest_jobs SET status='succeeded',control_state='active',result_json=? WHERE id=?")
+      .run(JSON.stringify({processed:1,total:1,generated:[page]}),retryId);
+    store.db.prepare("UPDATE knowledge_wiki_generation_state SET status='succeeded',last_error=NULL WHERE topic_group_id=?").run(page.topicGroupId);
+    const success = (await app.inject({url:tracked})).json().focusedJob;
+    assert.equal(success.status,"succeeded");
+    assert.equal(success.article.pageId,page.pageId);
+    assert.equal((await app.inject({url:monitor+"&jobId=old-update"})).json().focusedJob.article.canRetry,false);
+    store.db.prepare("UPDATE knowledge_documents SET lifecycle='draft' WHERE id='s'").run();
+    assert.equal((await app.inject({url:tracked})).json().focusedJob.article,undefined);
+    store.db.prepare("UPDATE knowledge_documents SET lifecycle='approved' WHERE id='s'").run();
     new WikiService(store).publish({ actorId:7,isAdmin:true,id:page.pageId,reason:"review" });
     assert.equal((await app.inject({method:"POST",url,payload})).json().queued,0);
     assert.equal((await app.inject({url})).json().summary.protected,1);
@@ -77,6 +114,9 @@ test("Wiki generation status exposes normalized progress and admin controls", as
     assert.equal(queued.statusCode,202);
     assert.equal(queued.json().queued,1);
     store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(queued.json().job.id);
+    const fresh = (await app.inject({url:monitor})).json().focusedJob;
+    assert.equal(fresh.article.title,"Batches");
+    assert.equal(fresh.article.pageId,undefined);
   } finally {
     await app.close(); store.close(); (db as any).session.client.close();
     for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }

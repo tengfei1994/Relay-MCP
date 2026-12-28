@@ -103,7 +103,9 @@ test("raw IDs enqueue one article and paused work covers every alias", t => {
   store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(job.job!.id);
   assert.equal(enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-c"]}).coveredByJobId, job.job!.id);
   assert.equal(statuses(store)[0].generationStatus,"paused");
+  add("new", "Batches");
   assert.equal(ensureWikiGeneration(store)?.id,job.job!.id);
+  assert.equal(store.db.prepare("SELECT COUNT(*) FROM knowledge_ingest_jobs WHERE kind='wiki_generation'").pluck().get(),1);
 });
 
 test("source withdrawal and publication during inference block the transaction", async t => {

@@ -170,6 +170,14 @@ export function enqueueWikiGeneration(store: KnowledgeStore, input: { topicGroup
 }
 
 export function ensureWikiGeneration(store: KnowledgeStore, input: { projectId?: string; environment?: string; retryFailed?: boolean } = {}): IngestJob | undefined {
+  // Preserve a paused queue on restart. In particular, do not rebuild the
+  // entire catalog or dispatch new work alongside a paused legacy import.
+  const paused = store.db.prepare(`SELECT * FROM knowledge_ingest_jobs
+    WHERE kind='wiki_generation' AND status IN ('queued','running') AND control_state IN ('paused','pause_requested')
+    AND json_valid(payload_json) AND COALESCE(json_extract(payload_json,'$.projectId'),'')=?
+    AND COALESCE(json_extract(payload_json,'$.environment'),'')=? ORDER BY updated_at DESC LIMIT 1`)
+    .get(input.projectId ?? "", input.environment ?? "") as Record<string, unknown> | undefined;
+  if (paused) return wikiJobFromRow(paused);
   const topics = listWikiTopicGenerationStatuses(store, input);
   // Do not turn an upgrade into an automatic rewrite of the existing library.
   // The administrator can start migration explicitly from Wiki generation.

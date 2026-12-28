@@ -317,7 +317,7 @@ export interface WikiTopicGenerationRecord {
   imageCount: number;
   needsUpdate: boolean;
   protected: boolean;
-  currentFingerprint: string;
+  currentFingerprint?: string;
   migrationPending: boolean;
   generationStatus: WikiTopicGenerationStatus;
   generatedPageId?: string;
@@ -336,7 +336,9 @@ export interface WikiTopicGenerationRecord {
  */
 export function listWikiTopicGenerationStatuses(store: KnowledgeStore, input: { projectId?: string; environment?: string; includePublic?:boolean } = {}): WikiTopicGenerationRecord[] {
   const catalog = wikiCatalog(store, input);
-  const manifest = articleManifest(store), target = articleTarget(store, input);
+  const manifest = articleManifest(store), target = articleTarget(store, input, true);
+  const imageCounts = new Map((store.db.prepare("SELECT document_id,COUNT(*) AS n FROM knowledge_product_images GROUP BY document_id")
+    .all() as {document_id:string; n:number}[]).map(row => [row.document_id, row.n]));
   const scopeProject = input.projectId ?? "", scopeEnvironment = input.environment ?? "";
   const states = new Map((store.db.prepare("SELECT topic_group_id,status,generated_page_id,attempt_count,source_fingerprint,last_error,updated_at FROM knowledge_wiki_generation_state WHERE project_id=? AND environment=?").all(scopeProject, scopeEnvironment) as Row[]).map(row => [String(row.topic_group_id), row] as const));
   const active = new Map<string, { jobId: string; status: "queued" | "running" | "paused"; triggerKind?: "manual" | "automatic"; updatedAt?: string }>();
@@ -354,11 +356,14 @@ export function listWikiTopicGenerationStatuses(store: KnowledgeStore, input: { 
   }
   return catalog.plans.map(plan => {
     const group = describePlan(plan);
-    const { fingerprint, imageCount } = manifest(plan);
     const page = target(group.topicGroupId);
+    // Only an existing planned draft can match this format. Avoid reading
+    // every chunk of legacy, ungenerated and protected topics on every poll.
+    const fingerprint = page?.planned && !page.protected ? manifest(plan).fingerprint : undefined;
+    const imageCount = plan.sources.reduce((n, source) => n + (source.publicSource ? imageCounts.get(source.id) ?? 0 : 0), 0);
     const state = states.get(group.topicGroupId), current = active.get(group.topicGroupId);
     const needsUpdate = Boolean(page && !page.protected && page.fingerprint !== fingerprint);
-    const generationStatus = current?.status ?? (state?.status === "failed" && !page?.protected && page?.fingerprint !== fingerprint
+    const generationStatus = current?.status ?? (state?.status === "failed" && !page?.protected && (!page || page.fingerprint !== fingerprint)
       ? "failed" : page ? "succeeded" : "not_started");
     const migrationPending = page ? !page.planned : !state && plan.memberTopics.some(member => states.has(member) || target(member));
     return {

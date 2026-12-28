@@ -47,13 +47,14 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
   if (cached?.key === key) return cached;
   const rows = store.db.prepare(`
     SELECT d.id,d.title,d.solution,d.module,d.project_name_snapshot AS product,
-      COALESCE(NULLIF(p.topic_group_id,''),b.topic_id,'family:' || p.document_family_id) AS member,
+      COALESCE(NULLIF(p.topic_group_id,''),(SELECT b.topic_id FROM knowledge_product_document_bindings b
+        WHERE b.document_id=p.id AND b.status='active'),'family:' || p.document_family_id) AS member,
       p.version,p.language,p.source_path AS sourcePath,p.source_sha256 AS sourceSha256,
       d.source_sha256 AS documentSha,p.normalized_content_sha256 AS normalizedSha,p.parser_version AS parser,
       CASE WHEN c.classification='product' THEN 1 ELSE 0 END AS publicSource
-    FROM knowledge_product_documents p JOIN knowledge_documents d ON d.id=p.id
-    LEFT JOIN knowledge_product_document_bindings b ON b.document_id=p.id AND b.status='active'
-    LEFT JOIN knowledge_product_classifications c ON c.document_id=p.id
+    FROM knowledge_documents d INDEXED BY idx_wiki_source_documents
+    JOIN knowledge_product_documents p INDEXED BY idx_wiki_source_products ON p.id=d.id
+    LEFT JOIN knowledge_product_classifications c INDEXED BY idx_wiki_source_class ON c.document_id=p.id
     WHERE d.kind='product_document' AND d.lifecycle IN ('approved','verified')
     AND ((c.classification='product' AND ?=1) OR
       (COALESCE(c.classification,'pending')<>'product' AND COALESCE(d.project_id,
@@ -125,16 +126,29 @@ export function articleManifest(store: KnowledgeStore) {
   };
 }
 
-export function articleTarget(store: KnowledgeStore, scope: WikiScope) {
-  const find = store.db.prepare(`
-    SELECT p.id,p.title,p.status,p.current_revision AS revision,p.generation_fingerprint AS fingerprint,
+interface Target {
+  topic: string; id: string; title: string; revision: number; fingerprint: string | null;
+  status: string; protected: number; planned: number;
+}
+
+export function articleTarget(store: KnowledgeStore, scope: WikiScope, snapshot = false) {
+  const select = `
+    SELECT p.topic_group_id AS topic,p.id,p.title,p.status,p.current_revision AS revision,p.generation_fingerprint AS fingerprint,
       EXISTS(SELECT 1 FROM knowledge_wiki_article_revisions r WHERE r.page_id=p.id AND r.revision=p.current_revision) AS planned,
       (p.status<>'draft' OR p.generation_status<>'succeeded' OR p.created_by<>0 OR
         EXISTS(SELECT 1 FROM knowledge_wiki_page_revisions r WHERE r.page_id=p.id AND r.author_id<>0)) AS protected
-    FROM knowledge_wiki_pages p WHERE p.topic_group_id=? AND p.project_id IS ? AND p.environment IS ?
+    FROM knowledge_wiki_pages p WHERE p.project_id IS ? AND p.environment IS ?
       AND p.id NOT LIKE 'engine-wiki:%'
-    ORDER BY (p.status='published') DESC,p.created_at,p.rowid LIMIT 1
-  `);
-  return (topic: string) => find.get(topic, scope.projectId ?? null, scope.environment ?? null) as
-    { id: string; title: string; revision: number; fingerprint: string | null; status: string; protected: number; planned: number } | undefined;
+  `;
+  const order = " ORDER BY (p.status='published') DESC,p.created_at,p.rowid";
+  const params = [scope.projectId ?? null, scope.environment ?? null];
+  if (snapshot) {
+    const pages = new Map<string, Target>();
+    for (const page of store.db.prepare(select + order).iterate(...params) as Iterable<Target>) {
+      if (!pages.has(page.topic)) pages.set(page.topic, page);
+    }
+    return (topic: string) => pages.get(topic);
+  }
+  const find = store.db.prepare(select + " AND p.topic_group_id=?" + order + " LIMIT 1");
+  return (topic: string) => find.get(...params, topic) as Target | undefined;
 }

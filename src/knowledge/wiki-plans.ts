@@ -231,6 +231,17 @@ export function recordWikiAttempt(covered: Record<string,string[]>, id: string, 
     writable:true,enumerable:true,configurable:true});
 }
 
+export function recordChapterResult(payload: {
+  chapterVersions?:Record<string,string>; failedVersions?:Record<string,string>;
+}, id:string, version:string, failed:boolean) {
+  const supersedesFailure = Object.hasOwn(payload.failedVersions ?? {},id);
+  const entry = {value:version,writable:true,enumerable:true,configurable:true};
+  Object.defineProperty(payload.chapterVersions ??= {},id,entry);
+  if (failed) Object.defineProperty(payload.failedVersions ??= {},id,entry);
+  else delete payload.failedVersions?.[id];
+  return supersedesFailure;
+}
+
 /** The plan is persisted at batch boundaries and on catalog changes. The
  * small result checkpoint advances between calls without rewriting the plan.
  * Operates only on the caller's freshly decoded job payload. */
@@ -246,10 +257,11 @@ export function restoreWikiProgress(payload: Record<string,unknown>, value: unkn
   if (!Array.isArray(payload.topicGroupIds) || !Number.isInteger(end) || end <= start || end > payload.topicGroupIds.length) return;
   const saved = payload.chapterSources as Record<string,string[]> | undefined;
   const guides = payload.guideMembers as Record<string,string[]> | undefined;
-  if (result.inBatchVersions && typeof result.inBatchVersions === "object") {
-    payload.chapterVersions = {...(payload.chapterVersions as Record<string,string>),...result.inBatchVersions};
-  }
   const failed = new Set((Array.isArray(result.failures) ? result.failures : []).map(f=>f?.topicGroupId));
+  if (result.inBatchVersions && typeof result.inBatchVersions === "object") {
+    for (const [id,version] of Object.entries(result.inBatchVersions))
+      recordChapterResult(payload,id,version,failed.has(id));
+  }
   const covered = (payload.completedChapters ??= {}) as Record<string,string[]>;
   for (const id of payload.topicGroupIds.slice(start,end)) {
     const attempted = saved && Object.hasOwn(saved,id) ? saved[id] : guides?.[id];

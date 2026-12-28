@@ -522,19 +522,27 @@ test("whole-type jobs revisit changed chapters, discover new kinds on the last c
   assert.deepEqual(calls,[first,second,first,second,parent+":Properties:1"]);
 });
 
-test("reparsing a completed chapter during the final call is reconciled without a catalog change", async t => {
+for (const acrossBatches of [false,true]) test("reparsing a failed chapter during the final call clears the superseded failure " +
+  (acrossBatches ? "across batches" : "within a batch"), async t => {
   const {store,add}=fixture(t);
   for (let i=10;i<=50;i++) add("item"+i,"Run Method");
   store.db.exec("UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.Box~Run('||id||')'");
+  const earlier = acrossBatches ? ["a1","a2","a3"] : [];
+  for (const id of earlier) {
+    add(id,"Guide for "+id);
+    store.db.prepare("UPDATE knowledge_product_documents SET topic_group_id=? WHERE id=?").run(id,id);
+  }
   const catalog = wikiCatalog(store,{});
   const versions = t.mock.method(catalog,"chapterVersion");
   let unrelatedReads: number | undefined;
-  const whole = enqueueWikiGenerationDetailed(store,{topicGroupIds:[catalog.plans[0].apiParent!]});
-  const job = whole.job!.id, [first,second] = whole.queuedTopicGroupIds;
+  const whole = enqueueWikiGenerationDetailed(store,{topicGroupIds:[...earlier,catalog.plans.find(p=>p.apiParent)!.apiParent!]});
+  const job = whole.job!.id, [first,second] = whole.queuedTopicGroupIds.slice(earlier.length);
   const calls:string[] = [];
   let coveredBy:string | undefined;
   t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
+    if (earlier.includes(topicGroupId)) return {topicGroupId};
     calls.push(topicGroupId);
+    if (calls.length===1) throw new Error("First edition failed");
     if (calls.length===2) {
       const count = versions.mock.callCount();
       enqueueWikiGenerationDetailed(store,{topicGroupIds:["unrelated"]});
@@ -544,9 +552,17 @@ test("reparsing a completed chapter during the final call is reconciled without 
     }
     return {topicGroupId};
   });
-  store.db.prepare("UPDATE knowledge_ingest_jobs SET status='running',control_state='active',owner_token='test',owner_pid=? WHERE id=?")
-    .run(process.ppid,job);
-  assert.equal((await executeIngestJob(store,job,{ownerToken:"test"})).status,"succeeded");
+  const run = () => {
+    store.db.prepare("UPDATE knowledge_ingest_jobs SET status='running',control_state='active',owner_token='test',owner_pid=? WHERE id=?")
+      .run(process.ppid,job);
+    return executeIngestJob(store,job,{ownerToken:"test"});
+  };
+  if (acrossBatches) assert.equal((await run()).status,"queued");
+  const finished = await run();
+  assert.equal(finished.status,"succeeded");
+  const summary = JSON.parse(store.db.prepare("SELECT result_json FROM knowledge_ingest_jobs WHERE id=?").pluck().get(job) as string);
+  assert.equal(summary.failureTotal,0);
+  assert.deepEqual(summary.failures,[]);
   assert.equal(coveredBy,job);
   assert.equal(unrelatedReads,0);
   assert.equal(wikiCatalog(store,{}).key,catalog.key);

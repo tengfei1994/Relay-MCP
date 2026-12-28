@@ -83,7 +83,7 @@ function identityFor(row: Row): string {
   if (!topic) return `page:${row.id}`;
   // A project directory contains both global and project pages. The
   // directory's primary key already includes the selected environment.
-  return row.project_id == null ? `topic:${topic}` : `project-topic:${topic}`;
+  return scopeValue(row.project_id) ? `project-topic:${topic}` : `topic:${topic}`;
 }
 
 function withoutTitle(path: string[], title: string): string[] {
@@ -194,18 +194,19 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
   }));
   // A project outline may contain both public and project pages, even
   // pages citing exactly the same document. Qualify at page scope.
-  if (rows.some(row=>row.project_id != null)) {
+  if (rows.some(row=>scopeValue(row.project_id))) {
+    const visibility = (i:number) => scopeValue(rows[i].project_id) ? "Project" : "Public";
     const scopes = new Map<string,Set<string>>();
     candidates.forEach(({apiPath},i)=>{
       if (!apiPath) return;
       const key = apiPath.join("/");
       if (!scopes.has(key)) scopes.set(key,new Set());
-      scopes.get(key)!.add(rows[i].project_id == null ? "Public" : "Project");
+      scopes.get(key)!.add(visibility(i));
     });
     candidates.forEach((item,i)=>{
       const path = item.apiPath;
       if (!path || scopes.get(path.join("/"))!.size < 2) return;
-      const label = rows[i].project_id == null ? "Public" : "Project";
+      const label = visibility(i);
       item.apiPath = [...path.slice(0,-1),path.at(-1) + " (" + label + ")"];
     });
   }

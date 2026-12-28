@@ -644,7 +644,7 @@ export class WikiService {
         while (depth < firstPath.length && items.every(item => item.path[depth] === firstPath[depth])) depth++;
         const shared = items.filter(item => item.path.length === depth);
         if (shared.length > 1 && shared.every(item => isReadingTopic(item.row) &&
-            item.row.project_id === shared[0].row.project_id)) depth = 0;
+            (item.row.project_id || "") === (shared[0].row.project_id || ""))) depth = 0;
       }
       const branches = new Map<string, typeof entries>();
       const direct: typeof entries = [];
@@ -661,7 +661,7 @@ export class WikiService {
       // A child reduced to one page by a filter is still a separate topic
       // if flattening it would break the parent's assembled chapters.
       const keepChildren = path.length > 0 && direct.length > 1 && direct.every(({row}) =>
-        isReadingTopic(row) && row.project_id === direct[0].row.project_id);
+        isReadingTopic(row) && (row.project_id || "") === (direct[0].row.project_id || ""));
       const apiTitles = new Map<string,number>();
       const compacted = [...branches.values()].map(branch => {
         const head = branch[0].path;
@@ -705,7 +705,7 @@ export class WikiService {
         ids: order.map(item => item.id), descendantTotal: items.length, readingCount: 0, versions: [...versions].sort(),
         search: Boolean(term), readable: Boolean(topic && !term && direct.length && (!nodes.length || direct.length > 1) &&
           direct.every(({row, path: parts}) => isReadingTopic(row) && parts.length === path.length &&
-            row.project_id === direct[0].row.project_id)),
+            (row.project_id || "") === (direct[0].row.project_id || ""))),
       });
       // A bookmark may point to a formerly visible level that has since
       // compacted, including paths narrowed to one result by a filter.

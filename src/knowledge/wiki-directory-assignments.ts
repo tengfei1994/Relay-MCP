@@ -2,7 +2,7 @@ import type { KnowledgeStore } from "./store.js";
 import { canonicalWikiRows } from "./wiki-identity.js";
 import { buildWikiDirectoryPaths } from "./wiki-directory.js";
 import { apiTopic, apiTopicPath, guidePath, referencePath } from "./wiki-api-topic.js";
-import { readingPaths, topicKey, wikiSourceContext } from "./wiki-topics.js";
+import { readingPaths, wikiSourceContext } from "./wiki-topics.js";
 import { WikiReadConflict, wikiReadEpoch } from "./wiki-access.js";
 
 export const WIKI_DIRECTORY_TAXONOMY_VERSION = 4;
@@ -157,7 +157,7 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
       if (path.some(label => /[\\/]/.test(label))) continue;
       const key = path.join("/");
       const labels = [doc.product,doc.solution,doc.module].map(value => normalized(value ?? ""));
-      const boundary = JSON.stringify([...labels,area.labels.map(topicKey)]);
+      const boundary = JSON.stringify([...labels,area.apiArea]);
       labels.push(area.areaLabel);
       if (!owners.has(key)) owners.set(key,new Map());
       const variants = owners.get(key)!;

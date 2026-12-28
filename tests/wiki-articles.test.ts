@@ -510,6 +510,13 @@ test("queued chapters collapse into the same reference when editions are withdra
   for (const id of queued.queuedTopicGroupIds) assert.deepEqual(resolveIds(id),[plans[0].topicGroupId]);
   assert.equal(statuses(store)[0].generationStatus,"paused");
   assert.equal(enqueueWikiGenerationDetailed(store,{}).coveredByJobId,queued.job!.id);
+  const stale = pendingWikiWork(wikiCatalog(store,{}),{topicGroupIds:[queued.queuedTopicGroupIds[0]]});
+  assert.equal(stale.chapterSources[plans[0].topicGroupId].length,40);
+  add("name","Name Property");
+  store.db.exec("UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.Box~Name' WHERE id='name'");
+  const resumed = pendingWikiWork(wikiCatalog(store,{}),stale);
+  assert.equal(resumed.topicGroupIds.length,1);
+  assert.match(resumed.topicGroupIds[0],/:Methods:1$/);
 });
 
 test("shared topic IDs retain distinct property and method families across editions", t => {
@@ -612,6 +619,23 @@ test("matching API owners in different product modules have separate readers", t
   assert.equal(areas.readingCount,2);
   assert.deepEqual(areas.nodes.map(n=>n.label.toLowerCase()),["box (qa)","box (qc)"]);
   for (const node of areas.nodes) assert.ok(node.path.includes("API reference (zh)"));
+});
+
+test("API source areas distinguish otherwise identical editions without splitting member folders", t=>{
+  const {store,add}=fixture(t);
+  for (const area of ["Lab","Reports"]) for (const folder of ["Methods","Fields","字段"]) {
+    const id = area+folder;
+    add(id,folder==="Methods" ? "Run Method" : "Code Field",area);
+    store.db.prepare(`UPDATE knowledge_product_documents SET topic_group_id='shared',source_path=?,
+      document_family_id=? WHERE id=?`).run("SampleManagerDevDocs/Content/"+area+"/"+folder+"/"+id+".html",
+      "help:Company~Company.Box~"+(folder==="Methods" ? "Run()" : "Code"),id);
+  }
+  const {plans}=wikiCatalog(store,{});
+  assert.equal(plans.length,2);
+  for (const plan of plans) {
+    assert.equal(plan.sources.length,3);
+    assert.equal(new Set(plan.sources.map(source=>source.id.startsWith("Lab"))).size,1);
+  }
 });
 
 test("large API references preserve every member and keep language, module, assembly and scope separate", t=>{

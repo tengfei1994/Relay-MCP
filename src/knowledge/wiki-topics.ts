@@ -41,8 +41,10 @@ export function wikiSourceContext(path:string, solution?:string) {
   const [product,...areas] = hierarchy ??
     ["",...path.split(/[\\/]+/).slice(0,-1).filter(area => !/^v?\d+(?:\.\d+)+(?:[-_ ]+docs?)?$/i.test(area))];
   const labels = sourceArea(areas);
+  // These are sections of an API type. Leave legacy guide keys untouched.
+  const apiLabels = labels.filter(label=>!/^(?:fields|字段|成员|构造函数|构造方法|事件)$/i.test(label));
   // Unrecognized paths can be local file names. Use them only for grouping.
-  return {product,labels,areaLabel:hierarchy ? labels.join(" › ") : ""};
+  return {product,labels,apiArea:apiLabels.map(topicKey),areaLabel:hierarchy ? apiLabels.join(" › ") : ""};
 }
 
 interface Branch {

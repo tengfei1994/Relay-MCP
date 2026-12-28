@@ -9,6 +9,7 @@ export interface ArticleSource {
   id: string; member: string; title: string; version: string; language: string;
   product: string | null; solution: string | null; module: string | null;
   sourcePath: string; sourceSha256: string | null; publicSource: number;
+  apiKind?: ApiTopic["kind"];
 }
 export interface ArticlePlan {
   topicGroupId: string; title: string; memberTopics: string[]; sources: ArticleSource[];
@@ -28,7 +29,7 @@ const guideMemberKey = (row: ArticleSource) => digest([row.member,row.publicSour
   row.language,row.product,row.solution,row.module]).slice(0,32);
 
 function subjectContext(row: ArticleSource, api?: ApiTopic) {
-  const {product,labels} = wikiSourceContext(row.sourcePath,row.solution ?? undefined);
+  const {product,labels,apiArea} = wikiSourceContext(row.sourcePath,row.solution ?? undefined);
   const owner = labels.at(-1);
   const title = titleSubject(row.title);
   // "Adding attachments to a Batch" belongs with "Batch overview" when
@@ -42,7 +43,7 @@ function subjectContext(row: ArticleSource, api?: ApiTopic) {
   const specific = subject.length >= 2 && !/^(overview|properties|settings|configuration|introduction|guide|reference|examples?|概述|设置|属性|示例)$/i.test(subject);
   const namespace = row.title.match(/^(\S+)\.[^\s.]+\.[^\s.]+\s+(?:method|property|event)\b/i)?.[1];
   const legacyKey = digest([context, area, namespace, specific ? topicKey(subject) : [row.member]]);
-  if (api) return { subject: api.name, legacyKey, key: digest([context, labels.map(topicKey), "api", api.assembly, api.type]) };
+  if (api) return { subject: api.name, legacyKey, key: digest([context, apiArea, "api", api.assembly, api.type]) };
   return { subject, key: legacyKey, legacyKey };
 }
 
@@ -111,7 +112,8 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
   for (const {familyId, ...row} of rows) {
     const api = apiTopic(familyId, row.title);
     const boundary = JSON.stringify([row.publicSource, row.language, row.product, row.solution, row.module]);
-    const context = JSON.stringify([boundary, api?.assembly, api?.type]);
+    const owner = api && subjectContext(row,api);
+    const context = JSON.stringify([boundary,owner?.key]);
     if (!legacyContexts.has(row.member)) legacyContexts.set(row.member, boundary);
     else if (legacyContexts.get(row.member) !== boundary) legacyContexts.set(row.member, null);
     // An assigned topic group can include multiple Help signatures. Keep
@@ -121,7 +123,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
       // The old grouping chose the first edition in a member's boundary,
       // even when its other editions now have different declaring types.
       const oldFamily = JSON.stringify([row.member, boundary]);
-      const { key, legacyKey } = subjectContext(row, api);
+      const { key, legacyKey } = owner ?? subjectContext(row);
       const previousKey = legacyKeys.get(oldFamily) ?? legacyKey;
       legacyKeys.set(oldFamily, previousKey);
       if (key !== previousKey) moved.add(previousKey);
@@ -130,7 +132,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
       if (!subjects.has(key)) subjects.set(key, []);
       subjects.get(key)!.push(family);
     }
-    families.get(id)!.sources.push(row);
+    families.get(id)!.sources.push(api ? {...row,apiKind:api.kind} : row);
     if (!contexts.has(row.member)) contexts.set(row.member, new Set());
     contexts.get(row.member)!.add(id);
   }
@@ -199,7 +201,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
       if (byId.has(parent)) return [parent];
       const remaining = [...(split.get(parent) ?? [])].filter(next =>
         !next.startsWith(parent + ":") || next.startsWith(parent + ":" + kind + ":"));
-      if (remaining.length) return remaining;
+      if (remaining.length || split.has(parent)) return remaining;
     }
     return [id];
   };
@@ -358,13 +360,17 @@ export function pendingWikiWork(catalog: Catalog, payload: {
         continue;
       }
       const member = plan.memberTopics.includes(requested);
+      const requestedKind = chapterId.exec(requested)?.[2];
       // A raw ID may be the canonical ID while the type has just one
       // member. Only an explicit parent may follow future replacements.
-      if (requested === plan.apiParent || (!chapterId.test(target) && !member)) {
+      if (requested === plan.apiParent || (!requestedKind && !chapterId.test(target) && !member)) {
         add(target,undefined,plan.apiParent);
         continue;
       }
-      for (const source of plan.sources) if (!member || source.member === id) add(target,source.id,plan.apiParent);
+      for (const source of plan.sources) {
+        if (requestedKind && source.apiKind !== requestedKind) continue;
+        if (!member || source.member === id) add(target,source.id,plan.apiParent);
+      }
     }
   }
   const chapterSources = Object.fromEntries([...chapters].map(([id,refs])=>[id,[...refs]]));

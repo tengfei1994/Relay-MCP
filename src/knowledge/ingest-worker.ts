@@ -358,6 +358,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         WHERE id=? AND status='running' AND owner_token=?`);
       const checkpointCursor = store.db.prepare(`UPDATE knowledge_ingest_jobs SET result_json=?,updated_at=?
         WHERE id=? AND status='running' AND owner_token=?`);
+      let savedPlan = String(row.payload_json);
       const reconcile = (catalog:ReturnType<typeof wikiCatalog>) => {
         const outstanding = pendingWikiWork(catalog,{...payload,cursor:nextCursor});
         for (const old of outstanding.superseded) {
@@ -383,8 +384,14 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
           reconcile(catalog);
           catalogKey = catalog.key;
           payload.cursor = nextCursor;
-          if (!checkpoint.run(JSON.stringify(payload),JSON.stringify(progress()),new Date().toISOString(),id,ownerToken).changes)
-            return ingestJobSnapshot(store,id);
+          // A batch boundary already saved the cursor and the outstanding
+          // plan. Revalidate it, but avoid another multi-MB write on resume.
+          const planJson = JSON.stringify(payload);
+          const current = JSON.stringify(progress()), now = new Date().toISOString();
+          const write = planJson === savedPlan ? checkpointCursor.run(current,now,id,ownerToken)
+            : checkpoint.run(planJson,current,now,id,ownerToken);
+          if (!write.changes) return ingestJobSnapshot(store,id);
+          savedPlan = planJson;
         } else {
           const state = {...progress(),inBatchCursor:nextCursor,inBatchVersions};
           if (!checkpointCursor.run(JSON.stringify(state),new Date().toISOString(),id,ownerToken).changes)

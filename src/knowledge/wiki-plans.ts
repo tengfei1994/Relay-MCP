@@ -355,7 +355,10 @@ export function pendingWikiWork(catalog: Catalog, payload: {
   for (const [id,{parent,refs}] of Object.entries(failed ?? {})) {
     const live = catalog.byId.get(id);
     if (live?.topicGroupId === id && live.apiParent === parent &&
-        (!refs || refs.every(ref => live.sources.some(source=>source.id === ref)))) continue;
+        (!refs || refs.every(ref => live.sources.some(source=>source.id === ref)))) {
+      if (requestedIds && !requestedIds.has(id)) continue;
+      if (versions?.[id] === catalog.chapterVersion(live)) continue;
+    }
     for (const target of catalog.resolveIds(parent)) {
       const plan = catalog.byId.get(target);
       if (plan?.apiParent !== parent) continue;

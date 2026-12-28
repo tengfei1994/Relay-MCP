@@ -659,14 +659,17 @@ test("withdrawing failed and in-flight chapters retires the error even without a
   assert.deepEqual(calls,["Events:1","Events:2","Methods:1","Properties:1"]);
 });
 
-test("failed singleton API work follows its new article when another type is generating", async t => {
+for (const singleton of [true,false]) test("failed API work follows a changed " +
+  (singleton ? "singleton" : "synthesis") + " when another type is generating", async t => {
   const {store,add}=fixture(t);
   const put=(id:string,owner:string) => {
     add(id,id+" Property");
     store.db.prepare("UPDATE knowledge_product_documents SET topic_group_id=?,document_family_id=? WHERE id=?")
       .run(id,"help:Company~Company."+owner+"~"+id,id);
   };
-  put("a","Box"); put("b","Jar");
+  put("a","Box"); put("z","Jar");
+  if (!singleton) put("b","Box");
+  const original = wikiCatalog(store,{}).byId.get("a")!.topicGroupId;
   const {job} = enqueueWikiGenerationDetailed(store,{});
   const calls:string[] = [];
   t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
@@ -678,7 +681,7 @@ test("failed singleton API work follows its new article when another type is gen
   store.db.prepare("UPDATE knowledge_ingest_jobs SET status='running',control_state='active',owner_token='test',owner_pid=? WHERE id=?")
     .run(process.ppid,job!.id);
   assert.equal((await executeIngestJob(store,job!.id,{ownerToken:"test"})).status,"succeeded");
-  assert.deepEqual(calls,["a","b",wikiCatalog(store,{}).byId.get("a")!.topicGroupId]);
+  assert.deepEqual(calls,[original,"z",wikiCatalog(store,{}).byId.get("a")!.topicGroupId]);
 });
 
 test("a failed pinned chapter can be replaced after its sources shift", async t => {
@@ -745,7 +748,11 @@ test("a large legacy alias pauses after five resolved plans and resumes without 
   const payload = JSON.parse(store.db.prepare("SELECT payload_json FROM knowledge_ingest_jobs WHERE id=?").pluck().get(job) as string);
   assert.equal(payload.cursor,5);
   assert.equal(payload.topicGroupIds.length,7);
+  store.db.exec(`CREATE TEMP TABLE wiki_plan_writes(n INTEGER);
+    CREATE TEMP TRIGGER count_wiki_plan_writes AFTER UPDATE OF payload_json ON knowledge_ingest_jobs
+    BEGIN INSERT INTO wiki_plan_writes VALUES(1); END`);
   assert.equal((await run()).status,"succeeded");
+  assert.equal(store.db.prepare("SELECT count(*) FROM wiki_plan_writes").pluck().get(),1);
   assert.deepEqual(calls,payload.topicGroupIds);
   assert.deepEqual(checkpoints,[0,1,2,3,4,5,6]);
   assert.equal(new Set(calls).size,7);

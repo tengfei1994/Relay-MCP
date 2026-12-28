@@ -107,7 +107,10 @@ function innovasys(files:OutlineScript[]) {
       const children:string[]=[];
       groups.set(id,children);
       for (const item of JSON.parse("["+rows.trim().replace(/,$/,"")+"]")) {
-        if (typeof item.id!=="string" || typeof item.t!=="string" || nodes.has(item.id) || nodes.size>=MAX_NODES)
+        if (typeof item.id!=="string" || !item.id.trim() || typeof item.t!=="string" ||
+            (item.u!=null && typeof item.u!=="string") ||
+            (item.cc!=null && (typeof item.cc!=="string" || !/^c\d+$/i.test(item.cc))) ||
+            nodes.has(item.id) || nodes.size>=MAX_NODES)
           throw Error("Invalid Innovasys node");
         if (item.cc) required.set(item.id,{file:item.cc.toLowerCase(),parent:name});
         children.push(item.id);

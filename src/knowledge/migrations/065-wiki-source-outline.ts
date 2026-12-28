@@ -1,3 +1,25 @@
+function invalidateFamily(documentId:string) {
+  return `
+  UPDATE knowledge_wiki_directory_assignments SET taxonomy_version=min(0,taxonomy_version-1)
+  -- A cited family may rely on an uncited edition for its TOC position.
+  -- Use the indexed topic and family keys without adding synthetic citations.
+  WHERE page_id IN (SELECT page_id FROM knowledge_wiki_read_refs WHERE document_id IN (
+    WITH member(id) AS (
+      SELECT COALESCE(NULLIF(src.topic_group_id,''),(SELECT b.topic_id FROM knowledge_product_document_bindings b
+        WHERE b.document_id=src.id AND b.status='active'),'family:' || src.document_family_id)
+      FROM knowledge_product_documents src WHERE src.id=${documentId}
+    )
+    SELECT ${documentId}
+    UNION SELECT peer.id FROM member
+      CROSS JOIN knowledge_product_documents peer INDEXED BY idx_product_docs_topic_group ON peer.topic_group_id=member.id
+    UNION SELECT peer.document_id FROM member
+      CROSS JOIN knowledge_product_document_bindings peer INDEXED BY idx_product_bindings_topic ON peer.topic_id=member.id AND peer.status='active'
+    UNION SELECT peer.id FROM member
+      CROSS JOIN knowledge_product_documents peer INDEXED BY idx_product_docs_family ON peer.document_family_id=substr(member.id,8)
+      WHERE substr(member.id,1,7)='family:'
+  ));`;
+}
+
 // A book can be replaced without changing any of its HTML documents. Keep
 // the outline separate from the evidence and invalidate only affected pages.
 export const WIKI_SOURCE_OUTLINE_MIGRATION = {
@@ -42,24 +64,27 @@ ${["INSERT","UPDATE","DELETE"].map(event => `
 CREATE TRIGGER wiki_outline_${event} AFTER ${event} ON knowledge_wiki_source_outline
 BEGIN
   UPDATE knowledge_wiki_catalog SET epoch=epoch+1;
-  UPDATE knowledge_wiki_directory_assignments SET taxonomy_version=min(0,taxonomy_version-1)
-  -- A cited family may rely on an uncited edition for its TOC position.
-  -- Use the indexed topic and family keys without adding synthetic citations.
-  WHERE page_id IN (SELECT page_id FROM knowledge_wiki_read_refs WHERE document_id IN (
-    WITH member(id) AS (
-      SELECT COALESCE(NULLIF(src.topic_group_id,''),(SELECT b.topic_id FROM knowledge_product_document_bindings b
-        WHERE b.document_id=src.id AND b.status='active'),'family:' || src.document_family_id)
-      FROM knowledge_product_documents src WHERE src.id=${event === "DELETE" ? "OLD" : "NEW"}.document_id
-    )
-    SELECT ${event === "DELETE" ? "OLD" : "NEW"}.document_id
-    UNION SELECT peer.id FROM member
-      CROSS JOIN knowledge_product_documents peer INDEXED BY idx_product_docs_topic_group ON peer.topic_group_id=member.id
-    UNION SELECT peer.document_id FROM member
-      CROSS JOIN knowledge_product_document_bindings peer INDEXED BY idx_product_bindings_topic ON peer.topic_id=member.id AND peer.status='active'
-    UNION SELECT peer.id FROM member
-      CROSS JOIN knowledge_product_documents peer INDEXED BY idx_product_docs_family ON peer.document_family_id=substr(member.id,8)
-      WHERE substr(member.id,1,7)='family:'
-  ));
+${invalidateFamily((event === "DELETE" ? "OLD" : "NEW")+".document_id")}
 END;`).join("\n")}
+-- An unlisted edition, reclassification or binding change can also
+-- change the latest family position. Resolve the old owner before a
+-- mutation and the new owner afterwards, via the same indexed lookup.
+${Object.entries({
+  product_documents: ["id","topic_group_id","document_family_id","version","source_path","language"],
+  product_document_bindings: ["document_id","topic_id","status"],
+  product_classifications: ["document_id","classification"],
+  documents: ["id","kind","lifecycle","project_id","environment","solution","module","project_name_snapshot"],
+  scope_bindings: ["document_id","source_project_id","updated_at"],
+}).flatMap(([table,columns])=>["AFTER INSERT","BEFORE DELETE","BEFORE UPDATE","AFTER UPDATE"].map(event=>{
+  const row=event.startsWith("BEFORE") ? "OLD" : "NEW";
+  const update=event.endsWith("UPDATE");
+  return `
+CREATE TRIGGER wiki_outline_${table}_${event.replace(" ","_")} ${event}${update ? " OF "+columns.join(",") : ""} ON knowledge_${table}
+WHEN ${update ? "("+columns.map(c=>"OLD."+c+" IS NOT NEW."+c).join(" OR ")+") AND " : ""}
+  ${table==="documents" ? row+".kind='product_document' AND " : ""}EXISTS(SELECT 1 FROM knowledge_wiki_source_outline)
+BEGIN
+${invalidateFamily(row+"."+columns[0])}
+END;`;
+})).join("\n")}
 `,
 };

@@ -446,6 +446,17 @@ test("a standalone guide citing only the previous edition follows the current of
   write("a",undefined);
   ensureWikiDirectoryAssignments(store);
   assert.equal(listWikiDirectoryAssignments(store)[0].officialOrder,undefined);
+  write("a",chapter);
+  ensureWikiDirectoryAssignments(store);
+  assert.ok(!wikiDirectoryNeedsRepair(store,{}));
+  add("unlisted",{member:"a",version:"21.4"});
+  assert.ok(wikiDirectoryNeedsRepair(store,{}));
+  ensureWikiDirectoryAssignments(store);
+  assert.equal(listWikiDirectoryAssignments(store)[0].officialOrder,undefined);
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='unlisted'");
+  assert.ok(wikiDirectoryNeedsRepair(store,{}));
+  ensureWikiDirectoryAssignments(store);
+  assert.equal(listWikiDirectoryAssignments(store)[0].officialOrder,1);
 });
 
 test("the directory follows the latest chapter for editions linked by an active binding",t=>{
@@ -770,6 +781,11 @@ test("a missing child chunk never turns an index page into a leaf and localized 
   assert.equal(parseHelpOutlines([missing,script("VGL/_toc/c3.js",scriptBody("c0").replace(/\[.*\]/,"[]"))],undefined,scanned).size,0);
   assert.equal(scanned.size,0);
   assert.equal(parseHelpOutlines([script(outline+"toc.js",tree),script(outline+"toc_Chunk1.js",chunk)]).size,0);
+  for(const bad of ['"u":false','"cc":0']) {
+    const broken=scriptBody("c0").replace('"u":"item.htm"',bad);
+    assert.equal(parseHelpOutlines([missing,script("VGL/_toc/c3.js",broken)],undefined,scanned).size,0);
+    assert.equal(scanned.size,0);
+  }
   const partial=tree.replace("numchunks:1","numchunks:2");
   assert.equal(parseHelpOutlines([script(outline+"toc.js",partial),script(outline+"toc_Chunk0.js",chunk)],undefined,scanned).size,0);
   const shortTree=tree.replace(",{i:2,c:0}","");

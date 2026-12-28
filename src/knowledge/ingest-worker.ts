@@ -6,7 +6,7 @@ import type { KnowledgeStore } from "./store.js";
 import { readEngineControl, readEngineRuntime } from "./engine-config.js";
 import type { EngineModelBinding } from "./engine-model-gateway.js";
 import { importKnowledgeProductsAsync, type ProductDocumentImportOptions, type ProductDocumentImportReport } from "./knowledge-products.js";
-import { articleLabel, articleTarget, pendingWikiWork, restoreWikiProgress, wikiCatalog } from "./wiki-plans.js";
+import { articleLabel, articleTarget, pendingWikiWork, recordWikiAttempt, restoreWikiProgress, wikiCatalog } from "./wiki-plans.js";
 import { listWikiTopicGenerationStatuses, WikiGenerationService } from "./wiki-generation.js";
 import { ingestArtifactSet, type ArtifactIngestReport } from "./artifact-ingest.js";
 import { BackfillUnavailable, executeImageBackfill, IMAGE_BACKFILL_KIND } from "./product-image-backfill.js";
@@ -136,7 +136,7 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
     const covered = new Set<string>();
     const contributors = new Set<string>();
     const requestedIds = new Set(requested);
-    const remaining = new Map(Object.entries(work.chapterSources).map(([id,refs])=>[id,new Set(refs)]));
+    const remaining = new Map(Object.entries({...work.chapterSources,...work.guideMembers}).map(([id,refs])=>[id,new Set(refs)]));
     for (const row of activeRows) {
       const payload = parseJobJson(row.payload_json);
       if (!wikiJobScopeMatches(payload, input)) continue;
@@ -144,9 +144,10 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
       const active = pendingWikiWork(catalog,payload);
       for (const topicGroupId of active.topicGroupIds) {
         if (!requestedIds.has(topicGroupId) || covered.has(topicGroupId)) continue;
-        // A job requested by member may only follow that member if the
-        // chapter is repartitioned. Other members still need durable work.
-        const pinned = active.chapterSources[topicGroupId];
+        // A temporary merge does not grant durable coverage of a sibling
+        // guide or another member of a repartitioned API chapter.
+        const pinned = Object.hasOwn(active.guideMembers,topicGroupId)
+          ? active.guideMembers[topicGroupId] : active.chapterSources[topicGroupId];
         if (Array.isArray(pinned)) {
           // Compare a collapsed parent's full source list against a pinned
           // member request as well. A union of members may cover it all.
@@ -173,8 +174,12 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
       const row = coveredByJobId ? store.db.prepare("SELECT * FROM knowledge_ingest_jobs WHERE id=?").get(coveredByJobId) as Record<string, unknown> | undefined : undefined;
       return { job: row ? wikiJobFromRow(row, triggerKind) : undefined, queuedTopicGroupIds: [], skippedTopicGroupIds: skipped, ...(coveredByJobId ? { coveredByJobId } : {}) };
     }
-    const chapterSources = Object.fromEntries(pending.filter(id=>remaining.has(id)).map(id=>[id,[...remaining.get(id)!].sort()]));
+    const outstanding = (guides:boolean) => Object.fromEntries(pending
+      .filter(id=>remaining.has(id) && Object.hasOwn(work.guideMembers,id) === guides)
+      .map(id=>[id,[...remaining.get(id)!].sort()]));
+    const chapterSources = outstanding(false), guideMembers = outstanding(true);
     const identity = { topicGroupIds: pending, projectId: input.projectId ?? "", environment: input.environment ?? "", triggerId,
+      ...(Object.keys(guideMembers).length ? {guideMembers} : {}),
       ...(Object.keys(chapterSources).length ? {chapterSources} : {}) };
     const id = `wiki-generation-${createHash("sha256").update(JSON.stringify(identity)).digest("hex")}`;
     const now = new Date().toISOString();
@@ -190,7 +195,6 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
     const article = plan && { title: articleLabel(plan), sourceRefs: plan.sources.map(source => source.id) };
     const chapterParents = Object.fromEntries(Object.entries(work.chapterParents).filter(([id])=>!covered.has(id)));
     const guideKeys = Object.fromEntries(Object.entries(work.guideKeys).filter(([id])=>!covered.has(id)));
-    const guideMembers = Object.fromEntries(Object.entries(work.guideMembers).filter(([id])=>!covered.has(id)));
     const payload = { topicGroupIds: pending, chapterSources, chapterParents, guideKeys, guideMembers, article, projectId: input.projectId, environment: input.environment, triggerId, cursor: 0 };
     store.db.prepare("INSERT INTO knowledge_ingest_jobs(id,kind,payload_json,status,trigger_kind,control_state,available_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)").run(id, "wiki_generation", JSON.stringify(payload), "queued", triggerKind, "active", now, now, now);
     return { job: { id, kind: "wiki_generation", status: "queued", triggerKind, controlState: "active" }, queuedTopicGroupIds: pending, skippedTopicGroupIds: skipped };
@@ -339,7 +343,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         WHERE id=? AND status='running' AND owner_token=?`);
       const checkpointCursor = store.db.prepare(`UPDATE knowledge_ingest_jobs SET result_json=?,updated_at=?
         WHERE id=? AND status='running' AND owner_token=?`);
-      while (nextCursor < payload.topicGroupIds.length && nextCursor < cursor + 5) {
+      for (let calls = 0; calls < 5 && nextCursor < payload.topicGroupIds.length; calls++) {
         assertOwner();
         // Inference yields to concurrent imports. Resolve unfinished work
         // again if the catalog changed before selecting the next chapter.
@@ -365,24 +369,26 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         }
         const topicGroupId = payload.topicGroupIds[nextCursor];
         if (!topicGroupId) break;
-        const attempted = payload.guideMembers?.[topicGroupId] ??
-          (payload.chapterSources && Object.hasOwn(payload.chapterSources,topicGroupId)
-            ? catalog.byId.get(topicGroupId)?.sources.map(source=>source.id) : undefined);
+        const plan = catalog.byId.get(topicGroupId);
+        const attempted = Object.hasOwn(payload.guideMembers ?? {},topicGroupId)
+          ? payload.guideMembers![topicGroupId] : Object.hasOwn(payload.chapterSources ?? {},topicGroupId)
+            ? plan?.sources.map(source=>source.id) : undefined;
+        let failure: string | undefined;
         try {
           const result = await new WikiGenerationService(store).generate({ topicGroupId, projectId: payload.projectId, environment: payload.environment, assertOwner });
           if (!result.skipped) generated.push(result);
-          if (Array.isArray(attempted)) {
-            const completed = payload.completedChapters ??= {};
-            completed[topicGroupId] = [...new Set([...(completed[topicGroupId] ?? []), ...attempted])];
-          }
         } catch (error) {
-          // An attempted chapter is not proof of source coverage. Record
-          // an empty set so later imports may remap pending sources to it.
-          if (Array.isArray(attempted)) {
-            (payload.completedChapters ??= {})[topicGroupId] ??= [];
-          }
-          failures.push({ topicGroupId, error: error instanceof Error ? error.message : String(error) });
+          failure = error instanceof Error ? error.message : String(error);
         }
+        assertOwner();
+        // An import may have moved the very member being generated. Keep
+        // this cursor and its pins until the next pass resolves the new plan.
+        // Count superseded calls toward the same five-call worker budget.
+        const latest = wikiCatalog(store,payload);
+        if (plan && latest.key !== catalog.key &&
+            JSON.stringify(latest.byId.get(topicGroupId)) !== JSON.stringify(plan)) continue;
+        if (failure !== undefined) failures.push({topicGroupId,error:failure});
+        if (attempted) recordWikiAttempt(payload.completedChapters ??= {},topicGroupId,failure === undefined ? attempted : []);
         delete payload.chapterSources?.[topicGroupId];
         delete payload.chapterParents?.[topicGroupId];
         delete payload.guideKeys?.[topicGroupId];

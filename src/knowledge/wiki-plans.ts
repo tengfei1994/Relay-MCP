@@ -211,6 +211,14 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
   return catalog;
 }
 
+// Raw topic IDs are document metadata and may be names like "constructor"
+// or "__proto__". Only own, persisted entries count as completed work.
+export function recordWikiAttempt(covered: Record<string,string[]>, id: string, sources: string[]) {
+  const previous = Object.hasOwn(covered,id) ? covered[id] : [];
+  Object.defineProperty(covered,id,{value:[...new Set([...previous,...sources])],
+    writable:true,enumerable:true,configurable:true});
+}
+
 /** The plan is persisted at batch boundaries and on catalog changes. The
  * small result checkpoint advances between calls without rewriting the plan.
  * Operates only on the caller's freshly decoded job payload. */
@@ -229,10 +237,9 @@ export function restoreWikiProgress(payload: Record<string,unknown>, value: unkn
   const failed = new Set((Array.isArray(result.failures) ? result.failures : []).map(f=>f?.topicGroupId));
   const covered = (payload.completedChapters ??= {}) as Record<string,string[]>;
   for (const id of payload.topicGroupIds.slice(start,end)) {
-    const attempted = saved?.[id] ?? guides?.[id];
+    const attempted = saved && Object.hasOwn(saved,id) ? saved[id] : guides?.[id];
     if (!Array.isArray(attempted)) continue;
-    const sources = failed.has(id) ? [] : attempted;
-    covered[id] = [...new Set([...(covered[id] ?? []), ...sources])];
+    recordWikiAttempt(covered,id,failed.has(id) ? [] : attempted);
   }
   payload.cursor = end;
 }
@@ -256,7 +263,7 @@ export function pendingWikiWork(catalog: Catalog, payload: {
   const guides = payload.guideKeys as Record<string,string> | undefined;
   const guideKeys = new Map<string,string>();
   const originalMembers = payload.guideMembers as Record<string,string[]> | undefined;
-  const guideMembers = new Map<string,string[]>();
+  const guideMembers = new Map<string,Set<string>>();
   const saved = payload.chapterSources as Record<string,unknown> | undefined;
   const covered = payload.completedChapters as Record<string,unknown> | undefined;
   function add(id: string, source?: string, parent?: string) {
@@ -280,6 +287,16 @@ export function pendingWikiWork(catalog: Catalog, payload: {
       chapters.get(id)!.add(source);
     }
   }
+  function addGuide(plan: ArticlePlan, members: string[]) {
+    const target = plan.topicGroupId;
+    for (const member of members) {
+      add(target,member);
+      if (!pending.has(target)) continue;
+      guideKeys.set(target,plan.guideKey!);
+      if (!guideMembers.has(target)) guideMembers.set(target,new Set());
+      guideMembers.get(target)!.add(member);
+    }
+  }
   for (const id of ids.slice(cursor)) {
     const retained = parents && Object.hasOwn(parents,id) ? parents[id] : undefined;
     const parent = chapterId.exec(id)?.[1] ?? retained;
@@ -300,17 +317,16 @@ export function pendingWikiWork(catalog: Catalog, payload: {
       }
       continue;
     }
-    const targets = new Set(catalog.resolveIds(requested));
-    if (guide) {
-      // A title edit can move one or all original members to a new subject.
-      // Never let a shared member alias widen a guide request to an API.
-      const members = originalMembers && Object.hasOwn(originalMembers,id) ? originalMembers[id] : [];
-      for (const member of members) {
+    if (guide && originalMembers && Object.hasOwn(originalMembers,id)) {
+      // A temporary merge must not make this job claim unrelated members.
+      // Follow the original scoped members even through repeated title edits.
+      for (const member of originalMembers[id]) {
         const current = catalog.guideOwners.get(member);
-        if (current) targets.add(current);
+        if (current) addGuide(catalog.byId.get(current)!,[member]);
       }
+      continue;
     }
-    for (const target of targets) {
+    for (const target of catalog.resolveIds(requested)) {
       const plan = catalog.byId.get(target);
       // The absence of an explicitly scoped owner means its last source was
       // withdrawn. Unknown legacy job IDs still use normal failure handling.
@@ -318,13 +334,8 @@ export function pendingWikiWork(catalog: Catalog, payload: {
       if (!plan?.apiType) {
         // A guide-only job must never expand into API siblings if its
         // canonical ID temporarily reverts to the old shared digest.
-        if (plan?.guideKey && plan.guideMembers) {
-          for (const member of plan.guideMembers) add(target,member);
-          if (pending.has(target)) {
-            guideKeys.set(target,plan.guideKey);
-            guideMembers.set(target,plan.guideMembers);
-          }
-        } else add(target);
+        if (plan?.guideKey && plan.guideMembers) addGuide(plan,plan.guideMembers);
+        else add(target);
         continue;
       }
       const member = plan.memberTopics.includes(requested);
@@ -337,7 +348,8 @@ export function pendingWikiWork(catalog: Catalog, payload: {
   }
   const chapterSources = Object.fromEntries([...chapters].map(([id,refs])=>[id,[...refs]]));
   return { topicGroupIds:[...pending], chapterSources, chapterParents:Object.fromEntries(collapsed),
-    guideKeys:Object.fromEntries(guideKeys), guideMembers:Object.fromEntries(guideMembers) };
+    guideKeys:Object.fromEntries(guideKeys),
+    guideMembers:Object.fromEntries([...guideMembers].map(([id,members])=>[id,[...members]])) };
 }
 
 export function articleLabel(plan: ArticlePlan): string {

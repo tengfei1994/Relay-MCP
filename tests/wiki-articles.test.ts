@@ -186,6 +186,45 @@ test("a queued guide joining an already processed subject still has work to do",
   assert.deepEqual(pendingWikiWork(current,work).topicGroupIds,[reports]);
 });
 
+test("a paused guide does not claim another member across a temporary subject merge", t => {
+  const {store,add} = fixture(t);
+  add("a","Reports overview"); add("b","Samples overview");
+  const first = enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-a"]});
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(first.job!.id);
+  store.db.exec("UPDATE knowledge_documents SET title='Creating a report' WHERE id='b'");
+  const merged = wikiCatalog(store,{}).byId.get("topic-a")!.topicGroupId;
+  const second = enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-b"]});
+  assert.deepEqual(second.queuedTopicGroupIds,[merged]);
+  assert.notEqual(second.job!.id,first.job!.id);
+  assert.deepEqual(enqueueWikiGenerationDetailed(store,{topicGroupIds:[merged]}).queuedTopicGroupIds,[]);
+  const work = (id:string) => pendingWikiWork(wikiCatalog(store,{}),JSON.parse(store.db.prepare(
+    "SELECT payload_json FROM knowledge_ingest_jobs WHERE id=?").pluck().get(id) as string));
+  const a = work(first.job!.id), b = work(second.job!.id);
+  store.db.exec("UPDATE knowledge_documents SET title='Samples overview' WHERE id='b'");
+  assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),a).topicGroupIds,["topic-a"]);
+  assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),b).topicGroupIds,["topic-b"]);
+});
+
+test("raw guide IDs are plain data in persisted and restored progress", async t => {
+  const {store,add} = fixture(t);
+  const ids = ["constructor","__proto__","toString"];
+  for (const id of ids) {
+    add(id,id+" guide");
+    store.db.prepare("UPDATE knowledge_product_documents SET topic_group_id=? WHERE id=?").run(id,id);
+  }
+  const {job} = enqueueWikiGenerationDetailed(store,{topicGroupIds:ids});
+  const payload = () => JSON.parse(store.db.prepare("SELECT payload_json FROM knowledge_ingest_jobs WHERE id=?")
+    .pluck().get(job!.id) as string);
+  const state = payload();
+  restoreWikiProgress(state,{inBatchCursor:3,failures:[]});
+  for (const id of ids) assert.equal(state.completedChapters[id].length,1);
+  t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>({topicGroupId}));
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET status='running',owner_token='test',owner_pid=? WHERE id=?")
+    .run(process.ppid,job!.id);
+  assert.equal((await executeIngestJob(store,job!.id,{ownerToken:"test"})).status,"succeeded");
+  assert.deepEqual(payload().completedChapters,state.completedChapters);
+});
+
 test("an assembly-relative namespace never aliases an external namespace", () => {
   const path = (name:string) => apiTopicPath(apiTopic("help:Lib~"+name+"~Name","Name Property")!,"en","Lab");
   assert.notDeepEqual(path("Lib.Tools.Box"),path("Tools.Box"));
@@ -274,6 +313,37 @@ test("an import during the first generation reassigns pending members before the
   const current = wikiCatalog(store,{}).byId.get(member)!.topicGroupId;
   assert.notEqual(current,queued.queuedTopicGroupIds[1]);
   assert.deepEqual(calls,["a-guide",current]);
+});
+
+test("the last in-flight member follows its new chapter after a concurrent import", async t => {
+  const {store,add} = fixture(t);
+  const put = (id:string) => {
+    add(id,"Run Method");
+    store.db.prepare("UPDATE knowledge_product_documents SET document_family_id=? WHERE id=?")
+      .run("help:Company~Company.Box~Run("+id+")",id);
+  };
+  for (let i=10;i<=50;i++) put("item"+i);
+  const member = "topic-item49";
+  const queued = enqueueWikiGenerationDetailed(store,{topicGroupIds:[member]});
+  const job = queued.job!.id;
+  const calls:string[] = [];
+  let coveredBy: string | undefined;
+  t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
+    calls.push(topicGroupId);
+    if (calls.length===1) {
+      put("item00");
+      coveredBy = enqueueWikiGenerationDetailed(store,{topicGroupIds:[member]}).coveredByJobId;
+      throw new Error("Wiki sources changed during generation");
+    }
+    return {topicGroupId};
+  });
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET status='running',control_state='active',owner_token='test',owner_pid=? WHERE id=?")
+    .run(process.ppid,job);
+  assert.equal((await executeIngestJob(store,job,{ownerToken:"test"})).status,"succeeded");
+  const current = wikiCatalog(store,{}).byId.get(member)!.topicGroupId;
+  assert.equal(coveredBy,job);
+  assert.notEqual(current,queued.queuedTopicGroupIds[0]);
+  assert.deepEqual(calls,[queued.queuedTopicGroupIds[0],current]);
 });
 
 test("a single API member with over 40 editions splits without losing or duplicating a source", t => {

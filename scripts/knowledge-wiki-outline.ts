@@ -16,7 +16,7 @@ try {
   const store={db} as KnowledgeStore;
   const result=backfillWikiOutline(store,root,version,apply);
   console.log(JSON.stringify({...result,...(apply ? {generationPlans:wikiCatalog(store,{}).plans.length} : {})}));
-  if (!result.matched) process.exitCode=1;
+  if (!result.matched && !result.unlisted) process.exitCode=1;
 } finally {
   db.close();
 }

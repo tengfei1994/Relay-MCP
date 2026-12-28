@@ -21,7 +21,9 @@ citations, image references, permissions and version.
    Use the same outer folder or ZIP layout as the original import. The tool
    checks relative path, source SHA-256, version, product classification and
    lifecycle. Unlisted pages and non-HTML sources can legitimately remain
-   unmatched. The archive needs room for temporary extraction alongside it.
+   unmatched. An unlisted HTML file whose path and bytes match the source
+   loses its obsolete mapping on apply. The archive needs room for temporary
+   extraction alongside it.
 3. To apply the matches, append `--apply`. Repeat for the other editions.
    Each invocation commits the matching public links in one transaction.
    Rerunning an unchanged archive reports zero changes. Neither command
@@ -44,7 +46,8 @@ larger existing subject keeps its own plan. The reading view can present
 small subsections together, with the original order and page history.
 
 API members retain their exact declaring type. Short single-edition Form
-Designer references with an official mapping, complete passages and no
+Designer references with official mappings for every member in one book,
+complete passages and no
 images use a local signature table and cited source sections. The configured
 Wiki provider must still be enabled. Richer articles continue through the
 existing illustration, evidence, model and citation pipeline.

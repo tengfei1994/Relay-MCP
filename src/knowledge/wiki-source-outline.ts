@@ -63,6 +63,7 @@ function madcap(files:OutlineScript[]) {
 
 function innovasys(files:OutlineScript[]) {
   const nodes = new Map<string,Node>(), groups = new Map<string,string[]>();
+  const required=new Set<string>();
   let root: string | undefined;
   for (const file of files) {
     const text=file.read();
@@ -76,6 +77,7 @@ function innovasys(files:OutlineScript[]) {
       for (const item of JSON.parse("["+rows.trim().replace(/,$/,"")+"]")) {
         if (typeof item.id!=="string" || typeof item.t!=="string" || nodes.has(item.id) || nodes.size>=MAX_NODES)
           throw Error("Invalid Innovasys node");
+        if (item.cc) required.add(item.id);
         children.push(item.id);
         nodes.set(item.id,{id:item.id,title:item.t,url:item.u,children:[]});
       }
@@ -83,6 +85,7 @@ function innovasys(files:OutlineScript[]) {
     if (!count || count!==text.split("injectNodeInfo").length-1) throw Error("Invalid Innovasys chunk");
   }
   if (root===undefined || nodes.has(root)) throw Error("Missing Innovasys root");
+  for (const id of required) if (!groups.has(id)) throw Error("Missing Innovasys child chunk");
   for (const node of nodes.values()) node.children=groups.get(node.id) ?? [];
   return {roots:groups.get(root)!,nodes};
 }

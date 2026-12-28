@@ -35,7 +35,7 @@ export function readingSection(entry:SourceOutline) {
     const section=path.length>1 ? path.slice(0,-1).join(" · ") : "";
     return ["Developer reference",library,[section,path.at(-1)].filter(Boolean).join(" › ")];
   }
-  return path.length<=3 ? path : [...path.slice(0,2),path.slice(2).join(" › ")];
+  return path.length<=3 ? [...path] : [...path.slice(0,2),path.slice(2).join(" › ")];
 }
 
 /** Keep the existing subject planner and exact API owners intact. Partition

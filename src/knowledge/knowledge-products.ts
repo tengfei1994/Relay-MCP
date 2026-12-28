@@ -353,14 +353,17 @@ export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, versi
     expandNestedZips(root,expanded,0,budget);
     const paths=files(root), warnings:string[]=[];
     const entries=sourceOutlines(root,paths,message=>warnings.push(message));
-    if (!entries.size || warnings.length) throw Error(warnings.join("; ") || "No official outline found");
-    const filesByKey=new Map<string,SourceOutline|null>();
+    if (!paths.some(isOutlineScript) || warnings.length) throw Error(warnings.join("; ") || "No official outline found");
+    // An HTML page may have been removed from a current book's menu or
+    // listed under multiple parents. Match its bytes before dropping its link.
+    const verified=new Map<string,SourceOutline|undefined>();
+    const duplicates=new Set<string>();
     for (const path of paths) {
       if (!/\.html?$/i.test(path)) continue;
       const key=outlineSourcePath(relative(root,path)), entry=entries.get(key);
-      if (!entry) continue;
       const identity=sha256(readFileSync(path))+"|"+key;
-      filesByKey.set(identity,filesByKey.has(identity) ? null : entry);
+      if (verified.has(identity)) duplicates.add(identity);
+      verified.set(identity,entry);
     }
     const scan=store.db.transaction(()=>{
       const docs=store.db.prepare("SELECT p.id,p.source_path,p.source_sha256 FROM knowledge_product_documents p INDEXED BY idx_wiki_source_products "+
@@ -369,14 +372,16 @@ export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, versi
         "WHERE d.kind='product_document' AND d.lifecycle IN ('approved','verified') AND c.classification='product' "+
         "AND d.source_sha256=p.source_sha256 AND p.version=?").all(version) as {id:string;source_path:string;source_sha256:string}[];
       const write=apply ? outlineWriter(store.db) : undefined;
-      let matched=0,changed=0;
+      let matched=0,changed=0,unlisted=0;
       for(const doc of docs) {
-        const entry=filesByKey.get(doc.source_sha256+"|"+outlineSourcePath(doc.source_path));
-        if (!entry) continue;
-        matched++;
+        const key=doc.source_sha256+"|"+outlineSourcePath(doc.source_path);
+        if (!verified.has(key) || duplicates.has(key)) continue;
+        const entry=verified.get(key);
+        if (entry) matched++;
+        else unlisted++;
         if (write) changed+=write(doc.id,entry);
       }
-      return {version,applied:apply,matched,changed,unmatched:docs.length-matched};
+      return {version,applied:apply,matched,changed,unlisted,unmatched:docs.length-matched-unlisted};
     });
     return apply ? scan.immediate() : scan();
   } finally {
@@ -469,9 +474,7 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
     // Synchronous imports record nested archive errors on the existing ingest run.
     const { inputFiles: filesToImport, expanded: imageRoots, warnings } = prepare();
     const inputFiles=filesToImport.filter(file=>!isOutlineScript(file));
-    const outlineWarnings:string[]=[];
-    const outline=sourceOutlines(root,filesToImport,message=>outlineWarnings.push(message));
-    report.warnings.push(...outlineWarnings);
+    const outline=sourceOutlines(root,filesToImport,message=>report.warnings.push(message));
     const writeOutline=outlineWriter(store.db);
     report.warnings.push(...warnings);
     global.gc?.();
@@ -586,10 +589,7 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       if (hasBatchTables) store.db.prepare("INSERT OR REPLACE INTO knowledge_product_document_items(id,run_id,relative_path,document_id,status,source_sha256,metadata_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)").run(`${runId}:${relativePath}`, runId, relativePath, id, prior?.id ? "updated" : "imported", sourceHash, JSON.stringify(metadata), now, now);
       })();
       // Unchanged HTML can move in the publisher's table of contents.
-      if (htmlParsed && outline.size) {
-        const entry=outline.get(outlineSourcePath(relativePath));
-        if (entry || !outlineWarnings.length) writeOutline(id,entry);
-      }
+      if (htmlParsed) writeOutline(id,outline.get(outlineSourcePath(relativePath)));
       // Also run on unchanged documents. Sibling images can change independently
       // of the HTML digest, including on a re-import of pre-image documents.
       if (options.classification !== "project" && (htmlParsed || ext === ".md" || ext === ".markdown")) {

@@ -8,6 +8,7 @@ import {createKnowledgeStore} from "../src/knowledge/store.js";
 import {backfillWikiOutline,importKnowledgeProducts} from "../src/knowledge/knowledge-products.js";
 import {parseHelpOutlines,outlineWriter,type SourceOutline} from "../src/knowledge/wiki-source-outline.js";
 import {wikiCatalog,pendingWikiWork} from "../src/knowledge/wiki-plans.js";
+import {readingSection} from "../src/knowledge/wiki-outline-plans.js";
 import {WikiGenerationService} from "../src/knowledge/wiki-generation.js";
 import {WikiService} from "../src/knowledge/wiki.js";
 import {wikiReadEpoch} from "../src/knowledge/wiki-access.js";
@@ -65,8 +66,8 @@ test("corrupt or cyclic indexes fall back independently and ambiguous links stay
 test("nested ZIP import attaches indexes to HTML only, backfill requires matching path, version, hash and public status",t=>{
   const {store,root}=fixture(t);
   const file=join(root,"manual.zip");
-  const pack=(change=false)=>writeFileSync(file,zipSync({"21.3 Docs/Manual.zip":zipSync({
-    [outline+"toc.js"]:strToU8(tree),[outline+"toc_Chunk0.js"]:strToU8(chunk),
+  const pack=(change=false,toc:string|undefined=chunk)=>writeFileSync(file,zipSync({"21.3 Docs/Manual.zip":zipSync({
+    ...(toc ? {[outline+"toc.js"]:strToU8(tree),[outline+"toc_Chunk0.js"]:strToU8(toc)} : {}),
     "DS_HTML5/Content/SM/Main.htm":strToU8("<h1>Batch Management</h1>"),
     "DS_HTML5/Content/SM/Edit.htm":strToU8("<h1>Set a status</h1>"),
     "DS_HTML5/Content/SM/Add.htm":strToU8(change?"<h1>Different</h1>":"<h1>Plan a new batch</h1>"),
@@ -92,6 +93,14 @@ test("nested ZIP import attaches indexes to HTML only, backfill requires matchin
   store.db.exec("UPDATE knowledge_product_classifications SET classification='product'");
   assert.equal(importKnowledgeProducts(store,options).unchanged,3);
   assert.equal(wikiCatalog(store,{}).plans.length,1);
+  pack(false,chunk.replace("/Add.htm","/Removed.htm"));
+  const removed=backfillWikiOutline(store,file,"21.3",true);
+  assert.equal(removed.changed,1);assert.equal(removed.unlisted,1);
+  assert.equal(store.db.prepare("select count(*) from knowledge_wiki_source_outline").pluck().get(),2);
+  pack(false,"");
+  assert.equal(importKnowledgeProducts(store,options).unchanged,3);
+  assert.equal(store.db.prepare("select count(*) from knowledge_wiki_source_outline").pluck().get(),0);
+  assert.equal(wikiCatalog(store,{}).plans.length,3);
   assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_ingest_jobs WHERE kind='wiki_generation'").pluck().get(),0);
 });
 
@@ -164,6 +173,9 @@ test("short official API references retain signatures, detail and citations with
   assert.match(page.body,/Member index/);
   assert.match(page.body,/Text Show\(String\[\]\)/);
   assert.equal(page.sections?.length,3);
+  write("Hide");
+  assert.equal(wikiCatalog(store,{}).byId.get("topic-Hide")!.officialReference,undefined);
+  await assert.rejects(service.generate({topicGroupId:"topic-Hide"}),/unexpected provider call/);
   assert.deepEqual(new Set(page.sourceRefs),new Set(["Show(String[])","Hide"]));
 });
 
@@ -203,4 +215,14 @@ test("a short guide reads as one chapter list while large sections retain their 
   assert.equal(short.get("id0")!.directoryContext,"Section 0");
   const large=classifyWikiDirectory(candidates);
   assert.deepEqual(large.get("id0")!.displayPath,candidates[0].officialPath);
+});
+
+test("a missing child chunk never turns an index page into a leaf and localized titles are immutable",()=>{
+  const missing=script("VGL/_toc/c0.js",'(function () { Innovasys.DynamicToc.injectNodeInfo("n0",null,[{"id":"n1","t":"Groups","u":"g.htm","cc":"c3"}])})();');
+  const warnings:string[]=[];
+  assert.equal(parseHelpOutlines([missing],w=>warnings.push(w)).size,0);
+  assert.equal(warnings.length,1);
+  const entry={book:"Test",library:"",order:1,path:["Actions"],parent:"p"};
+  readingSection(entry)[0]+=" (fr)";
+  assert.deepEqual(readingSection(entry),["Actions"]);
 });

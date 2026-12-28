@@ -658,8 +658,12 @@ export class WikiService {
         branches.set(key,group);
       }
       const nodes: WikiNavigationNode[] = [];
+      // A child reduced to one page by a filter is still a separate topic
+      // if flattening it would break the parent's assembled chapters.
+      const keepChildren = path.length > 0 && direct.length > 1 && direct.every(({row}) =>
+        isReadingTopic(row) && row.project_id === direct[0].row.project_id);
       for (const branch of branches.values()) {
-        if (branch.length === 1) { direct.push(branch[0]); continue; }
+        if (branch.length === 1 && !keepChildren) { direct.push(branch[0]); continue; }
         const head = branch[0].path;
         let end = depth + 1;
         while (end < head.length && branch.every(item => item.path[end] === head[end])) end++;

@@ -79,6 +79,13 @@ test("a common parent with its own chapters stays readable alongside its child t
   assert.equal(parent.readingCount,2);
   assert.deepEqual(parent.articles?.map(p=>p.body).sort(),["Read Intro","Read Setup"]);
   assert.deepEqual(parent.nodes.map(n=>n.key),["Guides/VGL/Text"]);
+  store.db.exec("UPDATE knowledge_wiki_pages SET product_version=CASE WHEN title='Match' THEN '20' ELSE '21' END");
+  const filtered = wiki.listNavigation({...actor,path:"Guides/VGL",readTopic:true,productVersion:"21"});
+  assert.equal(filtered.readingCount,2);
+  assert.equal(filtered.articles?.length,2);
+  assert.equal(filtered.nodes[0].count,1);
+  const child = wiki.listNavigation({...actor,path:filtered.nodes[0].key,readTopic:true,productVersion:"21"});
+  assert.equal(child.articles?.[0].title,"Trim");
 });
 
 test("upgrade compacts a populated v2 directory, pages topics in reading order and retains individual article identities", t => {

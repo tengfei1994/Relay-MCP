@@ -374,7 +374,8 @@ function TopicLinks({ level, onOpenTopic }: Pick<OutlineActions,"onOpenTopic"> &
       <button key={node.key} type="button" onClick={() => onOpenTopic(node.key)} className="wiki-topic-landing-item">
         <TopicBook path={node.key} />
         <span><strong>{node.label}</strong><small>{node.readingCount === 1
-          ? node.count.toLocaleString() + " chapters" : node.readingCount.toLocaleString() + " topics"}</small></span>
+          ? node.count === 1 ? "1 page" : node.count.toLocaleString() + " chapters"
+          : node.readingCount.toLocaleString() + " topics"}</small></span>
         <ChevronRight size={16} aria-hidden="true" />
       </button>)}</div> : null}
     {level.nodes.length > visible && <button type="button" className="wiki-more" onClick={() => setVisible(n => n+36)}>

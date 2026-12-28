@@ -9,7 +9,7 @@ import { wikiCatalog } from "../src/knowledge/wiki-plans.js";
 import { apiTopic, apiTopicPath } from "../src/knowledge/wiki-api-topic.js";
 import { ensureWikiDirectoryAssignments } from "../src/knowledge/wiki-directory-assignments.js";
 import { WikiGenerationService, listWikiTopicGenerationStatuses as statuses } from "../src/knowledge/wiki-generation.js";
-import { enqueueWikiGenerationDetailed, ensureWikiGeneration } from "../src/knowledge/ingest-worker.js";
+import { enqueueWikiGenerationDetailed, ensureWikiGeneration, executeIngestJob } from "../src/knowledge/ingest-worker.js";
 import type { ManagedProviderHandle } from "../src/knowledge/provider-registry.js";
 
 const admin = { actorId: 7, isAdmin: true };
@@ -132,6 +132,77 @@ test("a single API member with over 40 editions splits without losing or duplica
   assert.equal(new Set(plans.map(p=>p.topicGroupId)).size,2);
   assert.deepEqual(new Set(resolveIds("box-name")),new Set(plans.map(p=>p.topicGroupId)));
   assert.deepEqual(new Set(plans.flatMap(p=>p.sources.map(s=>s.id))),new Set(ids));
+});
+
+test("a paused API plan follows a growing type across the chapter threshold", t => {
+  const {store,add} = fixture(t);
+  const put = (i:number) => {
+    const id = "item" + i;
+    add(id,"Run Method");
+    store.db.prepare("UPDATE knowledge_product_documents SET document_family_id=? WHERE id=?")
+      .run("help:Company~Company.Box~Run("+i+")",id);
+  };
+  for(let i=0;i<40;i++) put(i);
+  const queued = enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-item0"]});
+  const [old] = queued.queuedTopicGroupIds;
+  assert.match(old,/^synthesis:/);
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(queued.job!.id);
+  put(40);
+  const {plans,resolveIds} = wikiCatalog(store,{});
+  assert.equal(plans.length,2);
+  assert.deepEqual(new Set(resolveIds(old)),new Set(plans.map(plan=>plan.topicGroupId)));
+  assert.equal(statuses(store).filter(p=>p.generationStatus==="paused").length,2);
+});
+
+test("a large legacy alias pauses after five resolved plans and resumes without replay", async t => {
+  const {store,add} = fixture(t);
+  for (let i=0;i<7;i++) add("item"+i,"Name Property");
+  const queued = enqueueWikiGenerationDetailed(store,{});
+  assert.equal(queued.queuedTopicGroupIds.length,1);
+  const job = queued.job!.id;
+  store.db.exec(`UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.'||id||'~Name'`);
+  const calls:string[] = [];
+  t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
+    calls.push(topicGroupId);
+    if (calls.length===1) store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='pause_requested' WHERE id=?").run(job);
+    return {topicGroupId};
+  });
+  const run = () => {
+    store.db.prepare("UPDATE knowledge_ingest_jobs SET status='running',control_state='active',owner_token='test',owner_pid=? WHERE id=?")
+      .run(process.ppid,job);
+    return executeIngestJob(store,job,{ownerToken:"test"});
+  };
+  assert.equal((await run()).controlState,"paused");
+  assert.equal(calls.length,5);
+  const payload = JSON.parse(store.db.prepare("SELECT payload_json FROM knowledge_ingest_jobs WHERE id=?").pluck().get(job) as string);
+  assert.equal(payload.cursor,5);
+  assert.equal(payload.topicGroupIds.length,7);
+  assert.equal((await run()).status,"succeeded");
+  assert.deepEqual(calls,payload.topicGroupIds);
+  assert.equal(new Set(calls).size,7);
+});
+
+test("matching API owners in different product modules have separate readers", t => {
+  const {store,add,wiki} = fixture(t);
+  for (const module of ["qa","qc"]) for (const property of ["Name","Value"]) {
+    const id = module + property;
+    add(id,property+" Property");
+    store.db.prepare("UPDATE knowledge_documents SET module=? WHERE id=?").run(module,id);
+    store.db.prepare("UPDATE knowledge_product_documents SET document_family_id=? WHERE id=?")
+      .run("help:Company~Company.Box~"+property,id);
+    wiki.upsertGenerated({topicGroupId:"topic-"+id,pageKey:"legacy/"+id,title:id,body:"Read "+id,
+      sourceRefs:[id],supportedVersions:["21.3"],fingerprint:id,sections:[{key:"use",title:"Usage",kind:"common",
+        body:"Read "+id,sortOrder:0,citations:[{documentId:id,chunkIds:[id+":chunk:0"]}]}]});
+  }
+  ensureWikiDirectoryAssignments(store);
+  const root = wiki.listNavigation(admin);
+  assert.equal(root.readingCount,2);
+  assert.deepEqual(root.nodes.map(n=>n.label),["Box (qa)","Box (qc)"]);
+  for(const node of root.nodes) {
+    const pages = wiki.listNavigation({...admin,path:node.key,readTopic:true}).articles!;
+    assert.equal(pages.length,2);
+    assert.equal(new Set(pages.map(p=>p.title.slice(0,2))).size,1);
+  }
 });
 
 test("large API references preserve every member and keep language, module, assembly and scope separate", t=>{

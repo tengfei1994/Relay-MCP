@@ -139,18 +139,40 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
   const apiPaths = new Map<string, string[]>();
   if (refs.size) {
     const documents = store.db.prepare(`SELECT p.id,p.document_family_id AS family,p.language,p.source_path AS path,
-        d.title,d.solution,d.project_name_snapshot AS product
+        d.title,d.solution,d.module,d.project_name_snapshot AS product
       FROM json_each(?) j
       CROSS JOIN knowledge_product_documents p INDEXED BY idx_wiki_source_products ON p.id=j.value
       CROSS JOIN knowledge_documents d INDEXED BY idx_wiki_source_documents ON d.id=p.id
       WHERE d.kind='product_document' AND d.lifecycle IN ('approved','verified') AND p.document_family_id LIKE 'help:%~%'`)
       .iterate(JSON.stringify([...refs])) as Iterable<Record<string, string>>;
+    // An assembly may be documented by two modules. Qualify only colliding
+    // owners so the normal outline stays short, even for a single module.
+    const owners = new Map<string, Map<string, { labels:string[]; paths:string[][] }>>();
     for (const doc of documents) {
       const owner = apiTopic(doc.family, doc.title);
       if (!owner) continue;
       const product = sourceHierarchyPrefix(doc.path, doc.solution)?.[0] || doc.product || doc.solution || "";
       const path = apiTopicPath(owner, doc.language, product);
-      if (path.every(label => !/[\\/]/.test(label))) apiPaths.set(doc.id, path);
+      if (path.some(label => /[\\/]/.test(label))) continue;
+      const key = path.join("/");
+      const labels = [doc.product,doc.solution,doc.module].map(value => normalized(value ?? ""));
+      const boundary = JSON.stringify(labels);
+      if (!owners.has(key)) owners.set(key,new Map());
+      const variants = owners.get(key)!;
+      if (!variants.has(boundary)) variants.set(boundary,{labels,paths:[]});
+      variants.get(boundary)!.paths.push(path);
+      apiPaths.set(doc.id,path);
+    }
+    for (const variants of owners.values()) {
+      if (variants.size < 2) continue;
+      const groups = [...variants.keys()].sort().map(key => variants.get(key)!);
+      const differing = [0,1,2].filter(i => groups.some(group => group.labels[i] !== groups[0].labels[i]));
+      const names = groups.map(group => differing.map(i => cleanLabel(group.labels[i]) ?? "–").join(" · "));
+      const ambiguous = new Set(names).size !== groups.length;
+      groups.forEach((group,i) => {
+        const label = names[i] + (ambiguous ? " " + (i+1) : "");
+        for (const path of group.paths) path[path.length-1] += " (" + label + ")";
+      });
     }
   }
   function sharedApiPath(refs: string[]) {

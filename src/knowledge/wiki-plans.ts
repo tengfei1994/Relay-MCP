@@ -148,6 +148,8 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
     const plan = { topicGroupId, title, memberTopics, sources, ...(api ? { apiType: api.type } : {}) };
     plans.push(plan);
     byId.set(topicGroupId, plan);
+    // A queued type can grow beyond one chapter while the job is paused.
+    if (chapter) alias("synthesis:" + subjectKey.slice(0,32),topicGroupId);
     for (const part of parts) {
       const member = part.sources[0].member;
       // Pre-upgrade queues may already have coalesced several raw IDs into

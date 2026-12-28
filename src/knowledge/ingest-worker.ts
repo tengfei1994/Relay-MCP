@@ -281,8 +281,8 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
       return ingestJobSnapshot(store, id);
     }
     if (row.kind === "wiki_generation") {
-      const payload = JSON.parse(String(row.payload_json)) as { topicGroupIds: string[]; projectId?: string; environment?: string; cursor?: number };
-      const cursor = Math.max(0, Number(payload.cursor ?? 0)), batch = payload.topicGroupIds.slice(cursor, cursor + 5);
+      const payload = JSON.parse(String(row.payload_json)) as { topicGroupIds: string[]; projectId?: string; environment?: string; cursor?: number; article?: unknown };
+      const cursor = Math.max(0, Number(payload.cursor ?? 0));
       const control = store.db.prepare("SELECT control_state,result_json FROM knowledge_ingest_jobs WHERE id=? AND status='running' AND owner_token=?").get(id, ownerToken) as { control_state?: string; result_json?: string } | undefined;
       if (!control) return ingestJobSnapshot(store, id);
       if (control.control_state === "paused" || control.control_state === "pause_requested") {
@@ -291,10 +291,22 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         return ingestJobSnapshot(store, id);
       }
       const generated: unknown[] = [], failures: Array<{ topicGroupId: string; error: string }> = [];
-      // Advance the stored cursor in original job units even if legacy
-      // members now resolve to the same article or several distinct types.
       const catalog = wikiCatalog(store,payload);
-      for (const topicGroupId of new Set(batch.flatMap(catalog.resolveIds))) {
+      // Normalize the outstanding work when the next batch hits an old ID.
+      // Store that list with its cursor so even a large split can pause after
+      // five articles and resume without replaying its first chapters.
+      const limit = 5;
+      const needsExpansion = payload.topicGroupIds.slice(cursor,cursor+limit).some(id => {
+        const ids = catalog.resolveIds(id);
+        return ids.length !== 1 || ids[0] !== id;
+      });
+      if (needsExpansion) {
+        const outstanding = new Set(payload.topicGroupIds.slice(cursor).flatMap(catalog.resolveIds));
+        payload.topicGroupIds = [...payload.topicGroupIds.slice(0,cursor), ...outstanding];
+        if (payload.topicGroupIds.length > 1) delete payload.article;
+      }
+      const batch = payload.topicGroupIds.slice(cursor,cursor+limit);
+      for (const topicGroupId of batch) {
         assertOwner();
         try {
           const result = await new WikiGenerationService(store).generate({ topicGroupId, projectId: payload.projectId, environment: payload.environment, assertOwner });
@@ -321,7 +333,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         return ingestJobSnapshot(store, id);
       }
       const status = failureTotal ? "failed" : "succeeded", error = failureTotal ? `${failureTotal} Wiki topic generation(s) failed` : null, finished = new Date().toISOString();
-      store.db.prepare("UPDATE knowledge_ingest_jobs SET status=?,error=?,result_json=?,finished_at=?,updated_at=? WHERE id=? AND status='running' AND owner_token=?").run(status, error, JSON.stringify(summary), finished, finished, id, ownerToken);
+      store.db.prepare("UPDATE knowledge_ingest_jobs SET status=?,error=?,payload_json=?,result_json=?,finished_at=?,updated_at=? WHERE id=? AND status='running' AND owner_token=?").run(status, error, JSON.stringify({...payload,cursor:nextCursor}), JSON.stringify(summary), finished, finished, id, ownerToken);
       return ingestJobSnapshot(store, id);
     }
     const options = JSON.parse(String(row.payload_json)) as ProductDocumentImportOptions; const kind = store.db.prepare("SELECT kind FROM knowledge_ingest_jobs WHERE id=?").get(id) as { kind: string };

@@ -433,7 +433,11 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         const changed = whole && (latest.key !== catalog.key ||
           (siblings.every(id=>Object.hasOwn(payload.chapterVersions!,id)) &&
             siblings.some(id=>id !== topicGroupId && payload.chapterVersions![id] !== latest.chapterVersion(latest.byId.get(id)!))));
-        if (changed || (payload.failedRequests && latest.key !== catalog.key)) {
+        // A pinned chapter may have been reparsed during the very last
+        // call, even when that call was for an unrelated guide.
+        const checkFailures = payload.failedRequests &&
+          (latest.key !== catalog.key || nextCursor === payload.topicGroupIds.length);
+        if (changed || checkFailures) {
           if (whole) payload.topicGroupIds.splice(nextCursor,0,topicGroupId);
           reconcile(latest);
           catalogKey = undefined;

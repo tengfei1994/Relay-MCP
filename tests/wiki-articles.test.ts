@@ -522,9 +522,10 @@ test("whole-type jobs revisit changed chapters, discover new kinds on the last c
   assert.deepEqual(calls,[first,second,first,second,parent+":Properties:1"]);
 });
 
-for (const collapse of [false,true]) for (const acrossBatches of [false,true]) test(
-  (collapse ? "collapsing" : "reparsing") + " a failed chapter during the final call clears the superseded failure " +
+for (const mode of ["whole","pinned","collapse"]) for (const acrossBatches of [false,true]) test(
+  mode + " request clears a superseded failure during the final call " +
   (acrossBatches ? "across batches" : "within a batch"), async t => {
+  const collapse = mode === "collapse";
   const {store,add}=fixture(t);
   for (let i=10;i<=50;i++) add("item"+i,"Run Method");
   store.db.exec("UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.Box~Run('||id||')'");
@@ -536,8 +537,10 @@ for (const collapse of [false,true]) for (const acrossBatches of [false,true]) t
   const catalog = wikiCatalog(store,{});
   const versions = t.mock.method(catalog,"chapterVersion");
   let unrelatedReads: number | undefined;
-  const whole = enqueueWikiGenerationDetailed(store,{topicGroupIds:[...earlier,catalog.plans.find(p=>p.apiParent)!.apiParent!]});
-  const job = whole.job!.id, [first,second] = whole.queuedTopicGroupIds.slice(earlier.length);
+  const requests = mode === "pinned" ? catalog.plans.filter(plan=>plan.apiParent).map(plan=>plan.topicGroupId)
+    : [catalog.plans.find(p=>p.apiParent)!.apiParent!];
+  const queued = enqueueWikiGenerationDetailed(store,{topicGroupIds:[...earlier,...requests]});
+  const job = queued.job!.id, [first,second] = queued.queuedTopicGroupIds.slice(earlier.length);
   const calls:string[] = [];
   let coveredBy:string | undefined;
   t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{

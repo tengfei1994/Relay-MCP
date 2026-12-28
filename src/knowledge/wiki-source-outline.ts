@@ -107,7 +107,9 @@ function innovasys(files:OutlineScript[]) {
 }
 
 function localPath(book:string,url:string) {
-  const path=decodeURIComponent(url.split(/[?#]/,1)[0]).replaceAll("\\","/").replace(/^\/+/,"");
+  let path:string;
+  try { path=decodeURIComponent(url.split(/[?#]/,1)[0]).replaceAll("\\","/").replace(/^\/+/,""); }
+  catch { return; }
   if (!/\.html?$/i.test(path) || /(^|\/)\.\.(\/|$)|[:\0]/.test(path)) return;
   return posix.join(book,path);
 }
@@ -122,7 +124,8 @@ export function archiveIdentity(source:string) {
 }
 
 export function outlineBookKey(entry:Pick<SourceOutline,"archive"|"book"|"library">) {
-  return JSON.stringify([entry.archive,entry.book,entry.library]);
+  // The TOC format is stable even when its publisher corrects the label.
+  return JSON.stringify([entry.archive,entry.book,entry.library ? "innovasys" : "madcap"]);
 }
 
 function developerLibrary(book:string,heading:string) {

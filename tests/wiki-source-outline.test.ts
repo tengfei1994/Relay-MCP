@@ -10,6 +10,7 @@ import {parseHelpOutlines,outlineWriter,type SourceOutline} from "../src/knowled
 import {wikiCatalog,pendingWikiWork,restoreWikiProgress} from "../src/knowledge/wiki-plans.js";
 import {readingSection,sharedSection} from "../src/knowledge/wiki-outline-plans.js";
 import {WikiGenerationService} from "../src/knowledge/wiki-generation.js";
+import {enqueueWikiGenerationDetailed,executeIngestJob} from "../src/knowledge/ingest-worker.js";
 import {WikiService} from "../src/knowledge/wiki.js";
 import {wikiReadEpoch} from "../src/knowledge/wiki-access.js";
 import {classifyWikiDirectory,ensureWikiDirectoryAssignments,listWikiDirectoryAssignments,wikiDirectoryNeedsRepair} from "../src/knowledge/wiki-directory-assignments.js";
@@ -86,6 +87,31 @@ test("separate root manuals cannot share a chapter while edition folders retain 
   assert.equal(wikiCatalog(store,{}).plans.length,2);
   write("second",a);
   assert.equal(wikiCatalog(store,{}).plans.length,1);
+});
+
+test("a malformed link does not discard valid links from the same book",()=>{
+  const parsed=parseHelpOutlines([script(outline+"toc.js",tree),
+    script(outline+"toc_Chunk0.js",chunk.replace("Edit.htm","100%.htm"))]);
+  assert.equal(parsed.size,2);
+  assert.equal(parsed.get("DS_HTML5/Content/SM/Add.htm")?.order,2);
+});
+
+test("a corrected developer library title refreshes an unchanged HTML page in the same archive",t=>{
+  const {store,root}=fixture(t);
+  const file=join(root,"manual.zip");
+  const pack=(heading:string)=>writeFileSync(file,zipSync({
+    "_toc/c0.js":strToU8(`(function () { Innovasys.DynamicToc.injectNodeInfo("n0",null,[{"id":"intro","t":"${heading}","u":"start.html"}])})();`),
+    "start.html":strToU8("<h1>Start</h1>"),
+  }));
+  pack("Release documentation");
+  const imported=importKnowledgeProducts(store,{root:file,sampleManagerVersion:"21.3",classification:"product"});
+  assert.equal(imported.imported,1);
+  store.db.prepare("INSERT OR REPLACE INTO knowledge_product_classifications(document_id,classification,updated_at) VALUES (?,'product','now')").run(imported.documents[0]);
+  const library=store.db.prepare("SELECT json_extract(entry_json,'$.library') FROM knowledge_wiki_source_outline").pluck();
+  assert.equal(library.get(),"Reference");
+  pack("VGL Documentation");
+  assert.equal(backfillWikiOutline(store,file,"21.3",true).changed,1);
+  assert.equal(library.get(),"VGL");
 });
 
 test("corrupt or cyclic indexes fall back independently and ambiguous links stay out of the catalog",()=>{
@@ -288,6 +314,26 @@ test("completed outline work follows only the selected members after a chapter b
   assert.deepEqual(remaining.guideMembers[second.topicGroupId],[first.guideMembers!.at(-1)]);
 });
 
+for(const fail of [false,true]) test("worker follows "+(fail?"failed":"completed")+" outline selections when an import splits the chapter",async t=>{
+  const {store,add,chapter,write}=fixture(t);
+  for (const id of ["a","b","c","d"]) { add(id);write(id,chapter); }
+  add("other");
+  const first=wikiCatalog(store,{}).byId.get("topic-a")!.topicGroupId;
+  const job=enqueueWikiGenerationDetailed(store,{topicGroupIds:[first,"topic-other"]}).job!.id;
+  const calls:string[]=[];
+  t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
+    calls.push(topicGroupId);
+    if (fail && calls.length===1) throw Error("superseded");
+    if (topicGroupId==="topic-other") for (const id of ["c","d"]) write(id,{...chapter,parent:"new",path:["Workflows","Other nodes"]});
+    return {topicGroupId};
+  });
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET status='running',control_state='active',owner_token='test',owner_pid=? WHERE id=?").run(process.ppid,job);
+  const result=await executeIngestJob(store,job,{ownerToken:"test"});
+  const second=wikiCatalog(store,{}).byId.get("topic-c")!.topicGroupId;
+  assert.equal(result.status,"succeeded");
+  assert.deepEqual(calls,[first,"topic-other",first,second]);
+});
+
 test("publisher order crosses pre-grouped family boundaries and different inferred products remain separate",t=>{
   const {store,add,chapter,write}=fixture(t);
   add("b",{title:"Reports overview"});
@@ -356,12 +402,12 @@ test("short official API references retain signatures, detail and citations with
 test("a single-member API reference includes the signature from metadata even when the passage omits it",async t=>{
   const {store,add,chapter,write}=fixture(t);
   add("one",{owner:"View",title:"Show Method"});
-  store.db.prepare("UPDATE knowledge_product_documents SET document_family_id=? WHERE id='one'").run("help:Thermo.SM~Thermo.SM.View~Show(String,Int32)");
+  store.db.prepare("UPDATE knowledge_product_documents SET document_family_id=? WHERE id='one'").run("help:Thermo.SM~Thermo.SM.View~Show(String,Int32)~Variant");
   write("one",{...chapter,library:"Form Designer"});
   const service=new WikiGenerationService(store,undefined,{chat:async()=>{throw Error("unexpected provider call")}} as ManagedProviderHandle);
   const result=await service.generate({topicGroupId:"topic-one"});
   const page=new WikiService(store).get({actorId:0,isAdmin:true,id:result.pageId});
-  assert.match(page.body,/Show\(String,Int32\)/);
+  assert.ok(page.body.includes("Show(String,Int32)\\~Variant"));
   assert.deepEqual(page.sourceRefs,["one"]);
 });
 

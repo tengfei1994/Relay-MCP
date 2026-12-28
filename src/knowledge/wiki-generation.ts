@@ -61,8 +61,9 @@ function loadSources(store: KnowledgeStore, plan: ArticlePlan): TopicSource[] {
  * examples and Markdown syntax tables. Keep the indexed passages verbatim
  * and run them through the same citation validation as model output. */
 function referenceSections(plan:ArticlePlan, sources:TopicSource[], imageCount:number): Row | undefined {
+  const member=(s:TopicSource)=>s.apiSignature?.split("~").slice(2).join("~");
   if (!plan.officialReference || imageCount || new Set(sources.map(s=>s.version)).size!==1 ||
-      !sources.some(s=>s.apiSignature?.split("~").length===3)) return;
+      !sources.some(member)) return;
   let length=0;
   for(const source of sources) for (const chunk of source.chunks) {
     length+=chunk.content.length;
@@ -70,7 +71,7 @@ function referenceSections(plan:ArticlePlan, sources:TopicSource[], imageCount:n
     if (chunk.content.length>=2000 || length>48_000 || /!\[[^\]]*\]\(|<img\b/i.test(chunk.content)) return;
   }
   const cell=(value:string)=>value.replace(/[\\|*_~[\]<>&`]/g,"\\$&").replace(/\s+/g," ");
-  const signature=(s:TopicSource)=>s.apiSignature?.split("~")[2] || s.title;
+  const signature=(s:TopicSource)=>member(s) || s.title;
   const sections=sources.map(s=>({
     key:"source-"+hash(s.id).slice(0,24), kind:"common", title:s.title,
     body:s.chunks.map(c=>c.content).join("\n\n"),

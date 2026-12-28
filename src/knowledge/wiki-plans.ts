@@ -266,7 +266,7 @@ export function recordWikiAttempt(covered: Record<string,string[]>, id: string, 
     writable:true,enumerable:true,configurable:true});
 }
 
-export interface FailedWikiRequest { parent:string; refs?:string[] }
+export interface FailedWikiRequest { parent:string; refs?:string[]; guide?:boolean }
 export interface CompletedWikiPins { parent:string; refs:string[]; guide?:boolean }
 
 export function recordChapterResult(payload: {
@@ -279,9 +279,15 @@ export function recordChapterResult(payload: {
   Object.defineProperty(payload.chapterVersions ??= {},id,entry);
   if (Object.hasOwn(payload.guideMembers ?? {},id)) {
     const refs=payload.guideMembers![id];
-    if (failed) delete payload.completedPins?.[id];
-    else Object.defineProperty(payload.completedPins ??= {},id,{...entry,value:{parent:id,refs,guide:true}});
-    return false;
+    const pin={...entry,value:{parent:id,refs,guide:true}};
+    if (failed) {
+      delete payload.completedPins?.[id];
+      Object.defineProperty(payload.failedRequests ??= {},id,pin);
+    } else {
+      delete payload.failedRequests?.[id];
+      Object.defineProperty(payload.completedPins ??= {},id,pin);
+    }
+    return supersedesFailure;
   }
   const parent = chapterId.exec(id)?.[1] ?? payload.chapterParents?.[id];
   const refs = Object.hasOwn(payload.chapterSources ?? {},id) ? payload.chapterSources![id] : undefined;
@@ -423,8 +429,17 @@ export function pendingWikiWork(catalog: Catalog, payload: {
   // If an import removes an attempted chapter, resolve its replacement
   // before retiring the old error. A pin may follow only its own sources.
   const failed = payload.failedRequests as Record<string,FailedWikiRequest> | undefined;
-  for (const [id,{parent,refs}] of Object.entries(failed ?? {})) {
+  for (const [id,{parent,refs,guide}] of Object.entries(failed ?? {})) {
     const live = catalog.byId.get(id);
+    if (guide) {
+      if (live?.topicGroupId===id && live.guideKey && refs?.every(ref=>live.guideMembers?.includes(ref))) {
+        if (requestedIds && !requestedIds.has(id)) continue;
+        if (versions?.[id]===catalog.chapterVersion(live)) continue;
+      }
+      followGuides(refs ?? []);
+      superseded.push(id);
+      continue;
+    }
     if (live?.topicGroupId === id && live.apiParent === parent &&
         (!refs || refs.every(ref => live.sources.some(source=>source.id === ref)))) {
       if (requestedIds && !requestedIds.has(id)) continue;

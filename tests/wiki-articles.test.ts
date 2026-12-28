@@ -61,6 +61,9 @@ test("Help IDs organize existing drafts into a reader and synthesize one referen
   assert.ok(ensureWikiDirectoryAssignments(store).written);
   const path = "SampleManager/API reference/SM › ObjectModel/Sample";
   const topic = wiki.listNavigation({...admin,path,readTopic:true});
+  assert.deepEqual([...wiki.navigationIndex({...admin,path},false).keys()],[path]);
+  assert.deepEqual([...wiki.navigationIndex({...admin,path,search:"Find"}).keys()],[path]);
+  assert.equal(wiki.navigationIndex({...admin,path}).has(""),true);
   assert.equal(topic.descendantTotal,6);
   assert.equal(topic.readingCount,1);
   assert.equal(wiki.listNavigation(admin).readingCount,3);
@@ -687,7 +690,8 @@ for (const singleton of [true,false]) test("failed API work follows a changed " 
   assert.deepEqual(calls,[original,"z",wikiCatalog(store,{}).byId.get("a")!.topicGroupId]);
 });
 
-test("a failed pinned chapter can be replaced after its sources shift", async t => {
+for (const failed of [true,false]) test("a " + (failed ? "failed" : "successful") +
+  " pinned chapter can be replaced after its sources shift", async t => {
   const {store,add}=fixture(t);
   for (let i=10;i<52;i++) add("item"+i,"Run Method");
   store.db.exec("UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.Box~Run('||id||')'");
@@ -696,8 +700,14 @@ test("a failed pinned chapter can be replaced after its sources shift", async t 
   const calls:string[] = [];
   t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
     calls.push(topicGroupId);
-    if (calls.length===1) throw new Error("Superseded chapter");
-    if (calls.length===2) store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='item10'");
+    if (failed && calls.length===1) throw new Error("Superseded chapter");
+    if (calls.length===2) {
+      if (failed) store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='item10'");
+      else {
+        add("item00","Run Method");
+        store.db.exec("UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.Box~Run(item00)' WHERE id='item00'");
+      }
+    }
     return {topicGroupId};
   });
   store.db.prepare("UPDATE knowledge_ingest_jobs SET status='running',control_state='active',owner_token='test',owner_pid=? WHERE id=?")

@@ -244,17 +244,21 @@ export function recordWikiAttempt(covered: Record<string,string[]>, id: string, 
 }
 
 export interface FailedWikiRequest { parent:string; refs?:string[] }
+export interface CompletedWikiPins { parent:string; refs:string[] }
 
 export function recordChapterResult(payload: {
   chapterVersions?:Record<string,string>; chapterParents?:Record<string,string>; chapterSources?:Record<string,string[]>;
-  failedRequests?:Record<string,FailedWikiRequest>;
+  failedRequests?:Record<string,FailedWikiRequest>; completedPins?:Record<string,CompletedWikiPins>;
 }, id:string, version:string, failed:boolean) {
   const supersedesFailure = Object.hasOwn(payload.failedRequests ?? {},id);
   const entry = {value:version,writable:true,enumerable:true,configurable:true};
   Object.defineProperty(payload.chapterVersions ??= {},id,entry);
   const parent = chapterId.exec(id)?.[1] ?? payload.chapterParents?.[id];
+  const refs = Object.hasOwn(payload.chapterSources ?? {},id) ? payload.chapterSources![id] : undefined;
+  if (!failed && parent && refs)
+    Object.defineProperty(payload.completedPins ??= {},id,{...entry,value:{parent,refs}});
+  else delete payload.completedPins?.[id];
   if (failed && parent) {
-    const refs = Object.hasOwn(payload.chapterSources ?? {},id) ? payload.chapterSources![id] : undefined;
     Object.defineProperty(payload.failedRequests ??= {},id,{...entry,value:{parent,refs}});
   } else delete payload.failedRequests?.[id];
   return supersedesFailure;
@@ -293,6 +297,7 @@ export function restoreWikiProgress(payload: Record<string,unknown>, value: unkn
 export function pendingWikiWork(catalog: Catalog, payload: {
   topicGroupIds?: unknown; cursor?: unknown; chapterSources?: unknown; completedChapters?: unknown; chapterParents?: unknown;
   guideKeys?: unknown; guideMembers?: unknown; chapterVersions?: unknown; failedRequests?: unknown;
+  completedPins?:unknown; catalogKey?: unknown;
 }, requestedIds?: ReadonlySet<string>) {
   const ids = Array.isArray(payload.topicGroupIds) ? payload.topicGroupIds.map(String) : [];
   const cursor = Math.max(0,Number(payload.cursor) || 0);
@@ -312,6 +317,7 @@ export function pendingWikiWork(catalog: Catalog, payload: {
   const covered = payload.completedChapters as Record<string,unknown> | undefined;
   const versions = payload.chapterVersions as Record<string,string> | undefined;
   const superseded: string[] = [];
+  const stalePins = new Set<string>();
   function add(id: string, source?: string, parent?: string) {
     // Enqueue checks run under the jobs write lock. Never read the chunks
     // and images of an unrelated completed chapter merely to test overlap.
@@ -324,7 +330,7 @@ export function pendingWikiWork(catalog: Catalog, payload: {
         // A whole-type request follows the current edition of each chapter.
         // Preserve historical cursors for old jobs with no chapter snapshot.
         if (!versions || !Object.hasOwn(versions,id) || versions[id] === catalog.chapterVersion(catalog.byId.get(id)!)) return;
-      } else if (!source || (Array.isArray(processed) && processed.includes(source))) return;
+      } else if (!source || (!stalePins.has(id) && Array.isArray(processed) && processed.includes(source))) return;
     }
     pending.add(id);
     if (!source && parent) {
@@ -348,6 +354,31 @@ export function pendingWikiWork(catalog: Catalog, payload: {
       if (!guideMembers.has(target)) guideMembers.set(target,new Set());
       guideMembers.get(target)!.add(member);
     }
+  }
+  function followPins(parent:string, refs:string[]) {
+    if (!owners.has(parent)) {
+      const bySource = new Map<string,string>();
+      for (const target of catalog.resolveIds(parent)) {
+        for (const source of catalog.byId.get(target)?.sources ?? []) bySource.set(source.id,target);
+      }
+      owners.set(parent,bySource);
+    }
+    for (const ref of refs) {
+      const target = owners.get(parent)!.get(ref);
+      if (target) add(target,ref,parent);
+    }
+  }
+  // A new edition can push a previously completed member across a chapter
+  // boundary. Keep the original selection, never the entire sibling type.
+  const pins = payload.completedPins as Record<string,CompletedWikiPins> | undefined;
+  if (pins && payload.catalogKey !== catalog.key) {
+    for (const [id,{parent}] of Object.entries(pins)) {
+      const live = catalog.byId.get(id);
+      if (live?.topicGroupId === id && live.apiParent === parent &&
+          (!requestedIds || requestedIds.has(id)) && versions?.[id] === catalog.chapterVersion(live)) continue;
+      stalePins.add(id);
+    }
+    for (const id of stalePins) followPins(pins[id].parent,pins[id].refs);
   }
   // If an import removes an attempted chapter, resolve its replacement
   // before retiring the old error. A pin may follow only its own sources.
@@ -374,17 +405,7 @@ export function pendingWikiWork(catalog: Catalog, payload: {
     const guide = guides && Object.hasOwn(guides,id) ? guides[id] : undefined;
     const requested = guide ?? retained ?? id;
     if (parent && Array.isArray(refs)) {
-      if (!owners.has(parent)) {
-        const bySource = new Map<string,string>();
-        for (const target of catalog.resolveIds(parent)) {
-          for (const source of catalog.byId.get(target)?.sources ?? []) bySource.set(source.id,target);
-        }
-        owners.set(parent,bySource);
-      }
-      for (const ref of refs) {
-        const target = owners.get(parent)!.get(ref);
-        if (target) add(target,ref,parent);
-      }
+      followPins(parent,refs);
       continue;
     }
     if (guide && originalMembers && Object.hasOwn(originalMembers,id)) {
@@ -441,7 +462,7 @@ export function pendingWikiWork(catalog: Catalog, payload: {
     }
   }
   const chapterSources = Object.fromEntries([...chapters].map(([id,refs])=>[id,[...refs]]));
-  return { topicGroupIds:[...pending], chapterSources, chapterParents:Object.fromEntries(collapsed), superseded,
+  return { topicGroupIds:[...pending], chapterSources, chapterParents:Object.fromEntries(collapsed), superseded, stalePins:[...stalePins],
     guideKeys:Object.fromEntries(guideKeys),
     guideMembers:Object.fromEntries([...guideMembers].map(([id,members])=>[id,[...members]])) };
 }

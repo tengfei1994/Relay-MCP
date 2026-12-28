@@ -68,7 +68,7 @@ export function readWikiSnapshot(db: Database.Database, job: WikiRead): WikiSnap
   }
   const visiblePageIds = visibleWikiPageIds(store, job.canProduct, job.input.projectId);
   if (job.kind === "navigation") {
-    const index = wiki.navigationIndex({ ...job.input, visiblePageIds });
+    const index = wiki.navigationIndex({ ...job.input, visiblePageIds },job.buildIndex === true);
     const path = (job.input.path ?? "").split(/[\\/]+/).map(part => part.trim()).filter(Boolean).join("/");
     const navigation = wiki.navigationWindow(job.input, index.get(path)!);
     // Keep oversized outlines in the worker. Transferring a discarded index

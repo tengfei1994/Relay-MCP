@@ -542,11 +542,11 @@ export class WikiService {
    * window when a reader requests the assembled topic.
    */
   listNavigation(input: WikiNavigationQuery): WikiNavigationResult {
-    const index = this.navigationIndex(input);
+    const index = this.navigationIndex(input,false);
     return this.navigationWindow(input, index.get(directorySegments(input.path).join("/"))!);
   }
 
-  navigationIndex(input: WikiNavigationQuery): WikiOutlineIndex {
+  navigationIndex(input: WikiNavigationQuery, reuse = true): WikiOutlineIndex {
     const projectId = optionalText(input.projectId, 200);
     const environment = optionalText(input.environment, 200);
     if (projectId) this.assertReader(input.actorId, projectId, "published", input.isAdmin, environment);
@@ -629,12 +629,30 @@ export class WikiService {
       JOIN knowledge_wiki_pages p ON p.id=a.page_id
       WHERE ${where.join("\n AND ")}`).all(params) as Array<Record<string, unknown>>;
     const visible = withoutCoveredDrafts(this.store, rows);
-    const entries = visible.map(row => ({row, path: directorySegments(row.directory_path),
+    // A replacement article can live outside the requested branch. Narrow
+    // only after the full visibility and coverage check, before sorting or
+    // allocating the remaining levels of an uncached outline.
+    let scoped = parentPath.length > 0 && (!reuse || !!term || visible.length > 100_000);
+    if (!scoped && parentPath.length && visible.length > 5_000) {
+      const paths = new Set<string>();
+      for (const row of visible) {
+        const path = String(row.directory_path ?? "");
+        if (paths.has(path)) continue;
+        for (let prefix=path; prefix && !paths.has(prefix); prefix=prefix.slice(0,Math.max(0,prefix.lastIndexOf("/"))))
+          paths.add(prefix);
+        if (paths.size >= 10_000) { scoped = true; break; }
+      }
+    }
+    const selected = scoped ? visible.filter(row=>{
+      const path = directorySegments(row.directory_path);
+      return parentPath.every((part,i)=>path[i]===part);
+    }) : visible;
+    const entries = selected.map(row => ({row, path: directorySegments(row.directory_path),
       versions: [String(row.product_version ?? "").trim(), ...parseStrings(row.supported_versions_json)].filter(Boolean),
     }));
     const levels: WikiOutlineIndex = new Map();
     const titles = new Intl.Collator(undefined, { numeric: true });
-    const work = [{path: [] as string[], items: entries}];
+    const work = [{path: scoped ? parentPath : [], items: entries}];
     while (work.length) {
       const {path, items} = work.pop()!;
       if (levels.has(path.join("/"))) continue;

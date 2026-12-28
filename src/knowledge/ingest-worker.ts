@@ -6,7 +6,7 @@ import type { KnowledgeStore } from "./store.js";
 import { readEngineControl, readEngineRuntime } from "./engine-config.js";
 import type { EngineModelBinding } from "./engine-model-gateway.js";
 import { importKnowledgeProductsAsync, type ProductDocumentImportOptions, type ProductDocumentImportReport } from "./knowledge-products.js";
-import { articleLabel, articleTarget, pendingWikiWork, recordChapterResult, recordWikiAttempt, restoreWikiProgress, wikiCatalog, type FailedWikiRequest } from "./wiki-plans.js";
+import { articleLabel, articleTarget, pendingWikiWork, recordChapterResult, recordWikiAttempt, restoreWikiProgress, wikiCatalog, type FailedWikiRequest, type CompletedWikiPins } from "./wiki-plans.js";
 import { listWikiTopicGenerationStatuses, WikiGenerationService, type WikiGenerationResult } from "./wiki-generation.js";
 import { ingestArtifactSet, type ArtifactIngestReport } from "./artifact-ingest.js";
 import { BackfillUnavailable, executeImageBackfill, IMAGE_BACKFILL_KIND } from "./product-image-backfill.js";
@@ -330,7 +330,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         topicGroupIds: string[]; projectId?: string; environment?: string; cursor?: number; article?: unknown;
         chapterSources?:Record<string,string[]>; completedChapters?:Record<string,string[]>; chapterParents?:Record<string,string>;
         guideKeys?:Record<string,string>; guideMembers?:Record<string,string[]>; chapterVersions?:Record<string,string>;
-        failedRequests?:Record<string,FailedWikiRequest>;
+        failedRequests?:Record<string,FailedWikiRequest>; completedPins?:Record<string,CompletedWikiPins>; catalogKey?:string;
       };
       const control = store.db.prepare("SELECT control_state,result_json FROM knowledge_ingest_jobs WHERE id=? AND status='running' AND owner_token=?").get(id, ownerToken) as { control_state?: string; result_json?: string } | undefined;
       if (!control) return ingestJobSnapshot(store, id);
@@ -361,6 +361,11 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
       let savedPlan = String(row.payload_json);
       const reconcile = (catalog:ReturnType<typeof wikiCatalog>) => {
         const outstanding = pendingWikiWork(catalog,{...payload,cursor:nextCursor});
+        payload.catalogKey = catalog.key;
+        for (const old of outstanding.stalePins) {
+          delete payload.completedPins![old];
+          delete payload.completedChapters?.[old];
+        }
         for (const old of outstanding.superseded) {
           retireFailure(old);
           delete payload.failedRequests![old];
@@ -437,7 +442,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         // call, even when that call was for an unrelated guide.
         const checkFailures = payload.failedRequests &&
           (latest.key !== catalog.key || nextCursor === payload.topicGroupIds.length);
-        if (changed || checkFailures) {
+        if (changed || checkFailures || (payload.completedPins && latest.key !== catalog.key)) {
           if (whole) payload.topicGroupIds.splice(nextCursor,0,topicGroupId);
           reconcile(latest);
           catalogKey = undefined;

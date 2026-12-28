@@ -60,7 +60,7 @@ import { matchesCatalogText, publicSourceLocation } from "../../knowledge/source
 import { enqueueCandidateInsight, getCandidateInsightJob } from "../../knowledge/candidate-worker.js";
 import { WIKI_PAGE_STATUSES } from "../../knowledge/wiki.js";
 import type { WikiRead, WikiSnapshot } from "../wiki-read.js";
-import { assertWikiWindowAccess, type ValidateWikiEngine, type WikiAccessSnapshot, WikiReadConflict, wikiReadEpoch, wikiPageVisible, wikiRevisionVisible, wikiSourcesVisible } from "../../knowledge/wiki-access.js";
+import { assertWikiWindowAccess, type WikiEngineSnapshot, type WikiAccessSnapshot, WikiReadConflict, wikiReadEpoch, wikiPageVisible, wikiRevisionVisible, wikiSourcesVisible } from "../../knowledge/wiki-access.js";
 import { WeKnoraError } from "../../knowledge/weknora.js";
 import { WeKnoraIngestor } from "../../knowledge/weknora-ingest.js";
 import {
@@ -2266,20 +2266,24 @@ export async function knowledgeRoutes(app: FastifyInstance) {
         limit: parseBoundedInt(query.limit, 50, 1, 200), offset: parseBoundedInt(query.offset, 0, 0, 1_000_000),
       };
       let access: WikiAccessSnapshot | undefined;
-      let validateEngine: ValidateWikiEngine | undefined;
+      let engine: WikiEngineSnapshot | undefined;
       const provider = wikiListService(store);
       const result = await provider.service.list(input, async merge => {
         const snapshot = await wikiRead(read.signal, store, { kind: "list", input, canProduct, merge });
         provider.assertCurrent();
         if (!("local" in snapshot)) throw new Error("Invalid Wiki list result");
         access = snapshot.access;
-        return { ...snapshot, onEngineRead: check => { validateEngine = check; } };
+        return { ...snapshot, onEngineRead: async check => {
+          const validation = await wikiRead(read.signal, store, { kind: "engine", input, canProduct, check, initial: snapshot.access });
+          if (!("engine" in validation)) throw new Error("Missing Wiki citation snapshot");
+          engine = validation.engine;
+        } };
       }, read.signal);
       read.signal.throwIfAborted();
       assertWikiActor(input, canProduct);
       provider.assertCurrent();
       if (!access) throw new Error("Missing Wiki access snapshot");
-      assertWikiWindowAccess(store, input, canProduct, result.items, access, validateEngine);
+      assertWikiWindowAccess(store, input, canProduct, result.items, access, engine);
       return reply.send(result);
     } catch (error) { if (!read.signal.aborted) return sendError(reply, error, error instanceof WikiReadConflict ? 409 : 403); }
     finally { read.dispose(); }

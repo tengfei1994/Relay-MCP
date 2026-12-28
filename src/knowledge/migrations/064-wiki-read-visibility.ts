@@ -27,6 +27,21 @@ function bumpSource(refs: string) {
     )`);
 }
 
+// A remote citation need not be present on any local Wiki page. Track the
+// engine record separately so unrelated document writes cannot invalidate it.
+function bumpEngineSources(table: string, refs: string) {
+  if (!["weknora_documents","migration_documents","documents","scope_bindings","product_classifications"].includes(table)) return "";
+  const ids = table === "weknora_documents" || table === "migration_documents"
+    ? "SELECT ref FROM changed"
+    : `SELECT id AS ref FROM knowledge_weknora_documents WHERE id IN changed UNION
+       SELECT document_id FROM knowledge_migration_documents WHERE local_document_id IN changed`;
+  return `
+    INSERT INTO knowledge_wiki_engine_source_epochs(document_id,epoch)
+      WITH changed(ref) AS (${refs})
+      SELECT DISTINCT ref,1 FROM (${ids}) WHERE ref IS NOT NULL
+      ON CONFLICT(document_id) DO UPDATE SET epoch=epoch+1;`;
+}
+
 function watch(table: string, columns: string[], invalidate: (rows: string[]) => string) {
   const changed = columns.map(col => `OLD.${col} IS NOT NEW.${col}`).join(" OR ");
   const events: [string, string[]][] = [
@@ -54,6 +69,9 @@ CREATE TABLE knowledge_wiki_read_epochs (
 ) WITHOUT ROWID;
 CREATE TABLE knowledge_wiki_read_refs (
   page_id TEXT NOT NULL, document_id TEXT NOT NULL, PRIMARY KEY(page_id,document_id)
+) WITHOUT ROWID;
+CREATE TABLE knowledge_wiki_engine_source_epochs (
+  document_id TEXT PRIMARY KEY, epoch INTEGER NOT NULL
 ) WITHOUT ROWID;
 CREATE INDEX idx_wiki_read_refs_document ON knowledge_wiki_read_refs(document_id);
 CREATE INDEX idx_wiki_read_mapped_document ON knowledge_migration_documents(local_document_id,document_id);
@@ -102,10 +120,11 @@ ${Object.entries({
   scope_bindings: ["document_id","source_project_id","updated_at"],
   migration_documents: ["document_id","local_document_id","status"],
   weknora_documents: ["id","external_document_id","project_id","environment","external_knowledge_base_id","external_chunk_ids_json","status","upstream_verified_at",
-    "product_version","topic_id","solution","module"],
+    "product_version","topic_id","solution","module","title","source_path","raw_sha256","normalized_content_sha256"],
 }).map(([table, columns]) => watch(table, columns, rows => {
   const ids = table === "weknora_documents" ? ["id","external_document_id"] : [columns[0]];
-  return bumpSource(rows.flatMap(row => ids.map(id => `SELECT ${row}.${id}`)).join(" UNION "));
+  return bumpSource(rows.flatMap(row => ids.map(id => `SELECT ${row}.${id}`)).join(" UNION ")) +
+    bumpEngineSources(table, rows.map(row => `SELECT ${row}.${columns[0]}`).join(" UNION "));
 })).join("\n")}
 `,
 };

@@ -223,8 +223,9 @@ export function backfillWikiDirectoryAssignments(store: KnowledgeStore, scope: W
   const assignments = classifyWikiDirectory(candidates);
   const key = scopeKey(scope);
   assignments.forEach((assignment) => { assignment.scopeProjectId = key.projectId; assignment.scopeEnvironment = key.environment; });
-  const written = persistAssignments(store, scope, [...assignments.values()]);
-  return { total: assignments.size, written, taxonomyVersion: WIKI_DIRECTORY_TAXONOMY_VERSION };
+  const remove = listWikiDirectoryAssignments(store, scope)
+    .map(row => row.identityKey).filter(identity => !assignments.has(identity));
+  return applyWikiDirectoryPlan(store, scope, { total: assignments.size, affected: [...assignments.values()], remove });
 }
 
 export function planWikiDirectoryAssignments(store: KnowledgeStore, scope: WikiDirectoryScope = {}) {
@@ -237,6 +238,8 @@ export function planWikiDirectoryAssignments(store: KnowledgeStore, scope: WikiD
     FROM knowledge_wiki_pages p
     LEFT JOIN knowledge_wiki_directory_assignments a
       ON a.scope_project_id=? AND a.scope_environment=? AND a.page_id=p.id AND a.taxonomy_version=?
+      AND a.identity_key=CASE WHEN NULLIF(TRIM(p.topic_group_id),'') IS NULL THEN 'page:'||p.id
+        WHEN p.project_id IS NULL THEN 'topic:'||TRIM(p.topic_group_id) ELSE 'project-topic:'||TRIM(p.topic_group_id) END
     WHERE p.id NOT LIKE 'engine-wiki:%' AND ${where.sql}`).get(
     key.projectId, key.environment, key.projectId, key.environment, WIKI_DIRECTORY_TAXONOMY_VERSION, ...where.params,
   ) as { total: number; ready: number; stored: number };

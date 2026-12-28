@@ -1,6 +1,5 @@
 import type { KnowledgeStore } from "./store.js";
-import type { ValidateWikiEngine } from "./wiki-access.js";
-import { EngineWikiError, EngineWikiService, type EngineWikiPage } from "./engine-wiki.js";
+import { EngineWikiError, EngineWikiService, type EngineWikiPage, type EngineListCheck } from "./engine-wiki.js";
 import { WikiService } from "./wiki.js";
 import type { WikiPage, WikiPageListQuery, WikiPageListResult, WikiPageRevision } from "./wiki.js";
 import { canonicalWikiRow, wikiCanonicalKey } from "./wiki-identity.js";
@@ -70,7 +69,7 @@ export class ActiveWikiService {
   async list(input: ScopedListInput, readLocal?: (merge: boolean) => Promise<{
     local: WikiPageListResult;
     visiblePageIds: string[];
-    onEngineRead?: (validate: ValidateWikiEngine) => void;
+    onEngineRead?: (check: EngineListCheck) => Promise<void>;
   }>, signal?: AbortSignal): Promise<WikiPageListResult> {
     signal?.throwIfAborted();
     const localInput = this.localListInput(input);
@@ -156,8 +155,11 @@ export class ActiveWikiService {
       if (String(canonicalWikiRow([existingRow, itemRow], itemRow).id) === item.id) byIdentity.set(key, item);
     }
     const canonical = [...byIdentity.values()].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || right.id.localeCompare(left.id));
-    snapshot?.onEngineRead?.((canProduct, access) =>
-      this.engine!.assertListSources(canonical.filter(item => this.isEngineId(item.id)), canProduct, access));
+    if (snapshot?.onEngineRead) {
+      const retained = canonical.filter(item => this.isEngineId(item.id));
+      if (retained.length) await snapshot.onEngineRead(this.engine.listSourceCheck(retained));
+      signal?.throwIfAborted();
+    }
     return { items: canonical.slice(offset, offset + limit), total: canonical.length, limit, offset };
   }
   async get(input: PageInput): Promise<WikiPage | EngineWikiPage> {

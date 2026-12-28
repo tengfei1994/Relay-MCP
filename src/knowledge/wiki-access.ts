@@ -95,11 +95,16 @@ export function wikiAccessSnapshot(store: KnowledgeStore, input: WikiPageListQue
 }
 export type WikiAccessSnapshot = ReturnType<typeof wikiAccessSnapshot>;
 
-export type ValidateWikiEngine = (canProduct: boolean, access: WikiAccessSnapshot) => void;
+export type WikiEngineSnapshot = { ids: string; epoch: number };
+
+export function wikiEngineSourceEpoch(store: KnowledgeStore, ids: string): number {
+  return Number(store.db.prepare(`SELECT COALESCE(SUM(epoch),0) FROM knowledge_wiki_engine_source_epochs
+    WHERE document_id IN (SELECT value FROM json_each(?))`).pluck().get(ids));
+}
 
 /** Validate the outline epoch and all retained remote dependencies, then
  * check the returned window against current page and source permissions. */
-export function assertWikiWindowAccess(store: KnowledgeStore, input: WikiPageListQuery, canProduct: boolean, items: WikiPageSummary[], snapshot: WikiAccessSnapshot, validateEngine?: ValidateWikiEngine) {
+export function assertWikiWindowAccess(store: KnowledgeStore, input: WikiPageListQuery, canProduct: boolean, items: WikiPageSummary[], snapshot: WikiAccessSnapshot, engine?: WikiEngineSnapshot) {
   const { projectId, environment } = input;
   store.db.transaction(() => {
     const current = wikiAccessSnapshot(store, input, canProduct);
@@ -107,7 +112,8 @@ export function assertWikiWindowAccess(store: KnowledgeStore, input: WikiPageLis
         (snapshot.projectReview && !current.projectReview)) throw new Error("Wiki draft access changed");
     if (snapshot.epoch !== current.epoch)
       throw new WikiReadConflict("Wiki visibility changed. Refresh the page.");
-    validateEngine?.(canProduct, current);
+    if (engine && engine.epoch !== wikiEngineSourceEpoch(store, engine.ids))
+      throw new WikiReadConflict("Wiki citations changed. Refresh the page.");
     if (!items.length) return;
     const rows = store.db.prepare(`SELECT id,project_id,environment,status,current_revision,source_refs_json
       FROM knowledge_wiki_pages WHERE id IN (SELECT value FROM json_each(?))`)

@@ -8,6 +8,7 @@ export function removeWikiReadMigration(store: KnowledgeStore) {
   for (const trigger of triggers) store.db.exec(`DROP TRIGGER "${trigger}"`);
   store.db.exec(`
     DROP TABLE knowledge_wiki_read_epochs;
+    DROP TABLE knowledge_wiki_engine_source_epochs;
     DROP TABLE knowledge_wiki_read_refs;
     DROP INDEX idx_wiki_read_mapped_document;
     DELETE FROM schema_migrations WHERE version='064-wiki-read-visibility';

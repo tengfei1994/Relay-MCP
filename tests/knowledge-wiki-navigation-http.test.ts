@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 
-test('Wiki key resolution and ID deep links enforce exact current project/environment and ACL',async()=>{
+test('Wiki key resolution and ID deep links enforce exact current project/environment and ACL',async t=>{
  const root=mkdtempSync(join(tmpdir(),'wiki-navigation-http-'));
  const previous={DB_PATH:process.env.DB_PATH,KNOWLEDGE_DB_PATH:process.env.KNOWLEDGE_DB_PATH,KNOWLEDGE_ENGINE_HOME:process.env.KNOWLEDGE_ENGINE_HOME,WEKNORA_BASE_URL:process.env.WEKNORA_BASE_URL,WEKNORA_KNOWLEDGE_BASE_ID:process.env.WEKNORA_KNOWLEDGE_BASE_ID};
  process.env.DB_PATH=join(root,'app.db');process.env.KNOWLEDGE_DB_PATH=join(root,'knowledge.db');
@@ -155,6 +155,23 @@ test('Wiki key resolution and ID deep links enforce exact current project/enviro
   assert.equal(allowed.statusCode,200,allowed.body);
   assert.equal(allowed.json().total,1);
   assert.deepEqual(allowed.json().items,[]);
+  // Interleave a source change after bulk worker validation. Only the
+  // lightweight source epoch query should be prepared on the HTTP thread.
+  const prepare = store.db.prepare.bind(store.db);
+  const main = t.mock.method(store.db,"prepare",(sql:string)=>{
+    if (sql.includes("FROM knowledge_wiki_engine_source_epochs"))
+      store.db.exec("UPDATE knowledge_weknora_documents SET external_document_id='other-ref' WHERE id='remote-doc'");
+    return prepare(sql);
+  });
+  try {
+    const lateChange=await app.inject(emptyWindow);
+    assert.equal(lateChange.statusCode,409,lateChange.body);
+    assert.equal(lateChange.json().total,undefined);
+    assert.ok(!main.mock.calls.some(call=>String(call.arguments[0]).includes("w.external_chunk_ids_json")));
+  } finally {
+    main.mock.restore();
+    store.db.exec("UPDATE knowledge_weknora_documents SET external_document_id='remote-ref' WHERE id='remote-doc'");
+  }
   const previousRequest = manager.request;
   manager.request=async()=>{
     process.env.WEKNORA_KNOWLEDGE_BASE_ID="different-kb";

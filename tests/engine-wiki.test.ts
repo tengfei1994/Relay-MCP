@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createKnowledgeStore, type KnowledgeStore } from "../src/knowledge/store.ts";
 import { ActiveWikiService } from "../src/knowledge/active-wiki.ts";
-import { EngineWikiService, type EngineWikiTransport } from "../src/knowledge/engine-wiki.ts";
+import { assertEngineListSources, EngineWikiService, type EngineWikiTransport } from "../src/knowledge/engine-wiki.ts";
 import { WikiService } from "../src/knowledge/wiki.ts";
 
 const NOW = "2026-10-25T00:00:00.000Z";
@@ -356,11 +356,11 @@ test("final validation reads a shared chunk catalog once and checks every page s
   store.db.prepare("UPDATE knowledge_weknora_documents SET external_chunk_ids_json=? WHERE id='doc-1'").run(chunks);
   const parse = t.mock.method(JSON, "parse");
   try {
-    wiki.assertListSources(pages, true, access);
+    assertEngineListSources(store, wiki.listSourceCheck(pages), true, access);
     assert.equal(parse.mock.calls.filter(call => call.arguments[0] === chunks).length, 1);
   } finally { parse.mock.restore(); }
   pages[249].environment = "foreign";
-  assert.throws(() => wiki.assertListSources(pages, true, access), /authorized scope/);
+  assert.throws(() => assertEngineListSources(store, wiki.listSourceCheck(pages), true, access), /authorized scope/);
 }));
 
 test("cancelling a reviewer list during discovery stops the upstream read and leaves no draft", () => fixture(async ({ store, remote }) => {
@@ -430,6 +430,28 @@ test("generated Wiki slugs converge to one canonical topic while retaining dupli
   await assert.rejects(wiki.publish({ actorId: 7, id: duplicate.id, projectId: "p1", reason: "Must stay draft" }), /duplicate|canonical/i);
   assert.equal((store.db.prepare("SELECT COUNT(*) n FROM knowledge_audit WHERE action='wiki.discover_duplicate'").get() as { n: number }).n, 1);
   assert.equal(remote.calls.filter(call => call.method === "POST").length, 0);
+}));
+
+test("aborted canonical reads during duplicate discovery leave no new draft, audit or source", () => fixture(async ({ store, wiki, remote }) => {
+  document(store);
+  document(store, {id:"doc-2"});
+  store.db.exec("UPDATE knowledge_weknora_documents SET topic_id='shared'");
+  generated(remote, "first", ["doc-1"]);
+  const page = await wiki.adopt({actorId:7, projectId:"p1", slug:"first", reason:"Create canonical"});
+  generated(remote, "second", ["doc-2"]);
+  const controller = new AbortController();
+  const service = new EngineWikiService(store, {knowledgeBaseId: KB, request: async (method, path, body, signal) => {
+    const result = await remote.request(method, path, body);
+    if (path.endsWith("/pages/first")) {
+      assert.equal(signal, controller.signal);
+      controller.abort();
+    }
+    return result;
+  }}, () => new Date(NOW));
+  await assert.rejects(service.list({actorId:7, projectId:"p1", signal:controller.signal}), {name:"AbortError"});
+  assert.equal(store.db.prepare("SELECT COUNT(*) FROM knowledge_wiki_pages").pluck().get(), 1);
+  assert.equal(store.db.prepare("SELECT COUNT(*) FROM knowledge_audit WHERE action='wiki.discover_duplicate'").pluck().get(), 0);
+  assert.equal(store.db.prepare("SELECT source_refs_json FROM knowledge_wiki_pages WHERE id=?").pluck().get(page.id), '["doc-1"]');
 }));
 
 test("generated Wiki fallback identity keeps distinct upstream slugs separate", () => fixture(async ({ store, wiki, remote }) => {

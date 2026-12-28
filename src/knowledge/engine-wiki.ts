@@ -56,6 +56,100 @@ function reason(value: string): string {
   return text.slice(0, 2000);
 }
 
+type CheckedCitation = Pick<WikiCitation, "documentId" | "chunkIds"> & { origin?: string };
+export type EngineListCheck = {
+  knowledgeBaseId: string;
+  items: Array<Scope & Pick<WikiPage, "sourceRefs" | "status"> & { citations: CheckedCitation[] }>;
+};
+
+function engineScope(row: Row): Scope {
+  return { projectId: optional(row.project_id), environment: optional(row.environment), productVersion: optional(row.product_version), topicId: optional(row.topic_id), solution: optional(row.solution), module: optional(row.module) };
+}
+function globalScope(scope: Scope): boolean { return !scope.projectId && !scope.environment; }
+function checkSource(row: Row | undefined, knowledgeBaseId: string): Row {
+  if (!row || row.status !== "published" || !optional(row.upstream_verified_at) ||
+      row.external_knowledge_base_id !== knowledgeBaseId ||
+      (row.project_id != null && !optional(row.project_id)) || (row.environment != null && !optional(row.environment)) ||
+      (!optional(row.project_id) && Boolean(optional(row.environment)))) {
+    throw new WikiSourceError("Wiki source citation is unknown, unpublished or outside the authorized scope");
+  }
+  return row;
+}
+function checkSourceScope(sourceScope: Scope, scope: Scope): void {
+  if ((!globalScope(sourceScope) && (sourceScope.projectId !== scope.projectId || sourceScope.environment !== scope.environment)) ||
+      (["productVersion", "topicId", "solution", "module"] as const).some(key => scope[key] && sourceScope[key] !== scope[key])) {
+    throw new WikiSourceError("Wiki source citation is outside the authorized scope");
+  }
+}
+/** Remote pages can add citations absent from the local Wiki mapping.
+ * Revalidate even off-window sources that contributed to a merged total. */
+export function assertEngineListSources(store: KnowledgeStore, { knowledgeBaseId, items }: EngineListCheck, canProduct: boolean, access: WikiAccessSnapshot): string[] {
+  // Keep references to existing citations. Never retain the entire chunk
+  // catalog for every document contributing to a merged total.
+  const used = new Map<string, { scopes: Scope[]; citations: CheckedCitation[] }>();
+  for (const item of items) {
+    if (item.status !== "published" && !(item.projectId ? access.projectReview : access.globalReview))
+      throw new Error("Wiki page is not published");
+    const refs = new Set(item.sourceRefs);
+    for (const id of refs) {
+      if (!used.has(id)) used.set(id, { scopes: [], citations: [] });
+      used.get(id)!.scopes.push(item);
+    }
+    for (const citation of item.citations ?? []) {
+      if (!refs.has(citation.documentId)) throw new WikiSourceError("Wiki source citation changed");
+      used.get(citation.documentId)!.citations.push(citation);
+    }
+  }
+  if (!used.size) return [];
+  const query = store.db.prepare(`SELECT w.id,w.status,w.upstream_verified_at,w.external_knowledge_base_id,
+    w.external_document_id,w.title,w.source_path,w.raw_sha256,w.normalized_content_sha256,
+    w.project_id,w.environment,w.product_version,w.topic_id,w.solution,w.module,c.classification,
+    CASE WHEN w.id IN (SELECT value FROM json_each(?)) THEN w.external_chunk_ids_json END AS chunks,
+    CASE WHEN d.id IS NULL THEN 'approved' ELSE d.lifecycle END AS lifecycle,
+    CASE WHEN d.id IS NULL THEN w.project_id ELSE COALESCE(d.project_id,
+      (SELECT s.source_project_id FROM knowledge_scope_bindings s WHERE s.document_id=d.id
+        AND s.source_project_id IS NOT NULL ORDER BY s.updated_at DESC LIMIT 1)) END AS source_project_id
+    FROM knowledge_weknora_documents w
+    LEFT JOIN knowledge_documents d ON d.id=COALESCE(
+      (SELECT id FROM knowledge_documents WHERE id=w.id AND kind='product_document'),
+      (SELECT m.local_document_id FROM knowledge_migration_documents m
+        JOIN knowledge_documents mapped ON mapped.id=m.local_document_id
+        WHERE m.document_id=w.id ORDER BY (m.status='published') DESC LIMIT 1))
+    LEFT JOIN knowledge_product_classifications c ON c.document_id=COALESCE(d.id,w.id)
+    WHERE w.id IN (SELECT value FROM json_each(?))`);
+  // One prepared statement, bounded parameter batches and one live source
+  // row at a time. Only fetch chunk catalogs when a chunk was cited.
+  const ids = [...used.keys()];
+  for (let start = 0; start < ids.length; start += 128) {
+    const batch = ids.slice(start, start + 128);
+    const withChunks = batch.filter(id => used.get(id)!.citations.some(c => c.chunkIds.length));
+    let count = 0;
+    for (const value of query.iterate(JSON.stringify(withChunks), JSON.stringify(batch))) {
+      const row = checkSource(value as Row, knowledgeBaseId);
+      const { scopes, citations } = used.get(String(row.id))!;
+      const sourceScope = engineScope(row);
+      const visible = { project_id: row.source_project_id, lifecycle: row.lifecycle, classification: row.classification };
+      for (const scope of scopes) {
+        checkSourceScope(sourceScope, scope);
+        if (!wikiSourceVisible(visible, scope.projectId, canProduct)) throw new WikiSourceError("Wiki source access changed");
+      }
+      const origin = citationOrigin(row);
+      const required = new Set<string>();
+      for (const citation of citations) {
+        if (citation.origin !== origin) throw new WikiSourceError("Wiki source citation changed");
+        for (const chunk of citation.chunkIds) required.add(chunk);
+      }
+      if (required.size) {
+        for (const chunk of storedStrings(row.chunks)) required.delete(chunk);
+        if (required.size) throw new WikiSourceError("Wiki chunk citation changed");
+      }
+      count++;
+    }
+    if (count !== batch.length) throw new WikiSourceError("Wiki source citation changed");
+  }
+  return ids;
+}
+
 /**
  * Upstream owns page content and revision history. Existing Wiki rows hold only
  * Relay identity, scope, publication and audit metadata; their body stays empty.
@@ -87,14 +181,10 @@ export class EngineWikiService {
     signal?.throwIfAborted();
     return object(result);
   }
-  private scope(row: Row): Scope {
-    return { projectId: optional(row.project_id), environment: optional(row.environment), productVersion: optional(row.product_version), topicId: optional(row.topic_id), solution: optional(row.solution), module: optional(row.module) };
-  }
-  private global(scope: Scope): boolean { return !scope.projectId && !scope.environment; }
   private inContext(scope: Scope, context: Pick<Scope, "projectId" | "environment">): boolean {
     const projectId = optional(context.projectId), environment = optional(context.environment);
-    if (!projectId) return this.global(scope) && !environment;
-    return this.global(scope) || (scope.environment === environment && scope.projectId === projectId);
+    if (!projectId) return globalScope(scope) && !environment;
+    return globalScope(scope) || (scope.environment === environment && scope.projectId === projectId);
   }
   private canRead(actorId: number, projectId?: string): boolean {
     return projectId ? this.store.canRead(actorId, projectId) : true;
@@ -113,7 +203,7 @@ export class EngineWikiService {
   private load(input: PageInput, write = false): Row {
     const row = this.store.db.prepare("SELECT * FROM knowledge_wiki_pages WHERE id=?").get(input.id) as Row | undefined;
     if (!row || !String(row.id).startsWith(this.prefix)) throw new Error("Engine Wiki page not found; local pages require explicit migration");
-    const scope = this.scope(row);
+    const scope = engineScope(row);
     const strictScope = input.isAdmin !== undefined;
     const context = strictScope ? input : { projectId: input.projectId ?? scope.projectId, environment: input.environment ?? scope.environment };
     if (!this.canRead(input.actorId, scope.projectId) || !this.inContext(scope, context) ||
@@ -132,100 +222,29 @@ export class EngineWikiService {
     return String(canonical.id) === String(row.id) ? undefined : String(canonical.id);
   }
 
-  private checkSource(row: Row | undefined): Row {
-    if (!row || row.status !== "published" || !optional(row.upstream_verified_at) ||
-        row.external_knowledge_base_id !== this.options.knowledgeBaseId ||
-        (row.project_id != null && !optional(row.project_id)) || (row.environment != null && !optional(row.environment)) ||
-        (!optional(row.project_id) && Boolean(optional(row.environment)))) {
-      throw new WikiSourceError("Wiki source citation is unknown, unpublished or outside the authorized scope");
-    }
-    return row;
-  }
-  private checkSourceScope(sourceScope: Scope, scope: Scope): void {
-    if ((!this.global(sourceScope) && (sourceScope.projectId !== scope.projectId || sourceScope.environment !== scope.environment)) ||
-        (["productVersion", "topicId", "solution", "module"] as const).some(key => scope[key] && sourceScope[key] !== scope[key])) {
-      throw new WikiSourceError("Wiki source citation is outside the authorized scope");
-    }
-  }
   private sourceRows(refs: string[], external = false): Source[] {
     return [...new Set(refs)].map(ref => {
       const identity = external ? ref.split("|", 1)[0] : ref;
       const column = external ? "external_document_id" : "id";
-      const row = this.checkSource(this.store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE " + column + "=?").get(identity) as Row | undefined);
+      const row = checkSource(this.store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE " + column + "=?").get(identity) as Row | undefined, this.options.knowledgeBaseId);
       return { row, chunks: storedStrings(row.external_chunk_ids_json) };
     });
   }
   private sources(refs: string[], scope: Scope, external = false): Source[] {
     const sources = this.sourceRows(refs, external);
-    for (const source of sources) this.checkSourceScope(this.scope(source.row), scope);
+    for (const source of sources) checkSourceScope(engineScope(source.row), scope);
     return sources;
   }
-  /** Remote pages can add citations absent from the local Wiki mapping.
-   * Revalidate even off-window sources that contributed to a merged total. */
-  assertListSources(items: Array<Pick<WikiPage, "sourceRefs" | "status" | "citations"> & Scope>, canProduct: boolean, access: WikiAccessSnapshot): void {
-    // Keep references to existing citations. Never retain the entire chunk
-    // catalog for every document contributing to a merged total.
-    const used = new Map<string, { scopes: Scope[]; citations: WikiCitation[] }>();
-    for (const item of items) {
-      if (item.status !== "published" && !(item.projectId ? access.projectReview : access.globalReview))
-        throw new Error("Wiki page is not published");
-      const refs = new Set(item.sourceRefs);
-      for (const id of refs) {
-        if (!used.has(id)) used.set(id, { scopes: [], citations: [] });
-        used.get(id)!.scopes.push(item);
-      }
-      for (const citation of item.citations ?? []) {
-        if (!refs.has(citation.documentId)) throw new WikiSourceError("Wiki source citation changed");
-        used.get(citation.documentId)!.citations.push(citation);
-      }
-    }
-    if (!used.size) return;
-    const query = this.store.db.prepare(`SELECT w.id,w.status,w.upstream_verified_at,w.external_knowledge_base_id,
-      w.external_document_id,w.title,w.source_path,w.raw_sha256,w.normalized_content_sha256,
-      w.project_id,w.environment,w.product_version,w.topic_id,w.solution,w.module,c.classification,
-      CASE WHEN w.id IN (SELECT value FROM json_each(?)) THEN w.external_chunk_ids_json END AS chunks,
-      CASE WHEN d.id IS NULL THEN 'approved' ELSE d.lifecycle END AS lifecycle,
-      CASE WHEN d.id IS NULL THEN w.project_id ELSE COALESCE(d.project_id,
-        (SELECT s.source_project_id FROM knowledge_scope_bindings s WHERE s.document_id=d.id
-          AND s.source_project_id IS NOT NULL ORDER BY s.updated_at DESC LIMIT 1)) END AS source_project_id
-      FROM knowledge_weknora_documents w
-      LEFT JOIN knowledge_documents d ON d.id=COALESCE(
-        (SELECT id FROM knowledge_documents WHERE id=w.id AND kind='product_document'),
-        (SELECT m.local_document_id FROM knowledge_migration_documents m
-          JOIN knowledge_documents mapped ON mapped.id=m.local_document_id
-          WHERE m.document_id=w.id ORDER BY (m.status='published') DESC LIMIT 1))
-      LEFT JOIN knowledge_product_classifications c ON c.document_id=COALESCE(d.id,w.id)
-      WHERE w.id IN (SELECT value FROM json_each(?))`);
-    // One prepared statement, bounded parameter batches and one live source
-    // row at a time. Only fetch chunk catalogs when a chunk was cited.
-    const ids = [...used.keys()];
-    for (let start = 0; start < ids.length; start += 128) {
-      const batch = ids.slice(start, start + 128);
-      const withChunks = batch.filter(id => used.get(id)!.citations.some(c => c.chunkIds.length));
-      let count = 0;
-      for (const value of query.iterate(JSON.stringify(withChunks), JSON.stringify(batch))) {
-        const row = this.checkSource(value as Row);
-        const { scopes, citations } = used.get(String(row.id))!;
-        const sourceScope = this.scope(row);
-        const visible = { project_id: row.source_project_id, lifecycle: row.lifecycle, classification: row.classification };
-        for (const scope of scopes) {
-          this.checkSourceScope(sourceScope, scope);
-          if (!wikiSourceVisible(visible, scope.projectId, canProduct)) throw new WikiSourceError("Wiki source access changed");
-        }
-        const origin = citationOrigin(row);
-        const required = new Set<string>();
-        for (const citation of citations) {
-          if (this.citationOrigins.get(citation) !== origin) throw new WikiSourceError("Wiki source citation changed");
-          for (const chunk of citation.chunkIds) required.add(chunk);
-        }
-        if (required.size) {
-          for (const chunk of storedStrings(row.chunks)) required.delete(chunk);
-          if (required.size) throw new WikiSourceError("Wiki chunk citation changed");
-        }
-        count++;
-      }
-      if (count !== batch.length) throw new WikiSourceError("Wiki source citation changed");
-    }
+  /** Serialize only the source bindings required by the read worker. */
+  listSourceCheck(items: Array<Pick<WikiPage, "sourceRefs" | "status" | "citations"> & Scope>): EngineListCheck {
+    return { knowledgeBaseId: this.options.knowledgeBaseId, items: items.map(item => ({
+      projectId: item.projectId, environment: item.environment, productVersion: item.productVersion,
+      topicId: item.topicId, solution: item.solution, module: item.module,
+      status: item.status, sourceRefs: item.sourceRefs,
+      citations: (item.citations ?? []).map(citation => ({
+        documentId: citation.documentId, chunkIds: citation.chunkIds, origin: this.citationOrigins.get(citation),
+      })),
+    })) };
   }
   private hydrate(row: Row, remote: Row, actorId: number, isAdmin = false): EngineWikiPage {
     const current = this.store.db.prepare("SELECT * FROM knowledge_wiki_pages WHERE id=?").get(row.id) as Row | undefined;
@@ -238,7 +257,7 @@ export class EngineWikiService {
     if (remote.slug !== this.slug(row) || (remote.knowledge_base_id !== undefined && remote.knowledge_base_id !== this.options.knowledgeBaseId) ||
         typeof remote.title !== "string" || typeof remote.content !== "string") throw new EngineWikiError("invalid_response", "Knowledge engine returned a mismatched Wiki page");
     const currentRevision = version(remote.version);
-    const scope = this.scope(row);
+    const scope = engineScope(row);
     const sources = [...this.sources(storedStrings(row.source_refs_json), scope), ...this.sources(strings(remote.source_refs), scope, true)];
     const byId = new Map(sources.map(source => [String(source.row.id), source]));
     const knownChunks = new Set([...byId.values()].flatMap(source => source.chunks));
@@ -327,11 +346,11 @@ export class EngineWikiService {
     if (!refs.length || refs.length > 100) throw new WikiSourceError("Generated Wiki requires bounded, verified source citations");
     this.assertReviewer(input.actorId, input.projectId, input.isAdmin);
     const sources = this.sourceRows(refs, true);
-    const scoped = sources.map(source => this.scope(source.row)).filter(scope => !this.global(scope));
+    const scoped = sources.map(source => engineScope(source.row)).filter(scope => !globalScope(scope));
     const scopes = new Map(scoped.map(scope => [JSON.stringify([scope.projectId ?? null, scope.environment ?? null]), scope]));
     if (scopes.size > 1) throw new WikiSourceError("Generated Wiki source citations span multiple project or environment scopes");
     const sourceScope = [...scopes.values()][0] ?? {};
-    if ((!this.global(sourceScope) && ((input.projectId && sourceScope.projectId !== input.projectId) ||
+    if ((!globalScope(sourceScope) && ((input.projectId && sourceScope.projectId !== input.projectId) ||
           (input.environment && sourceScope.environment !== input.environment))) ||
         (fromList && !this.inContext(sourceScope, input)) || !this.reviewer(input.actorId, sourceScope.projectId, input.isAdmin)) {
       throw new WikiSourceError("Generated Wiki source citations are outside the authorized review scope");
@@ -350,32 +369,40 @@ export class EngineWikiService {
       topic_id: binding.topicId ?? null, solution: binding.solution ?? null, module: binding.module ?? null,
       source_refs_json: JSON.stringify([...new Set(sources.map(source => String(source.row.id)))]),
       current_revision: remote.version, created_by: input.actorId, created_at: now, updated_at: now };
-    const existingTopics = this.engineRows().filter(candidate => canonicalWikiRow([candidate, row], candidate).id === candidate.id);
-    const canonical = existingTopics.length ? canonicalWikiRow(existingTopics, row) : row;
+    const canonical = canonicalWikiRow(this.engineRows(), row);
     const duplicateOf = String(canonical.id) === id ? undefined : String(canonical.id);
-    const page = this.hydrate(row, remote, input.actorId, input.isAdmin);
+    // Complete the last cancellable read before persisting a discovered draft
+    // or adding its references to a canonical page.
+    const canonicalRemote = duplicateOf ? await this.readRemote(canonical, input.signal) : undefined;
     input.signal?.throwIfAborted();
-    this.store.db.transaction(() => {
-      const present = this.store.db.prepare("SELECT id FROM knowledge_wiki_pages WHERE id=?").get(id);
-      if (present) return;
+    return this.store.db.transaction(() => {
+      input.signal?.throwIfAborted();
+      this.assertReviewer(input.actorId, input.projectId, input.isAdmin);
+      this.assertReviewer(input.actorId, binding.projectId, input.isAdmin);
+      const present = this.store.db.prepare("SELECT id FROM knowledge_wiki_pages WHERE id=? OR (external_slug=? AND id LIKE ?)").get(id, slug, this.prefix + "%");
+      const current = canonicalWikiRow(this.engineRows(), row);
+      const resolved = this.sources(refs, binding, true);
+      if (present || current.id !== canonical.id || this.slug(current) !== this.slug(canonical) ||
+          current.source_refs_json !== canonical.source_refs_json || current.current_revision !== canonical.current_revision ||
+          current.status !== canonical.status || resolved.some(({ row: live }, i) =>
+            live.id !== sources[i].row.id || citationOrigin(live) !== citationOrigin(sources[i].row) ||
+            live.project_id !== sources[i].row.project_id || live.environment !== sources[i].row.environment ||
+            live.solution !== sources[i].row.solution || live.module !== sources[i].row.module)) {
+        throw new EngineWikiError("conflict", "Wiki discovery changed concurrently; reload and retry");
+      }
+      const page = this.hydrate(row, remote, input.actorId, input.isAdmin);
       this.store.db.prepare("INSERT INTO knowledge_wiki_pages(id,page_key,title,body,status,project_id,environment,product_version,topic_id,solution,module,source_refs_json,current_revision,created_by,created_at,updated_at,external_slug) VALUES (?,?,?,'','draft',?,?,?,?,?,?,?,?,?,?,?,?)")
         .run(id, row.page_key, page.title, row.project_id, row.environment, row.product_version, row.topic_id, row.solution, row.module,
           JSON.stringify(page.sourceRefs), page.currentRevision, input.actorId, now, now, slug);
       this.store.db.prepare("INSERT OR IGNORE INTO knowledge_wiki_revision_sources(page_id,revision,source_refs_json) VALUES (?,?,?)").run(page.id,page.currentRevision,JSON.stringify(page.sourceRefs));
       this.audit(input.actorId, row, duplicateOf ? "wiki.discover_duplicate" : "wiki.discover", changeReason, page.currentRevision,
         duplicateOf ? { canonicalId: duplicateOf } : {});
-      if (duplicateOf) {
-        const existing = this.store.db.prepare("SELECT source_refs_json FROM knowledge_wiki_pages WHERE id=?").get(duplicateOf) as Row | undefined;
-        if (existing) {
-          const refs = [...new Set([...storedStrings(existing.source_refs_json), ...page.sourceRefs])];
-          this.store.db.prepare("UPDATE knowledge_wiki_pages SET source_refs_json=?,updated_at=? WHERE id=?").run(JSON.stringify(refs), now, duplicateOf);
-        }
-      }
-    })();
-    if (!duplicateOf) return page;
-    const canonicalRow = this.store.db.prepare("SELECT * FROM knowledge_wiki_pages WHERE id=?").get(duplicateOf) as Row | undefined;
-    if (!canonicalRow) throw new Error("Canonical Wiki page disappeared during adoption");
-    return this.hydrate(canonicalRow, await this.readRemote(canonicalRow, input.signal), input.actorId, input.isAdmin);
+      if (!duplicateOf || !canonicalRemote) return page;
+      const combined = [...new Set([...storedStrings(current.source_refs_json), ...page.sourceRefs])];
+      this.store.db.prepare("UPDATE knowledge_wiki_pages SET source_refs_json=?,updated_at=? WHERE id=?").run(JSON.stringify(combined), now, duplicateOf);
+      // A validation failure rolls back the draft, audit and combined references.
+      return this.hydrate(current, canonicalRemote, input.actorId, input.isAdmin);
+    }).immediate();
   }
 
   async edit(input: ChangeInput & { title?: string; body?: string }): Promise<EngineWikiPage> {
@@ -402,7 +429,7 @@ export class EngineWikiService {
     for (const key of ["status", "current_revision", "source_refs_json", "project_id", "environment", "product_version", "topic_id", "solution", "module", "external_slug", "updated_at"] as const) {
       if ((current[key] ?? null) !== (expected[key] ?? null)) throw new EngineWikiError("conflict", "Wiki review state changed concurrently; reload and retry");
     }
-    this.sources(page.sourceRefs, this.scope(current));
+    this.sources(page.sourceRefs, engineScope(current));
     return current;
   }
   private recordChange(input: ChangeInput, row: Row, page: EngineWikiPage, action: string, changeReason: string, extra: Row = {}): void {
@@ -512,7 +539,7 @@ export class EngineWikiService {
     const candidates = this.store.db.prepare("SELECT rowid AS __wiki_rowid,* FROM knowledge_wiki_pages WHERE id LIKE ?").all(this.prefix + "%") as Row[];
     const knownSlugs = new Set(candidates.map(row => this.slug(row)));
     const bySlug = new Map(candidates.filter(row => {
-      const scope = this.scope(row);
+      const scope = engineScope(row);
       return (!input.visiblePageIds || input.visiblePageIds.includes(String(row.id))) && isCanonicalWikiRow(candidates, row) && this.canRead(input.actorId, scope.projectId) && this.inContext(scope, input) &&
         (!input.status || row.status === input.status) && (this.reviewer(input.actorId, scope.projectId, input.isAdmin) || row.status === "published") &&
         (["productVersion", "topicId", "solution", "module"] as const).every(key => !input[key] || scope[key] === input[key]);
@@ -531,9 +558,10 @@ export class EngineWikiService {
       for (const value of result.pages) {
         const remote = object(value);
         let row = bySlug.get(String(remote.slug));
+        let discovered: EngineWikiPage | undefined;
         if (!row && !input.visiblePageIds && !knownSlugs.has(String(remote.slug)) && this.reviewer(input.actorId, input.projectId, input.isAdmin)) {
           try {
-            const discovered = await this.adoptFromEngine({ actorId: input.actorId, isAdmin: input.isAdmin, slug: String(remote.slug), projectId: input.projectId, environment: input.environment,
+            discovered = await this.adoptFromEngine({ actorId: input.actorId, isAdmin: input.isAdmin, slug: String(remote.slug), projectId: input.projectId, environment: input.environment,
               productVersion: input.productVersion, topicId: input.topicId, solution: input.solution, module: input.module,
               signal: input.signal, reason: "Discovered source-verified engine Wiki draft" }, true);
             input.signal?.throwIfAborted();
@@ -544,7 +572,7 @@ export class EngineWikiService {
         if (!row) continue;
         if (!this.canRead(input.actorId, input.projectId)) throw new Error("Knowledge access denied");
         if (seenCanonical.has(String(row.id))) continue;
-        const hydrated = this.hydrate(row, this.slug(row) === String(remote.slug) ? remote : await this.readRemote(row, input.signal), input.actorId, input.isAdmin);
+        const hydrated = discovered ?? this.hydrate(row, this.slug(row) === String(remote.slug) ? remote : await this.readRemote(row, input.signal), input.actorId, input.isAdmin);
         if (input.status && hydrated.status !== input.status) continue;
         seenCanonical.add(String(row.id));
         const { body: _body, ...summary } = hydrated;

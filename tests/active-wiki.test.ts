@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ActiveWikiService } from "../src/knowledge/active-wiki.ts";
-import { EngineWikiError, EngineWikiService } from "../src/knowledge/engine-wiki.ts";
+import { assertEngineListSources, EngineWikiError, EngineWikiService } from "../src/knowledge/engine-wiki.ts";
 import { WikiService, type WikiPageListQuery, type WikiPageListResult, type WikiPageSummary } from "../src/knowledge/wiki.ts";
 import { createKnowledgeStore, type KnowledgeStore } from "../src/knowledge/store.ts";
 
@@ -72,11 +72,11 @@ test("HTTP final validation covers only retained engine pages, even outside the 
   const local = page("local", { topicId:"shared", createdAt:"2025-01-01" });
   const remote = [page("engine-wiki:duplicate", { topicId:"shared" }), page("engine-wiki:retained", { topicId:"other" })];
   let checked: string[] = [];
-  const engine = { ...provider(remote), assertListSources(items: WikiPageSummary[]) { checked = items.map(item => item.id); } };
+  const engine = { ...provider(remote), listSourceCheck(items: WikiPageSummary[]) { return { items }; } };
   const service = new ActiveWikiService({} as KnowledgeStore, provider([]) as unknown as WikiService, engine as unknown as EngineWikiService);
   const result = await service.list({actorId:7, projectId:"project-1", offset:10}, async () => ({
     local:{items:[local], total:1, limit:1, offset:0}, visiblePageIds:remote.map(item => item.id),
-    onEngineRead: check => check(true, {epoch:0, drafts:false, globalReview:false, projectReview:false}),
+    onEngineRead: async check => { checked = check.items.map(item => (item as WikiPageSummary).id); },
   }));
   assert.equal(result.total, 2);
   assert.deepEqual(result.items, []);
@@ -89,7 +89,8 @@ test("engine validation enforces live draft grants and batches source permission
   t.after(() => { store.close(); rmSync(root, { recursive:true, force:true }); });
   const engine = new EngineWikiService(store, {knowledgeBaseId:"fixture", request: async () => ({})});
   const reader = {epoch:1,drafts:true,globalReview:false,projectReview:false};
-  assert.throws(() => engine.assertListSources([page("engine-wiki:draft",{status:"draft",sourceRefs:[]})],true,reader),/not published/);
+  const validate = (items: WikiPageSummary[]) => assertEngineListSources(store, engine.listSourceCheck(items), true, reader);
+  assert.throws(() => validate([page("engine-wiki:draft",{status:"draft",sourceRefs:[]})]),/not published/);
   store.db.exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<250)
     INSERT INTO knowledge_weknora_documents(id,external_document_id,external_knowledge_base_id,title,
       normalized_content_sha256,parser_version,status,idempotency_key,created_at,updated_at,upstream_verified_at)
@@ -102,13 +103,13 @@ test("engine validation enforces live draft grants and batches source permission
   const spy = t.mock.method(store.db, "prepare");
   const parse = t.mock.method(JSON, "parse");
   try {
-    engine.assertListSources(pages, true, reader);
+    validate(pages);
     assert.equal(parse.mock.calls.filter(call => call.arguments[0] === chunks).length, 0,
       "a page citing a document without a chunk does not need its chunk catalog");
   } finally { parse.mock.restore(); }
   assert.equal(spy.mock.callCount(), 1);
   store.db.exec("UPDATE knowledge_product_classifications SET classification='pending' WHERE document_id='doc250'");
-  assert.throws(() => engine.assertListSources(pages, true, reader), /source access changed/);
+  assert.throws(() => validate(pages), /source access changed/);
 });
 
 test("Active Wiki enumerates engine windows before calculating merged pagination", async () => {

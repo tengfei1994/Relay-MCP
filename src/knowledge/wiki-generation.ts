@@ -63,15 +63,7 @@ function loadSources(store: KnowledgeStore, plan: ArticlePlan): TopicSource[] {
  * and run them through the same citation validation as model output. */
 function referenceSections(store:KnowledgeStore, plan:ArticlePlan, sources:TopicSource[], imageCount:number): Row | undefined {
   const member=(s:TopicSource)=>s.apiSignature?.split("~").slice(2).join("~");
-  if (!plan.officialReference || imageCount || new Set(sources.map(s=>s.version)).size!==1 ||
-      !sources.some(member)) return;
-  let length=0;
-  for(const source of sources) for (const chunk of source.chunks) {
-    length+=chunk.content.length;
-    // A long paragraph may have been sliced in the middle of markup.
-    if (chunk.content.length>=2000 || length>48_000 || /!\[[^\]]*\]\(|<img\b/i.test(chunk.content)) return;
-  }
-  const cell=(value:string)=>value.replace(/[\\|*_~[\]<>&`]/g,"\\$&").replace(/\s+/g," ");
+  if (!plan.officialReference) return;
   // Compare with the canonical splitter. Consecutive ordinals alone
   // cannot detect a missing final passage. Do not send a partial index
   // to the provider as a fallback.
@@ -83,6 +75,15 @@ function referenceSections(store:KnowledgeStore, plan:ArticlePlan, sources:Topic
         source.chunks[i].ordinal!==i || source.chunks[i].content!==value.slice(start,end)))
       throw Error("Incomplete Wiki reference passages");
   }
+  if (imageCount || new Set(sources.map(s=>s.version)).size!==1 ||
+      !sources.some(member)) return;
+  let length=0;
+  for(const source of sources) for (const chunk of source.chunks) {
+    length+=chunk.content.length;
+    // A long paragraph may have been sliced in the middle of markup.
+    if (chunk.content.length>=2000 || length>48_000 || /!\[[^\]]*\]\(|<img\b/i.test(chunk.content)) return;
+  }
+  const cell=(value:string)=>value.replace(/[\\|*_~[\]<>&`]/g,"\\$&").replace(/\s+/g," ");
   const signature=(s:TopicSource)=>member(s) || s.title;
   const sections=sources.map(s=>({
     key:"source-"+hash(s.id).slice(0,24), kind:"common", title:s.title,

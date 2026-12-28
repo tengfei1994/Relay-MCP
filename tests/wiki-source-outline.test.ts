@@ -746,6 +746,11 @@ test("a short API reference with missing text cannot be published as complete",a
   store.db.exec("UPDATE knowledge_documents SET body=body || char(10) || '# Missing' WHERE id='Draw'");
   const service=new WikiGenerationService(store,undefined,{chat:async()=>{throw Error("unexpected provider call")}} as ManagedProviderHandle);
   await assert.rejects(service.generate({topicGroupId:"topic-Draw"}),/Incomplete Wiki reference/);
+  for (const content of ["X".repeat(2000),"![Example](drawing.png)"]) {
+    store.db.prepare("UPDATE knowledge_documents SET body=? WHERE id='Draw'").run(content+"\n# Missing");
+    store.db.prepare("UPDATE knowledge_chunks SET content=? WHERE document_id='Draw'").run(content);
+    await assert.rejects(service.generate({topicGroupId:"topic-Draw"}),/Incomplete Wiki reference/);
+  }
   assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_wiki_pages").pluck().get(),0);
 });
 

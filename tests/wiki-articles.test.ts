@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createKnowledgeStore } from "../src/knowledge/store.js";
 import { WikiService } from "../src/knowledge/wiki.js";
-import { wikiCatalog } from "../src/knowledge/wiki-plans.js";
+import { pendingWikiWork, wikiCatalog } from "../src/knowledge/wiki-plans.js";
 import { apiTopic, apiTopicPath } from "../src/knowledge/wiki-api-topic.js";
 import { ensureWikiDirectoryAssignments } from "../src/knowledge/wiki-directory-assignments.js";
 import { WikiGenerationService, listWikiTopicGenerationStatuses as statuses } from "../src/knowledge/wiki-generation.js";
@@ -119,6 +119,45 @@ test("paused synthesis IDs expand to new API types and any remaining guides only
 test("an assembly-relative namespace never aliases an external namespace", () => {
   const path = (name:string) => apiTopicPath(apiTopic("help:Lib~"+name+"~Name","Name Property")!,"en","Lab");
   assert.notDeepEqual(path("Lib.Tools.Box"),path("Tools.Box"));
+  assert.equal(apiTopic("help:Lib~Lib.Tools.Box~Get(Property)","Get(Property) Method")?.kind,"Methods");
+  assert.equal(apiTopic("help:Lib~Lib.Tools.Property","Property Class")?.kind,"Overview");
+});
+
+test("an unambiguous shared topic supports direct lookup across overloads", t => {
+  const {store,add} = fixture(t);
+  add("a","Run Method"); add("b","Run Method");
+  store.db.exec(`UPDATE knowledge_product_documents SET topic_group_id='box',
+    document_family_id='help:Company~Company.Box~Run('||id||')'`);
+  const catalog = wikiCatalog(store,{});
+  assert.equal(catalog.byId.get("box")?.sources.length,2);
+  assert.equal(catalog.plans.length,1);
+});
+
+test("a paused member request follows its source when an import shifts chapter boundaries", async t => {
+  const {store,add} = fixture(t);
+  const put = (id:string) => {
+    add(id,"Run Method");
+    store.db.prepare("UPDATE knowledge_product_documents SET document_family_id=? WHERE id=?")
+      .run("help:Company~Company.Box~Run("+id+")",id);
+  };
+  for(let i=10;i<=50;i++) put("item"+i);
+  const member = "topic-item49";
+  const queued = enqueueWikiGenerationDetailed(store,{topicGroupIds:[member]});
+  const job = queued.job!.id;
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(job);
+  put("item00");
+  const current = wikiCatalog(store,{}).byId.get(member)!.topicGroupId;
+  assert.notEqual(queued.queuedTopicGroupIds[0],current);
+  assert.deepEqual(statuses(store).filter(p=>p.generationStatus==="paused").map(p=>p.topicGroupId),[current]);
+  assert.equal(enqueueWikiGenerationDetailed(store,{topicGroupIds:[member]}).coveredByJobId,job);
+  const calls:string[] = [];
+  t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
+    calls.push(topicGroupId); return {topicGroupId};
+  });
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET status='running',control_state='active',owner_token='test',owner_pid=? WHERE id=?")
+    .run(process.ppid,job);
+  await executeIngestJob(store,job,{ownerToken:"test"});
+  assert.deepEqual(calls,[current]);
 });
 
 test("a single API member with over 40 editions splits without losing or duplicating a source", t => {
@@ -152,6 +191,12 @@ test("a paused API plan follows a growing type across the chapter threshold", t 
   assert.equal(plans.length,2);
   assert.deepEqual(new Set(resolveIds(old)),new Set(plans.map(plan=>plan.topicGroupId)));
   assert.equal(statuses(store).filter(p=>p.generationStatus==="paused").length,2);
+  const [first,second] = plans.map(p=>p.topicGroupId);
+  assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),{topicGroupIds:[first,old],cursor:1}).topicGroupIds,[second]);
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET payload_json=? WHERE id=?")
+    .run(JSON.stringify({topicGroupIds:[old,"unrelated"],cursor:1}),queued.job!.id);
+  assert.equal(statuses(store).filter(p=>p.generationStatus==="paused").length,0);
+  assert.deepEqual(enqueueWikiGenerationDetailed(store,{topicGroupIds:[old]}).queuedTopicGroupIds.sort(),[first,second].sort());
 });
 
 test("queued chapters collapse into the same reference when editions are withdrawn", t => {

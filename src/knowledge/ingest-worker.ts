@@ -6,7 +6,7 @@ import type { KnowledgeStore } from "./store.js";
 import { readEngineControl, readEngineRuntime } from "./engine-config.js";
 import type { EngineModelBinding } from "./engine-model-gateway.js";
 import { importKnowledgeProductsAsync, type ProductDocumentImportOptions, type ProductDocumentImportReport } from "./knowledge-products.js";
-import { articleLabel, articleTarget, wikiCatalog } from "./wiki-plans.js";
+import { articleLabel, articleTarget, pendingWikiWork, wikiCatalog } from "./wiki-plans.js";
 import { listWikiTopicGenerationStatuses, WikiGenerationService } from "./wiki-generation.js";
 import { ingestArtifactSet, type ArtifactIngestReport } from "./artifact-ingest.js";
 import { BackfillUnavailable, executeImageBackfill, IMAGE_BACKFILL_KIND } from "./product-image-backfill.js";
@@ -126,7 +126,8 @@ function wikiJobScopeMatches(payload: Record<string, unknown>, input: { projectI
  */
 export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { topicGroupIds?: string[]; projectId?: string; environment?: string; triggerId?: string; triggerKind?: "manual" | "automatic" }): WikiGenerationEnqueueResult {
   const catalog = wikiCatalog(store, input);
-  const requested = [...new Set(input.topicGroupIds?.flatMap(catalog.resolveIds) ?? catalog.plans.map(plan => plan.topicGroupId))].sort();
+  const work = pendingWikiWork(catalog,{topicGroupIds:input.topicGroupIds ?? catalog.plans.map(plan => plan.topicGroupId)});
+  const requested = work.topicGroupIds.sort();
   if (!requested.length) return { queuedTopicGroupIds: [], skippedTopicGroupIds: [] };
   const triggerId = input.triggerId ?? randomUUID();
   const triggerKind = input.triggerKind ?? (triggerId.startsWith("manual-") ? "manual" : "automatic");
@@ -136,8 +137,8 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
     for (const row of activeRows) {
       const payload = parseJobJson(row.payload_json);
       if (!wikiJobScopeMatches(payload, input)) continue;
-      const ids = Array.isArray(payload.topicGroupIds) ? payload.topicGroupIds.map(value => String(value)).filter(Boolean) : [];
-      for (const topicGroupId of ids.flatMap(catalog.resolveIds)) if (!coveredBy.has(topicGroupId)) coveredBy.set(topicGroupId, String(row.id));
+      for (const topicGroupId of pendingWikiWork(catalog,payload).topicGroupIds)
+        if (!coveredBy.has(topicGroupId)) coveredBy.set(topicGroupId, String(row.id));
     }
     const pending = requested.filter(topicGroupId => !coveredBy.has(topicGroupId));
     const skipped = requested.filter(topicGroupId => coveredBy.has(topicGroupId));
@@ -158,7 +159,8 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
     }
     const plan = pending.length === 1 ? catalog.byId.get(pending[0]) : undefined;
     const article = plan && { title: articleLabel(plan), sourceRefs: plan.sources.map(source => source.id) };
-    const payload = { topicGroupIds: pending, article, projectId: input.projectId, environment: input.environment, triggerId, cursor: 0 };
+    const chapterSources = Object.fromEntries(Object.entries(work.chapterSources).filter(([id])=>!coveredBy.has(id)));
+    const payload = { topicGroupIds: pending, chapterSources, article, projectId: input.projectId, environment: input.environment, triggerId, cursor: 0 };
     store.db.prepare("INSERT INTO knowledge_ingest_jobs(id,kind,payload_json,status,trigger_kind,control_state,available_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)").run(id, "wiki_generation", JSON.stringify(payload), "queued", triggerKind, "active", now, now, now);
     return { job: { id, kind: "wiki_generation", status: "queued", triggerKind, controlState: "active" }, queuedTopicGroupIds: pending, skippedTopicGroupIds: skipped };
   }).immediate();
@@ -281,7 +283,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
       return ingestJobSnapshot(store, id);
     }
     if (row.kind === "wiki_generation") {
-      const payload = JSON.parse(String(row.payload_json)) as { topicGroupIds: string[]; projectId?: string; environment?: string; cursor?: number; article?: unknown };
+      const payload = JSON.parse(String(row.payload_json)) as { topicGroupIds: string[]; projectId?: string; environment?: string; cursor?: number; article?: unknown; chapterSources?:Record<string,string[]> };
       const cursor = Math.max(0, Number(payload.cursor ?? 0));
       const control = store.db.prepare("SELECT control_state,result_json FROM knowledge_ingest_jobs WHERE id=? AND status='running' AND owner_token=?").get(id, ownerToken) as { control_state?: string; result_json?: string } | undefined;
       if (!control) return ingestJobSnapshot(store, id);
@@ -292,20 +294,16 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
       }
       const generated: unknown[] = [], failures: Array<{ topicGroupId: string; error: string }> = [];
       const catalog = wikiCatalog(store,payload);
-      // Normalize the outstanding work when the next batch hits an old ID.
-      // Store that list with its cursor so even a large split can pause after
-      // five articles and resume without replaying its first chapters.
-      const limit = 5;
-      const needsExpansion = payload.topicGroupIds.slice(cursor,cursor+limit).some(id => {
-        const ids = catalog.resolveIds(id);
-        return ids.length !== 1 || ids[0] !== id;
-      });
-      if (needsExpansion) {
-        const outstanding = new Set(payload.topicGroupIds.slice(cursor).flatMap(catalog.resolveIds));
-        payload.topicGroupIds = [...payload.topicGroupIds.slice(0,cursor), ...outstanding];
-        if (payload.topicGroupIds.length > 1) delete payload.article;
-      }
-      const batch = payload.topicGroupIds.slice(cursor,cursor+limit);
+      // Persist resolved work with its cursor so a split can pause after
+      // five articles and resume without replaying completed chapters.
+      const outstanding = pendingWikiWork(catalog,payload);
+      payload.topicGroupIds = [...payload.topicGroupIds.slice(0,cursor), ...outstanding.topicGroupIds];
+      payload.chapterSources = outstanding.chapterSources;
+      const single = payload.topicGroupIds.length === 1 && catalog.byId.get(payload.topicGroupIds[0]);
+      if (single) payload.article = { title:articleLabel(single), sourceRefs:single.sources.map(source=>source.id) };
+      else if (payload.topicGroupIds.length !== 1) delete payload.article;
+      const batch = outstanding.topicGroupIds.slice(0,5);
+      for (const topicGroupId of batch) delete payload.chapterSources[topicGroupId];
       for (const topicGroupId of batch) {
         assertOwner();
         try {

@@ -19,9 +19,11 @@ export function apiTopic(family: string, title: string): ApiTopic | undefined {
   if (!type.includes(".") || !/\b(?:class|interface|structure|enumeration|constructor|method|property|event|field)\b/i.test(title)) return;
   const name = type.split(".").pop()!;
   if (!name || !/^[a-z_]/i.test(name)) return;
-  const kind = /\b(?:property|properties)\b/i.test(title) ? "Properties"
-    : /\bmethods?\b/i.test(title) ? "Methods" : /\bevents?\b/i.test(title) ? "Events"
-    : /\bfields?\b/i.test(title) ? "Fields" : "Overview";
+  // The marker follows the signature and can precede a parenthesized
+  // declaring type. Words inside the signature are identifiers, not kinds.
+  const marker = group ?? title.trim().match(/\b(property|method|event|field)(?:\s+\([^)]*\))?$/i)?.[1] ?? "";
+  const kind = /^propert/i.test(marker) ? "Properties" : /^method/i.test(marker) ? "Methods"
+    : /^event/i.test(marker) ? "Events" : /^field/i.test(marker) ? "Fields" : "Overview";
   return { assembly, type, name, kind };
 }
 

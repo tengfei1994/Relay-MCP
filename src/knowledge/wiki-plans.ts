@@ -45,6 +45,7 @@ function subjectContext(row: ArticleSource, api?: ApiTopic) {
 
 interface Family { sources: ArticleSource[]; api?: ApiTopic; previousKey: string; divided?: boolean }
 const chapterLimit = 40;
+const chapterId = /^(synthesis:[0-9a-f]{32}):([A-Za-z]+):\d+$/;
 
 // Keep editions together where possible. A member larger than an entire
 // chapter is partitioned in source order, with a distinct ID for each part.
@@ -167,13 +168,16 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
       else if (legacyContexts.get(member)) alias(member,topicGroupId);
     }
   }
+  for (const [id,targets] of split) {
+    if (targets.size === 1 && legacyContexts.get(id) && !byId.has(id)) byId.set(id, byId.get([...targets][0])!);
+  }
   plans.sort((a,b) => a.title.localeCompare(b.title) || a.topicGroupId.localeCompare(b.topicGroupId));
   const resolveIds = (id: string) => {
     const plan = byId.get(id);
     if (plan) return [plan.topicGroupId];
     const targets = split.get(id);
     if (targets) return [...targets];
-    const previous = /^(synthesis:[0-9a-f]{32}):([A-Za-z]+):\d+$/.exec(id);
+    const previous = chapterId.exec(id);
     if (previous) {
       const [,parent,kind] = previous;
       if (byId.has(parent)) return [parent];
@@ -187,6 +191,53 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
   // A transaction can roll back the epoch along with its source changes.
   if (!store.db.inTransaction) catalogs.set(store, catalog);
   return catalog;
+}
+
+/** Resolve only unfinished work. Chapter numbers can shift after an import.
+ * Retain the requested sources while queued and remap them only within the
+ * same scoped declaring type. A withdrawn source cannot select a new owner. */
+export function pendingWikiWork(catalog: Catalog, payload: {
+  topicGroupIds?: unknown; cursor?: unknown; chapterSources?: unknown;
+}) {
+  const ids = Array.isArray(payload.topicGroupIds) ? payload.topicGroupIds.map(String) : [];
+  const cursor = Math.max(0,Number(payload.cursor) || 0);
+  const completed = new Set(ids.slice(0,cursor));
+  const pending = new Set<string>();
+  const chapters = new Map<string, Set<string>>();
+  const owners = new Map<string, Map<string,string>>();
+  const saved = payload.chapterSources as Record<string,unknown> | undefined;
+  function add(id: string, source?: string) {
+    if (!id || completed.has(id)) return;
+    pending.add(id);
+    if (source && chapterId.test(id)) {
+      if (!chapters.has(id)) chapters.set(id,new Set());
+      chapters.get(id)!.add(source);
+    }
+  }
+  for (const id of ids.slice(cursor)) {
+    const parent = chapterId.exec(id)?.[1];
+    const refs = saved?.[id];
+    if (parent && Array.isArray(refs)) {
+      if (!owners.has(parent)) {
+        const bySource = new Map<string,string>();
+        for (const target of catalog.resolveIds(parent)) {
+          for (const source of catalog.byId.get(target)?.sources ?? []) bySource.set(source.id,target);
+        }
+        owners.set(parent,bySource);
+      }
+      for (const ref of refs) {
+        const target = owners.get(parent)!.get(ref);
+        if (target) add(target,ref);
+      }
+    } else for (const target of catalog.resolveIds(id)) {
+      const plan = chapterId.test(target) && catalog.byId.get(target);
+      if (!plan) { add(target); continue; }
+      const member = plan.memberTopics.includes(id);
+      for (const source of plan.sources) if (!member || source.member === id) add(target,source.id);
+    }
+  }
+  const chapterSources = Object.fromEntries([...chapters].map(([id,refs])=>[id,[...refs]]));
+  return { topicGroupIds:[...pending], chapterSources };
 }
 
 export function articleLabel(plan: ArticlePlan): string {

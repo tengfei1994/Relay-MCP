@@ -7,7 +7,7 @@ import { WikiService, type WikiCitation, type WikiGenerationInput, type WikiSect
 import { buildWikiDirectoryPath } from "./wiki-directory.js";
 import { refreshWikiDirectoryAssignments } from "./wiki-directory-assignments.js";
 
-import { articleLabel, articleManifest, articleTarget, describePlan, wikiCatalog, type ArticlePlan, type ArticleSource, type WikiScope } from "./wiki-plans.js";
+import { articleLabel, articleManifest, articleTarget, describePlan, pendingWikiWork, wikiCatalog, type ArticlePlan, type ArticleSource, type WikiScope } from "./wiki-plans.js";
 import { articleImages, figurePlanner, type FigurePlacement } from "./wiki-figures.js";
 
 type Row = Record<string, unknown>;
@@ -356,8 +356,7 @@ export function listWikiTopicGenerationStatuses(store: KnowledgeStore, input: { 
     if (String(payload.projectId ?? "") !== scopeProject || String(payload.environment ?? "") !== scopeEnvironment) continue;
     const status = row.control_state === "paused" ? "paused" : String(row.status) === "running" ? "running" : "queued";
     const triggerKind = row.trigger_kind === "manual" || row.trigger_kind === "automatic" ? row.trigger_kind : undefined;
-    const topicGroupIds = Array.isArray(payload.topicGroupIds) ? payload.topicGroupIds.map(value => String(value)).filter(Boolean) : [];
-    for (const topicGroupId of topicGroupIds.flatMap(catalog.resolveIds)) {
+    for (const topicGroupId of pendingWikiWork(catalog,payload).topicGroupIds) {
       if (!active.has(topicGroupId)) active.set(topicGroupId, { jobId: String(row.id), status, ...(triggerKind ? { triggerKind } : {}), ...(row.updated_at ? { updatedAt: String(row.updated_at) } : {}) });
     }
   }

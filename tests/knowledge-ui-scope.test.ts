@@ -53,6 +53,18 @@ test("Product and Wiki detail, revision and mutation requests retain their sourc
       assert.equal(call.body.environment, "test");
     }
     assert.deepEqual(calls.find((call) => Array.isArray(call.body?.sourceRefs))?.body.sourceRefs, ["source-1"]);
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    const signals: Array<AbortSignal | null | undefined> = [];
+    globalThis.fetch = async (_url, init) => { signals.push(init?.signal); return new Response("{}"); };
+    await api.knowledgeWikiNavigation(scope, options);
+    await api.knowledgeWikiPage("page", scope, options);
+    await api.knowledgeWikiResolve("guide/key", scope, options);
+    await api.knowledgeOperationsIndex(options);
+    await api.knowledgeOperationsProviders(options);
+    controller.abort();
+    assert.equal(signals.length, 5);
+    assert.ok(signals.every(signal => signal === controller.signal && signal.aborted));
   } finally {
     globalThis.fetch = originalFetch;
     if (originalStorage) Object.defineProperty(globalThis, "localStorage", originalStorage);

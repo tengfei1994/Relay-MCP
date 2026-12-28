@@ -58,8 +58,9 @@ import { BackfillUnavailable, enqueueImageBackfill, latestImageBackfill } from "
 import { orphanImages, StaleImageScan } from "../../knowledge/product-image-maintenance.js";
 import { matchesCatalogText, publicSourceLocation } from "../../knowledge/source-display.js";
 import { enqueueCandidateInsight, getCandidateInsightJob } from "../../knowledge/candidate-worker.js";
-import { WikiService, WIKI_PAGE_STATUSES } from "../../knowledge/wiki.js";
-import { visibleWikiPageIds, wikiPageVisible, wikiRevisionVisible, wikiSourcesVisible } from "../../knowledge/wiki-access.js";
+import { WIKI_PAGE_STATUSES } from "../../knowledge/wiki.js";
+import type { WikiRead, WikiSnapshot } from "../wiki-read.js";
+import { wikiPageVisible, wikiRevisionVisible, wikiSourcesVisible } from "../../knowledge/wiki-access.js";
 import { WeKnoraError } from "../../knowledge/weknora.js";
 import { WeKnoraIngestor } from "../../knowledge/weknora-ingest.js";
 import {
@@ -433,12 +434,29 @@ function captureHealth(store: ReturnType<typeof getKnowledgeStore>) {
   };
 }
 
-async function knowledgeRead(reply: FastifyReply, store: ReturnType<typeof getKnowledgeStore>, statements: KnowledgeReadStatement[]): Promise<unknown[]> {
+async function knowledgeRead(reply: FastifyReply, store: ReturnType<typeof getKnowledgeStore>, statements: KnowledgeReadStatement[] | WikiRead): Promise<unknown[]> {
   const controller = new AbortController();
   const onClose = () => { if (!reply.raw.writableFinished) controller.abort(); };
+  if (reply.raw.destroyed) controller.abort();
   reply.raw.once("close", onClose);
   try { return await readKnowledgeInWorker(store.db, statements, controller.signal); }
   finally { reply.raw.removeListener("close", onClose); }
+}
+
+
+async function wikiRead(reply: FastifyReply, store: ReturnType<typeof getKnowledgeStore>, job: WikiRead) {
+  const [result] = await knowledgeRead(reply, store, job) as [WikiSnapshot];
+  // Permissions may change while waiting in the queue or building an outline.
+  const { actorId, projectId, isAdmin } = job.input;
+  if (projectId && !canReadProject(actorId, projectId)) throw new Error("Project access denied");
+  if (job.canProduct && !knowledgeUserEnabled(actorId)) throw new Error("Product Knowledge access denied");
+  if (isAdmin && !db.select({ admin: users.isAdmin }).from(users).where(eq(users.id, actorId)).get()?.admin)
+    throw new Error("Administrator access changed");
+  if (result.draftAccess && !store.db.prepare("SELECT 1 FROM knowledge_acl WHERE user_id=? AND can_read=1 LIMIT 1").get(actorId))
+    throw new Error("Wiki draft access changed");
+  if (result.catalogEpoch !== store.db.prepare("SELECT epoch FROM knowledge_wiki_catalog").pluck().get())
+    throw new Error("Wiki sources changed during the request. Refresh the page.");
+  return result;
 }
 
 function fullHealth(store: ReturnType<typeof getKnowledgeStore>, fts: number, vectors: number) {
@@ -1724,13 +1742,14 @@ export async function knowledgeRoutes(app: FastifyInstance) {
 
   app.get("/api/knowledge/operations/index", { onRequest: [app.authenticate] }, async (_request, reply) => {
     const store = getKnowledgeStore();
-    const [fts, other] = await knowledgeRead(reply, store, [
+    const [fts, other, lastRebuild] = await knowledgeRead(reply, store, [
       { sql: "SELECT COUNT(*) AS indexedRows,COUNT(DISTINCT document_id) AS indexedDocuments FROM knowledge_fts", mode: "get", fallback: { indexedRows: 0, indexedDocuments: 0 } },
       { sql: "SELECT (SELECT COUNT(*) FROM knowledge_documents) AS documents,(SELECT COUNT(*) FROM knowledge_facts) AS facts,(SELECT COUNT(DISTINCT fact_id) FROM knowledge_facts_fts) AS indexedFacts,(SELECT COUNT(*) FROM knowledge_embeddings) AS vectors", mode: "get", fallback: { documents: 0, facts: 0, indexedFacts: 0, vectors: 0 } },
-    ]) as Array<Record<string, number>>;
+      { sql: "SELECT occurred_at,details_json FROM knowledge_audit WHERE action IN ('knowledge.reindex','knowledge.operations.index_rebuild') ORDER BY occurred_at DESC LIMIT 1", mode: "get", fallback: undefined },
+    ]) as [Record<string, number>, Record<string, number>, KnowledgeRow | undefined];
     const coverage = { documents: other.documents, indexedDocuments: fts.indexedDocuments, facts: other.facts, indexedFacts: other.indexedFacts };
     const health = fullHealth(store, fts.indexedRows, other.vectors);
-    return reply.send({ index: { ...coverage, stale: Number((coverage as any).documents) !== Number((coverage as any).indexedDocuments) || Number((coverage as any).facts) !== Number((coverage as any).indexedFacts), lastRebuild: safeRows(() => store.db.prepare("SELECT occurred_at,details_json FROM knowledge_audit WHERE action IN ('knowledge.reindex','knowledge.operations.index_rebuild') ORDER BY occurred_at DESC LIMIT 1").get(), undefined) }, providers: knowledgeProviderSummary(store), health });
+    return reply.send({ index: { ...coverage, stale: Number(coverage.documents) !== Number(coverage.indexedDocuments) || Number(coverage.facts) !== Number(coverage.indexedFacts), lastRebuild }, providers: knowledgeProviderSummary(store), health });
   });
 
   app.get("/api/knowledge/operations/providers", { onRequest: [app.authenticate] }, async (_request, reply) => reply.send({ providers: knowledgeProviderSummary(getKnowledgeStore()) }));
@@ -2224,7 +2243,18 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     const status = typeof query.status === "string" && WIKI_PAGE_STATUSES.includes(query.status as never) ? query.status as never : undefined;
     try {
       const store = getKnowledgeStore();
-      const result=await activeWikiService(store).list({ actorId: request.user.id, isAdmin: request.user.isAdmin, visiblePageIds: visibleWikiPageIds(store, knowledgeUserEnabled(request.user.id), projectId), projectId, environment, status, productVersion: queryValue(query, "productVersion"), topicId: queryValue(query, "topicId"), topicGroupId: queryValue(query, "topicGroupId"), solution: queryValue(query, "solution"), module: queryValue(query, "module"), search: queryValue(query, "search"), limit: parseBoundedInt(query.limit, 50, 1, 200), offset: parseBoundedInt(query.offset, 0, 0, 1_000_000) });
+      const canProduct = knowledgeUserEnabled(request.user.id);
+      const input = {
+        actorId: request.user.id, isAdmin: request.user.isAdmin, projectId, environment, status,
+        productVersion: queryValue(query, "productVersion"), topicId: queryValue(query, "topicId"), topicGroupId: queryValue(query, "topicGroupId"),
+        solution: queryValue(query, "solution"), module: queryValue(query, "module"), search: queryValue(query, "search"),
+        limit: parseBoundedInt(query.limit, 50, 1, 200), offset: parseBoundedInt(query.offset, 0, 0, 1_000_000),
+      };
+      const result = await activeWikiService(store).list(input, async merge => {
+        const snapshot = await wikiRead(reply, store, { kind: "list", input, canProduct, merge });
+        if (!("local" in snapshot)) throw new Error("Invalid Wiki list result");
+        return snapshot;
+      });
       if (projectId && !canReadProject(request.user.id,projectId)) throw new Error("Project access denied");
       if (!projectId && !knowledgeUserEnabled(request.user.id)) throw new Error("Product Knowledge access denied");
       for (const item of result.items) assertCurrentWikiAccess(request.user.id,item.id,projectId,item);
@@ -2239,15 +2269,23 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     const status = typeof query.status === "string" && WIKI_PAGE_STATUSES.includes(query.status as never) ? query.status as never : undefined;
     try {
       const store = getKnowledgeStore();
-      ensureWikiDirectoryAssignments(store, { projectId, environment });
       const canProduct = knowledgeUserEnabled(request.user.id);
-      const navigation = new WikiService(store).listNavigation({
-        actorId: request.user.id, isAdmin: request.user.isAdmin, visiblePageIds: visibleWikiPageIds(store, canProduct, projectId), projectId, environment, path: queryValue(query, "path"),
+      const job: WikiRead = { kind: "navigation", canProduct, input: {
+        actorId: request.user.id, isAdmin: request.user.isAdmin, projectId, environment, path: queryValue(query, "path"),
         readTopic: !directory && query.view === "reader",
         status, productVersion: queryValue(query, "productVersion"), topicId: queryValue(query, "topicId"), topicGroupId: queryValue(query, "topicGroupId"),
         solution: queryValue(query, "solution"), module: queryValue(query, "module"), search: queryValue(query, "search"),
         limit: parseBoundedInt(query.limit, 50, 1, 100), offset: parseBoundedInt(query.offset, 0, 0, 1_000_000),
-      });
+      } };
+      let result = await wikiRead(reply, store, job);
+      if ("navigation" in result && !result.navigation) {
+        // Only the existing writer may reconcile missing or outdated assignments.
+        ensureWikiDirectoryAssignments(store, { projectId, environment });
+        result = await wikiRead(reply, store, job);
+      }
+      if (!("navigation" in result) || !result.navigation) throw new Error("Wiki directory changed. Refresh the page.");
+      const { navigation } = result;
+      for (const page of navigation.pages) assertCurrentWikiAccess(request.user.id, page.id, projectId, page);
       for (const article of navigation.articles ?? []) {
         assertCurrentWikiAccess(request.user.id, article.id, projectId, article);
         if (canProduct) attachWikiFigures(store, article);

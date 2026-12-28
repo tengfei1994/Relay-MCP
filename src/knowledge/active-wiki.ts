@@ -66,11 +66,15 @@ export class ActiveWikiService {
     throw new EngineWikiError("unavailable", "Knowledge engine Wiki is unavailable; retry when the engine is healthy");
   }
 
-  async list(input: ScopedListInput): Promise<WikiPageListResult> {
+  async list(input: ScopedListInput, readLocal?: (merge: boolean) => Promise<{ local: WikiPageListResult; visiblePageIds: string[] }>): Promise<WikiPageListResult> {
     const localInput = this.localListInput(input);
     const limit = Math.max(1, Math.min(200, Math.trunc(input.limit ?? 50)));
     const offset = Math.max(0, Math.trunc(input.offset ?? 0));
-    if (!this.engine) return this.local.list({ ...localInput, limit, offset });
+    // HTTP reads use one background snapshot for the local catalog and
+    // engine allow-list, even if pagination spans many provider windows.
+    const snapshot = await readLocal?.(Boolean(this.engine));
+    if (!this.engine) return snapshot?.local ?? this.local.list({ ...localInput, limit, offset });
+    if (snapshot) input = { ...input, visiblePageIds: snapshot.visiblePageIds };
 
     // Each provider owns its own filtering and canonicalization. Fetching only
     // the requested window from each provider is not sufficient: duplicates
@@ -97,13 +101,14 @@ export class ActiveWikiService {
       return items;
     };
 
-    const local = await collect(offsetValue => Promise.resolve(this.local.list({ ...localInput, limit: window, offset: offsetValue })));
+    const local = snapshot?.local.items ?? await collect(offsetValue => Promise.resolve(this.local.list({ ...localInput, limit: window, offset: offsetValue })));
     let engine: WikiPageListResult["items"];
     try {
       engine = await collect(offsetValue => this.engine!.list({ ...input, limit: window, offset: offsetValue }));
     } catch (error) {
       if (!(error instanceof EngineWikiError) || error.code !== "unavailable") throw error;
       // An unavailable engine must never expose a partially merged result.
+      if (snapshot) return { items: local.slice(offset, offset + limit), total: local.length, limit, offset };
       return this.local.list({ ...localInput, limit, offset });
     }
 

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, Play, RefreshCw, RotateCcw, ServerCog, ShieldCheck, Trash2 } from "lucide-react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
@@ -150,8 +150,26 @@ function IngestOps() {
 
 function IndexOps() {
   const [data, setData] = useState<IndexData>(); const [error, setError] = useState(""); const [providerTest, setProviderTest] = useState<UnknownRecord>(); const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
-  const load = async () => { setError(""); try { const [index, providers] = await Promise.all([api.knowledgeOperationsIndex(), api.knowledgeOperationsProviders()]); const base = asIndex(index); const providerData = asIndex(providers); setData({ ...base, providers: providerData.providers ?? base.providers ?? [] }); } catch (err) { setError(errorText(err, "Unable to load index and provider state")); } };
-  useEffect(() => { void load(); }, []);
+  const request = useRef<AbortController | null>(null);
+  const load = async () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
+    setError("");
+    try {
+      const [index, providers] = await Promise.all([api.knowledgeOperationsIndex({ signal }), api.knowledgeOperationsProviders({ signal })]);
+      if (signal.aborted) return;
+      const base = asIndex(index), providerData = asIndex(providers);
+      setData({ ...base, providers: providerData.providers ?? base.providers ?? [] });
+    } catch (err) {
+      if (!signal.aborted) setError(errorText(err, "Unable to load index and provider state"));
+    }
+  };
+  useEffect(() => {
+    void load();
+    return () => request.current?.abort();
+  }, []);
   const providers = data?.providers ?? [];
   const modelProviders = providers.filter((provider) => Boolean(provider.id && provider.kind));
   const engines = providers.filter((provider) => !Boolean(provider.id && provider.kind));

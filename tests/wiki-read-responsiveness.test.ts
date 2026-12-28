@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Fastify from "fastify";
+import { visibleWikiPageIds, wikiPageVisible } from "../src/knowledge/wiki-access.js";
+
+test("leaving Wiki mid-load cancels work without blocking a concurrent health check or later reads", async t => {
+  const root = await mkdtemp(join(tmpdir(), "wiki-reads-"));
+  const paths = { DB_PATH: join(root, "app.db"), KNOWLEDGE_DB_PATH: join(root, "knowledge.db"), KNOWLEDGE_ENGINE_HOME: join(root, "engine") };
+  const before = Object.keys(paths).map(key => [key, process.env[key]] as const);
+  Object.assign(process.env, paths);
+  const { db, runMigrations } = await import("../src/server/db/index.js");
+  const { users } = await import("../src/server/db/schema.js");
+  const { knowledgeRoutes } = await import("../src/server/routes/knowledge.js");
+  const { getKnowledgeStore } = await import("../src/server/knowledge-context.js");
+  runMigrations();
+  db.insert(users).values({ id: 7, username: "reader", passwordHash: "unused", isAdmin: true, knowledgeEnabled: true }).run();
+  const store = getKnowledgeStore();
+  const app = Fastify();
+  t.after(async () => {
+    await app.close();
+    store.close();
+    (db as any).session.client.close();
+    for (const [key, value] of before) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  store.db.exec(`
+    CREATE TEMP TABLE fixture(n INTEGER);
+    WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1000)
+      INSERT INTO fixture SELECT n FROM seq;
+    INSERT INTO knowledge_documents(id,kind,title,body,lifecycle,source_locator,created_at,updated_at)
+      SELECT 'doc'||n,'product_document','Guide '||n,'Example','approved','fixture/'||n,'now','now' FROM fixture;
+    INSERT INTO knowledge_product_classifications(document_id,classification,updated_at)
+      SELECT 'doc'||n,'product','now' FROM fixture;
+    INSERT INTO knowledge_wiki_pages(id,page_key,title,body,topic_group_id,source_refs_json,created_by,created_at,updated_at,generation_status)
+      SELECT 'p'||n,'page/'||n,'Page '||n,'Example','t'||n,json_array('doc'||n),0,'now','now','succeeded' FROM fixture;
+    INSERT INTO knowledge_wiki_directory_assignments(identity_key,page_id,topic_group_id,display_path,taxonomy_version,created_at,updated_at)
+      SELECT 'topic:t'||n,'p'||n,'t'||n,'Guides/Group '||(n%20),3,'now','now' FROM fixture;
+    INSERT INTO knowledge_wiki_sections(id,page_id,section_key,section_kind,title,body,created_at,updated_at)
+      SELECT 's'||n,'p'||n,'use','common','Use','Example','now','now' FROM fixture;
+    INSERT INTO knowledge_wiki_section_citations(id,section_id,document_id,created_at)
+      SELECT 'c'||n,'s'||n,'doc'||n,'now' FROM fixture;
+    INSERT INTO knowledge_wiki_section_citations(id,section_id,document_id,created_at) VALUES ('missing','s1','unavailable','now');
+    UPDATE knowledge_wiki_pages SET source_refs_json='bad-json' WHERE id='p2';
+    UPDATE knowledge_documents SET lifecycle='draft' WHERE id='doc3';
+    INSERT INTO knowledge_audit(id,action,entity_type,entity_id,details_json,occurred_at) VALUES
+      ('prior','knowledge.reindex','index','one','{}','2026-01-01'),
+      ('last','knowledge.operations.index_rebuild','index','two','{}','2026-01-02'),
+      ('unrelated','other','index','three','{}','2026-01-03');
+  `);
+  const spy = t.mock.method(store.db, "prepare");
+  const visible = visibleWikiPageIds(store, true);
+  assert.equal(visible.length, 997);
+  assert.ok(spy.mock.callCount() < 10, "local pages must reuse source and citation statements");
+  const rows = store.db.prepare("SELECT * FROM knowledge_wiki_pages WHERE id IN ('p1','p2','p3','p4')").all() as Record<string,unknown>[];
+  for (const row of rows) assert.equal(visible.includes(String(row.id)), wikiPageVisible(store, row, true));
+  assert.equal(visibleWikiPageIds(store, false).length, 0);
+  spy.mock.resetCalls();
+
+  let started!: () => void, closed!: () => void;
+  const requested = new Promise<void>(resolve => { started = resolve; });
+  const disconnected = new Promise<void>(resolve => { closed = resolve; });
+  let completed = false;
+  app.decorate("authenticate", async (req: any) => { req.user = { id: 7, isAdmin: true }; });
+  app.addHook("onRequest", async (request, reply) => {
+    if (request.headers["x-departing"]) {
+      reply.raw.once("close", () => { completed = reply.raw.writableFinished; closed(); });
+      started();
+    }
+  });
+  app.get("/api/health", async () => ({ ok: true }));
+  await app.register(knowledgeRoutes);
+  const base = await app.listen({ host: "127.0.0.1", port: 0 });
+  const outline = base + "/api/knowledge/wiki/navigation";
+  const controller = new AbortController();
+  const oldRequest = fetch(outline, { headers: { "x-departing": "1" }, signal: controller.signal });
+  const cancelled = assert.rejects(oldRequest, { name: "AbortError" });
+  await requested;
+  const index = fetch(base + "/api/knowledge/operations/index");
+  const health = await fetch(base + "/api/health", { signal: AbortSignal.timeout(8000) });
+  assert.deepEqual(await health.json(), { ok: true });
+  controller.abort();
+  await Promise.all([cancelled, disconnected]);
+  assert.equal(completed, false, "the first outline was still in flight during the health check");
+  const result = await (await index).json() as any;
+  assert.equal(result.index.lastRebuild.occurred_at, "2026-01-02");
+  const next = await (await fetch(outline)).json() as any;
+  assert.equal(next.descendantTotal, 997);
+  const list = await (await fetch(base + "/api/knowledge/wiki?limit=2")).json() as any;
+  assert.equal(list.total, 997);
+  assert.equal(list.items.length, 2);
+  const mainSql = spy.mock.calls.map(call => String(call.arguments[0])).join("\n");
+  assert.doesNotMatch(mainSql, /member_topics_json|knowledge_audit WHERE action IN|FROM knowledge_wiki_directory_assignments/);
+});

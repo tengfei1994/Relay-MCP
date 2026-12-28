@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { Worker } from "node:worker_threads";
 import type Database from "better-sqlite3";
+import type { WikiRead } from "./wiki-read.js";
 
 /** Only server-created, parameterized read statements may be sent to this worker. */
 export interface KnowledgeReadStatement {
@@ -10,27 +11,38 @@ export interface KnowledgeReadStatement {
   fallback?: unknown;
 }
 
-const sqliteModule = createRequire(import.meta.url).resolve("better-sqlite3");
+const resolve = createRequire(import.meta.url).resolve;
+const sqliteModule = resolve("better-sqlite3");
+const source = import.meta.url.endsWith(".ts");
+const wikiModule = new URL(source ? "./wiki-read.ts" : "./wiki-read.js", import.meta.url).href;
 const workerSource = `
   const { parentPort, workerData } = require('node:worker_threads');
   const Database = require(workerData.sqliteModule);
+  (async () => {
   let db;
   try {
+    let wiki;
+    if (!Array.isArray(workerData.statements)) {
+      if (workerData.tsx) require(workerData.tsx).register();
+      wiki = await import(workerData.wikiModule);
+    }
     db = new Database(workerData.path, { readonly: true, fileMustExist: true, timeout: 5000 });
     db.pragma('query_only = ON');
-    const results = db.transaction(() => workerData.statements.map(statement => {
+    const results = db.transaction(() => wiki ? [wiki.readWikiSnapshot(db, workerData.statements)] : workerData.statements.map(statement => {
       try { return db.prepare(statement.sql)[statement.mode](...(statement.params || [])); }
       catch (error) { if ('fallback' in statement) return statement.fallback; throw error; }
     }))();
+    db.close();
     parentPort.postMessage({ ok: true, results });
   } catch (error) {
     parentPort.postMessage({ ok: false, message: String(error.message || error) });
-  } finally { if (db) db.close(); }
+  } finally { if (db?.open) db.close(); }
+  })();
 `;
 
 interface Job {
   path: string;
-  statements: KnowledgeReadStatement[];
+  statements: KnowledgeReadStatement[] | WikiRead;
   signal?: AbortSignal;
   resolve: (value: unknown[]) => void;
   reject: (reason: Error) => void;
@@ -55,7 +67,10 @@ function startNext(): void {
     // The worker uses plain CommonJS and needs no loader flags. Inheriting
     // --input-type=module breaks require on Node 20; some parent flags are not
     // even permitted in worker execArgv.
-    try { worker = new Worker(workerSource, { eval: true, execArgv: [], workerData: { sqliteModule, path: job.path, statements: job.statements } }); }
+    try {
+      const tsx = source && !Array.isArray(job.statements) ? resolve("tsx/esm/api") : undefined;
+      worker = new Worker(workerSource, { eval: true, execArgv: [], workerData: { sqliteModule, wikiModule, tsx, path: job.path, statements: job.statements } });
+    }
     catch (error) { active--; job.reject(error instanceof Error ? error : new Error("Knowledge read worker could not start")); continue; }
     let settled = false;
     const finish = (error?: Error, value?: unknown[]) => {
@@ -79,11 +94,15 @@ function startNext(): void {
   }
 }
 
-export function readKnowledgeInWorker(db: Database.Database, statements: KnowledgeReadStatement[], signal?: AbortSignal): Promise<unknown[]> {
+export function readKnowledgeInWorker(db: Database.Database, statements: KnowledgeReadStatement[] | WikiRead, signal?: AbortSignal): Promise<unknown[]> {
   if (signal?.aborted) return Promise.reject(aborted());
   // In-memory databases are connection-local; a second connection cannot see
   // them. This path is useful for small tests and preserves their semantics.
   if (db.memory) {
+    if (!Array.isArray(statements)) return import("./wiki-read.js").then(({ readWikiSnapshot }) => {
+      if (signal?.aborted) throw aborted();
+      return db.transaction(() => [readWikiSnapshot(db, statements)])();
+    });
     try {
       return Promise.resolve(db.transaction(() => statements.map(statement => {
         try { return db.prepare(statement.sql)[statement.mode](...(statement.params ?? [])); }

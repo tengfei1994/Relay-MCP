@@ -52,6 +52,22 @@ test("Active Wiki enumerates provider windows before calculating merged paginati
   assert.deepEqual(result.items.map(item => item.id), expected);
 });
 
+test("HTTP merge uses one scoped local snapshot even when the engine is unavailable", async () => {
+  const items = Array.from({length: 420}, (_, i) => page("local-" + i));
+  const read = async (merge: boolean) => {
+    assert.equal(merge, true);
+    return { local: { items, total: items.length, limit: items.length, offset: 0 }, visiblePageIds: ["engine-wiki:allowed"] };
+  };
+  const engine = { list: async (input: WikiPageListQuery) => {
+    assert.deepEqual(input.visiblePageIds, ["engine-wiki:allowed"]);
+    throw new EngineWikiError("unavailable", "fixture");
+  }};
+  const service = new ActiveWikiService({} as KnowledgeStore, provider([], new Error("unexpected local rescan")) as unknown as WikiService, engine as unknown as EngineWikiService);
+  const result = await service.list({ actorId:7, offset:400, limit:10 }, read);
+  assert.equal(result.total,420);
+  assert.deepEqual(result.items,items.slice(400,410));
+});
+
 test("Active Wiki enumerates engine windows before calculating merged pagination", async () => {
   const items = Array.from({ length: 450 }, (_, index) => page("engine-wiki:" + index, { topicId: "engine-topic-" + index }));
   const result = await active([], items).list({ actorId: 7, projectId: "project-1", limit: 50, offset: 400 });

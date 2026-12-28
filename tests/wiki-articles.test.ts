@@ -95,6 +95,24 @@ test("one article covers old drafts without deleting them, skips unchanged work,
   assert.equal(wiki.listRevisions(request).length,4);
 });
 
+test("Wiki coverage matches topic members before comparing draft sources", async t => {
+  const { add, store, generate, wiki } = fixture(t);
+  add("a", "Reports overview");
+  await generate("a", ["a"]);
+  add("b", "Creating a report");
+  await generate("b", ["a", "b"]);
+  const spy = t.mock.method(store.db, "prepare");
+  assert.equal(wiki.listNavigation(admin).descendantTotal, 1);
+  const query = spy.mock.calls.map(call => String(call.arguments[0]))
+    .find(sql => sql.includes("member_topics_json"));
+  spy.mock.restore();
+  assert.ok(query);
+  const plan = store.db.prepare("EXPLAIN QUERY PLAN " + query).all("[]") as { detail: string }[];
+  const draft = plan.findIndex(row => row.detail.includes("SEARCH old USING INDEX idx_wiki_article_topic"));
+  const members = plan.findIndex(row => row.detail.includes("SCAN m VIRTUAL TABLE"));
+  assert.ok(members >= 0 && draft > members, JSON.stringify(plan));
+});
+
 test("raw IDs enqueue one article and paused work covers every alias", t => {
   const { add, store } = fixture(t);
   add("r","Reports overview"); add("c","Creating a report");

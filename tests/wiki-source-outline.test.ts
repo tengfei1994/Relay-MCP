@@ -7,7 +7,7 @@ import {zipSync,strToU8} from "fflate";
 import {createKnowledgeStore} from "../src/knowledge/store.js";
 import {backfillWikiOutline,importKnowledgeProducts} from "../src/knowledge/knowledge-products.js";
 import {parseHelpOutlines,outlineWriter,type SourceOutline} from "../src/knowledge/wiki-source-outline.js";
-import {wikiCatalog,pendingWikiWork} from "../src/knowledge/wiki-plans.js";
+import {wikiCatalog,pendingWikiWork,restoreWikiProgress} from "../src/knowledge/wiki-plans.js";
 import {readingSection,sharedSection} from "../src/knowledge/wiki-outline-plans.js";
 import {WikiGenerationService} from "../src/knowledge/wiki-generation.js";
 import {WikiService} from "../src/knowledge/wiki.js";
@@ -118,6 +118,10 @@ test("nested ZIP import attaches indexes to HTML only, backfill requires matchin
   assert.equal(wikiCatalog(store,{}).plans.length,3);
   assert.equal(backfillWikiOutline(store,file,"21.1").matched,0);
   assert.equal(backfillWikiOutline(store,file,"21.3").matched,3);
+  const copy=join(root,"another.zip");
+  store.db.prepare("UPDATE knowledge_ingest_runs SET source_root=? WHERE id=?").run(copy,report.runId);
+  assert.equal(backfillWikiOutline(store,file,"21.3",true).matched,0);
+  store.db.prepare("UPDATE knowledge_ingest_runs SET source_root=? WHERE id=?").run(file,report.runId);
   assert.equal(store.db.prepare("select count(*) from knowledge_wiki_source_outline").pluck().get(),0);
   pack(true);
   assert.equal(backfillWikiOutline(store,file,"21.3",true).changed,2);
@@ -263,6 +267,39 @@ test("12-topic chapters preserve scoped owners, edition pairs, source coverage a
   for(const id of ["fr","private","other"]) assert.equal(scoped.byId.get("topic-"+id)?.sources.length,1);
   const editions=scoped.byId.get("topic-s0")!;
   assert.ok(editions.sources.some(s=>s.id==="old"));assert.deepEqual(editions.outlinePath,chapter.path);
+});
+
+test("completed outline work follows only the selected members after a chapter boundary shifts",t=>{
+  const {store,add,chapter,write}=fixture(t);
+  for (let i=1;i<=14;i++) {add("item"+i);write("item"+i,{...chapter,order:i});}
+  const before=wikiCatalog(store,{});
+  const first=before.byId.get("topic-item1")!;
+  const initial=pendingWikiWork(before,{topicGroupIds:[first.topicGroupId]});
+  const checkpoint={...initial,catalogKey:before.key};
+  restoreWikiProgress(checkpoint,{inBatchCursor:1,failures:[],inBatchVersions:{[first.topicGroupId]:before.chapterVersion(first)}});
+  assert.deepEqual(pendingWikiWork(before,checkpoint).topicGroupIds,[]);
+  add("intro");write("intro",{...chapter,order:0});
+  const after=wikiCatalog(store,{}), remaining=pendingWikiWork(after,JSON.parse(JSON.stringify(checkpoint)));
+  const second=after.byId.get("topic-item12")!;
+  assert.notEqual(second.topicGroupId,first.topicGroupId);
+  assert.deepEqual(remaining.stalePins,[first.topicGroupId]);
+  assert.deepEqual(new Set(remaining.topicGroupIds),new Set([first.topicGroupId,second.topicGroupId]));
+  assert.deepEqual(new Set(Object.values(remaining.guideMembers).flat()),new Set(first.guideMembers));
+  assert.deepEqual(remaining.guideMembers[second.topicGroupId],[first.guideMembers!.at(-1)]);
+});
+
+test("publisher order crosses pre-grouped family boundaries and different inferred products remain separate",t=>{
+  const {store,add,chapter,write}=fixture(t);
+  add("b",{title:"Reports overview"});
+  add("a",{title:"Creating a report"});
+  add("c",{title:"Tickets"});
+  add("other",{title:"Schedules"});
+  store.db.prepare("UPDATE knowledge_product_documents SET source_path='OtherUserDocs/Content/Workflows/x.htm' WHERE id='other'").run();
+  assert.equal(wikiCatalog(store,{}).byId.get("topic-b")!.sources.length,2);
+  for(const [i,id] of ["b","c","a","other"].entries()) write(id,{...chapter,order:i+1});
+  const catalog=wikiCatalog(store,{});
+  assert.deepEqual(catalog.byId.get("topic-b")!.sources.map(s=>s.id),["b","c","a"]);
+  assert.deepEqual(catalog.byId.get("topic-other")!.sources.map(s=>s.id),["other"]);
 });
 
 test("outline write invalidates existing navigation, retains manual work and verifies every cited family",async t=>{

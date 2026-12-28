@@ -8,7 +8,7 @@ import { diffLines } from "diff";
 import type { KnowledgeStore } from "./store.js";
 import type { KnowledgeDocument } from "./domain.js";
 import { parseHelpHtml, parsePdfBytes, type ParsedHelpHtml } from "./parsers.js";
-import { isOutlineScript, outlineBookKey, outlineSourcePath, outlineWriter, parseHelpOutlines, type SourceOutline } from "./wiki-source-outline.js";
+import { archiveIdentity, isOutlineScript, outlineBookKey, outlineSourcePath, outlineWriter, parseHelpOutlines, type SourceOutline } from "./wiki-source-outline.js";
 import { resolveChmExtractor, chmExtractionArguments } from "./chm-extractor.js";
 import { IMAGE_EXTENSIONS, MAX_IMAGE_BYTES, refreshProductImages, type ProductImageImportStats } from "./product-image-import.js";
 import { legacyHtmlBody } from "./product-image-html2.js";
@@ -373,11 +373,34 @@ export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, versi
         "JOIN knowledge_product_classifications c ON c.document_id=p.id "+
         "WHERE d.kind='product_document' AND d.lifecycle IN ('approved','verified') AND c.classification='product' "+
         "AND d.source_sha256=p.source_sha256 AND p.version=?").all(version) as {id:string;source_path:string;source_sha256:string}[];
+      // A shared relative path and identical bytes do not establish the
+      // owner of reused help pages. Honor recorded archive provenance and
+      // leave ambiguous matches untouched, even on the first backfill.
+      const archive=archiveIdentity(resolve(rootPath));
+      const history=new Map<string,Set<string>>();
+      const runs=store.db.prepare("SELECT id,source_root FROM knowledge_ingest_runs WHERE source_root IS NOT NULL").all() as {id:string;source_root:string}[];
+      const members=store.db.prepare("SELECT document_id FROM knowledge_product_document_items WHERE run_id=? AND document_id IS NOT NULL").pluck();
+      const allowed=new Set(docs.map(doc=>doc.id));
+      for (const run of runs) {
+        const owner=archiveIdentity(run.source_root);
+        for (const id of members.iterate(run.id) as Iterable<string>) {
+          if (!allowed.has(id)) continue;
+          if (!history.has(id)) history.set(id,new Set());
+          history.get(id)!.add(owner);
+        }
+      }
+      const candidates=new Map<string,string>();
+      for (const doc of docs) {
+        const owners=history.get(doc.id);
+        if (owners && (owners.size!==1 || !owners.has(archive))) continue;
+        const key=doc.source_sha256+"|"+outlineSourcePath(doc.source_path);
+        if (candidates.has(key)) duplicates.add(key);
+        candidates.set(key,doc.id);
+      }
       const write=apply ? outlineWriter(store.db) : undefined;
       const previous=apply ? store.db.prepare("SELECT entry_json FROM knowledge_wiki_source_outline WHERE document_id=?").pluck() : undefined;
       let matched=0,changed=0,unlisted=0;
-      for(const doc of docs) {
-        const key=doc.source_sha256+"|"+outlineSourcePath(doc.source_path);
+      for(const [key,id] of candidates) {
         if (!verified.has(key) || duplicates.has(key)) continue;
         const entry=verified.get(key);
         if (entry) matched++;
@@ -385,9 +408,9 @@ export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, versi
         if (!write) continue;
         // A valid outer book might also link into a missing or corrupt
         // nested book. Don't transfer its existing links to the outer book.
-        const old=previous?.get(doc.id);
+        const old=previous?.get(id);
         if (typeof old==="string" && !scannedBooks.has(outlineBookKey(JSON.parse(old)))) continue;
-        if (entry || old) changed+=write(doc.id,entry);
+        if (entry || old) changed+=write(id,entry);
       }
       return {version,applied:apply,matched,changed,unlisted,unmatched:docs.length-matched-unlisted,warnings};
     });

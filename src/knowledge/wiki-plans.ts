@@ -267,15 +267,22 @@ export function recordWikiAttempt(covered: Record<string,string[]>, id: string, 
 }
 
 export interface FailedWikiRequest { parent:string; refs?:string[] }
-export interface CompletedWikiPins { parent:string; refs:string[] }
+export interface CompletedWikiPins { parent:string; refs:string[]; guide?:boolean }
 
 export function recordChapterResult(payload: {
   chapterVersions?:Record<string,string>; chapterParents?:Record<string,string>; chapterSources?:Record<string,string[]>;
   failedRequests?:Record<string,FailedWikiRequest>; completedPins?:Record<string,CompletedWikiPins>;
+  guideMembers?:Record<string,string[]>;
 }, id:string, version:string, failed:boolean) {
   const supersedesFailure = Object.hasOwn(payload.failedRequests ?? {},id);
   const entry = {value:version,writable:true,enumerable:true,configurable:true};
   Object.defineProperty(payload.chapterVersions ??= {},id,entry);
+  if (Object.hasOwn(payload.guideMembers ?? {},id)) {
+    const refs=payload.guideMembers![id];
+    if (failed) delete payload.completedPins?.[id];
+    else Object.defineProperty(payload.completedPins ??= {},id,{...entry,value:{parent:id,refs,guide:true}});
+    return false;
+  }
   const parent = chapterId.exec(id)?.[1] ?? payload.chapterParents?.[id];
   const refs = Object.hasOwn(payload.chapterSources ?? {},id) ? payload.chapterSources![id] : undefined;
   if (!failed && parent && refs)
@@ -378,6 +385,12 @@ export function pendingWikiWork(catalog: Catalog, payload: {
       guideMembers.get(target)!.add(member);
     }
   }
+  function followGuides(members:string[]) {
+    for (const member of members) {
+      const current=catalog.guideOwners.get(member);
+      if (current) addGuide(catalog.byId.get(current)!,[member]);
+    }
+  }
   function followPins(parent:string, refs:string[]) {
     if (!owners.has(parent)) {
       const bySource = new Map<string,string>();
@@ -395,13 +408,17 @@ export function pendingWikiWork(catalog: Catalog, payload: {
   // boundary. Keep the original selection, never the entire sibling type.
   const pins = payload.completedPins as Record<string,CompletedWikiPins> | undefined;
   if (pins && payload.catalogKey !== catalog.key) {
-    for (const [id,{parent}] of Object.entries(pins)) {
+    for (const [id,{parent,guide}] of Object.entries(pins)) {
       const live = catalog.byId.get(id);
-      if (live?.topicGroupId === id && live.apiParent === parent &&
+      if (live?.topicGroupId === id && (guide ? live.guideKey : live.apiParent === parent) &&
           (!requestedIds || requestedIds.has(id)) && versions?.[id] === catalog.chapterVersion(live)) continue;
       stalePins.add(id);
     }
-    for (const id of stalePins) followPins(pins[id].parent,pins[id].refs);
+    for (const id of stalePins) {
+      const pin=pins[id];
+      if (pin.guide) followGuides(pin.refs);
+      else followPins(pin.parent,pin.refs);
+    }
   }
   // If an import removes an attempted chapter, resolve its replacement
   // before retiring the old error. A pin may follow only its own sources.
@@ -434,10 +451,7 @@ export function pendingWikiWork(catalog: Catalog, payload: {
     if (guide && originalMembers && Object.hasOwn(originalMembers,id)) {
       // A temporary merge must not make this job claim unrelated members.
       // Follow the original scoped members even through repeated title edits.
-      for (const member of originalMembers[id]) {
-        const current = catalog.guideOwners.get(member);
-        if (current) addGuide(catalog.byId.get(current)!,[member]);
-      }
+      followGuides(originalMembers[id]);
       continue;
     }
     // Several outstanding chapters can carry the same whole-type request.

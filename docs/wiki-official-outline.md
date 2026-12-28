@@ -22,8 +22,9 @@ citations, image references, permissions and version.
    separate archives are identified by the archive name and relative book
    path. Keep the same logical name between editions, changing only the
    version token (e.g. `Lab 21.1.zip` and `Lab 21.3.zip`). The tool
-   checks relative path, source SHA-256, version, product classification and
-   lifecycle. Unlisted pages and non-HTML sources can legitimately remain
+   checks recorded archive provenance, relative path, source SHA-256,
+   version, product classification and lifecycle. It skips ambiguous matches.
+   Unlisted pages and non-HTML sources can legitimately remain
    unmatched. An unlisted HTML file whose path and bytes match the source
    loses its obsolete mapping on apply only when the same book's outline
    was successfully parsed. A partial archive preserves links from missing

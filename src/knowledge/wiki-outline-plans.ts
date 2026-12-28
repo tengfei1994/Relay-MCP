@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import type { ArticlePlan } from "./wiki-plans.js";
+import type { ArticlePlan, ArticleSource } from "./wiki-plans.js";
+import { wikiSourceContext } from "./wiki-topics.js";
 import type { SourceOutline } from "./wiki-source-outline.js";
 
 const versions = new Intl.Collator("en", {numeric:true});
@@ -42,6 +43,24 @@ export function readingSection(entry:SourceOutline) {
   return path.length<=3 ? [...path] : [...path.slice(0,2),path.slice(2).join(" › ")];
 }
 
+function sourceBoundary(source:ArticleSource) {
+  const product=wikiSourceContext(source.sourcePath,source.solution ?? undefined).product;
+  return JSON.stringify([source.publicSource,source.language,source.product,product,source.solution,source.module]);
+}
+
+// Group the editions of a family at its latest publication position, even
+// when a previous subject already contains several families in title order.
+function orderedSources(plans:ArticlePlan[],entries:Map<string,SourceOutline>) {
+  const families=new Map<string,ArticleSource[]>();
+  for(const plan of plans) for(const source of plan.sources) {
+    if (!families.has(source.member)) families.set(source.member,[]);
+    families.get(source.member)!.push(source);
+  }
+  return [...families.values()].map(sources=>({
+    sources, order:sharedSection(sources,s=>entries.get(s.id))?.order ?? Infinity,
+  })).sort((a,b)=>a.order-b.order).flatMap(family=>family.sources);
+}
+
 /** Keep the existing subject planner and exact API owners intact. Partition
  * whole multi-version subjects in the order used by the publisher. */
 export function groupOutlinePlans(
@@ -57,8 +76,8 @@ export function groupOutlinePlans(
     if (!entry) continue;
     // Never turn the generated namespace/type index into a product guide.
     if (entry.library==="Form Designer" && / Assembly$/i.test(entry.path[0])) continue;
-    const context=JSON.stringify([source.publicSource,source.language,source.product,source.solution,source.module]);
-    if (plan.sources.some(s=>JSON.stringify([s.publicSource,s.language,s.product,s.solution,s.module])!==context)) continue;
+    const context=sourceBoundary(source);
+    if (plan.sources.some(s=>sourceBoundary(s)!==context)) continue;
     const key=JSON.stringify([context,entry.archive,entry.book,entry.library,entry.parent,entry.path]);
     if (!groups.has(key)) groups.set(key,[]);
     groups.get(key)!.push({plan,entry});
@@ -80,6 +99,7 @@ export function groupOutlinePlans(
     for (const [index,batch] of batches.entries()) {
       if (batch.length===1) {
         batch[0].outlinePath=path;
+        batch[0].sources=orderedSources(batch,entries);
         continue;
       }
       const ids=batch.map(p=>p.topicGroupId);
@@ -94,7 +114,7 @@ export function groupOutlinePlans(
         title,topicGroupId,outlinePath:path,previousTopics:ids,guideKey:topicGroupId,
         guideMembers:batch.flatMap(p=>p.guideMembers!),
         memberTopics:[...new Set(batch.flatMap(p=>p.memberTopics))].sort(),
-        sources:batch.flatMap(p=>p.sources),
+        sources:orderedSources(batch,entries),
       };
       joined.push(plan);
       for(const member of plan.guideMembers!) owners.set(member,topicGroupId);

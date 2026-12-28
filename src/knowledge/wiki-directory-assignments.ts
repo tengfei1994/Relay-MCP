@@ -100,7 +100,7 @@ function scopeWhere(scope: WikiDirectoryScope): { sql: string; params: Array<str
 
 function loadCanonicalRows(store: KnowledgeStore, scope: WikiDirectoryScope): Row[] {
   const where = scopeWhere(scope);
-  const rows = store.db.prepare(`SELECT p.rowid AS __wiki_rowid,p.id,p.status,p.created_at,p.product_version,p.topic_id,p.title,p.topic_group_id,p.source_refs_json,p.solution,p.module,p.directory_path,p.project_id,p.environment
+  const rows = store.db.prepare(`SELECT p.rowid AS __wiki_rowid,p.id,p.page_key,p.external_slug,p.status,p.created_at,p.product_version,p.topic_id,p.title,p.topic_group_id,p.source_refs_json,p.solution,p.module,p.directory_path,p.project_id,p.environment
     FROM knowledge_wiki_pages p
     WHERE p.id NOT LIKE 'engine-wiki:%' AND ${where.sql}
     ORDER BY p.updated_at DESC,p.id`).all(...where.params) as Row[];

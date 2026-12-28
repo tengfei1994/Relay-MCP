@@ -266,10 +266,15 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
     try {
       const cancelled = assert.rejects(fetch(outline, {headers:{"x-blocked-repair":"1"}, signal:blocked.signal}), {name:"AbortError"});
       await online;
+      // Let the worker enter SQLite lock contention and keep the writer
+      // locked until after its slot is released.
+      await new Promise(resolve => setTimeout(resolve, 400));
       const ping = await fetch(base + "/api/health", {signal:AbortSignal.timeout(2000)});
       assert.equal(ping.status, 200);
       blocked.abort();
       await Promise.all([cancelled, disconnected]);
+      await Promise.race([exited, new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("abandoned writer still waiting for the lock")), 2000).unref())]);
     } finally {
       blocked.abort();
       process.off("worker", track);

@@ -44,6 +44,7 @@ test("Wiki visibility upgrade follows existing references, engine aliases and ex
   const dev = epoch("1","dev"), other = epoch("2");
   store.db.exec("UPDATE knowledge_weknora_documents SET upstream_verified_at=NULL WHERE id='engine'");
   assert.ok(epoch("1","dev") > dev);
+  assert.equal(epoch(" 1 "," dev "),epoch("1","dev"));
   assert.equal(epoch("1","prod"), epoch());
   assert.equal(epoch("2"), other);
   const after = epoch("1","dev");

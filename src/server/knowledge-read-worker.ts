@@ -32,10 +32,22 @@ const workerSource = `
         if (Atomics.load(workerData.cancelled, 0)) throw new Error('Directory repair cancelled');
       };
       check();
-      db = new Database(workerData.path, { fileMustExist: true, timeout: 5000 });
+      // Keep the five-second contention budget but let an abandoned repair
+      // release its slot between short lock attempts.
+      db = new Database(workerData.path, { fileMustExist: true, timeout: 75 });
       db.pragma('foreign_keys = ON');
       db.pragma('recursive_triggers = ON');
-      results = [wiki.repairWikiDirectory(db, workerData.statements, check)];
+      const deadline = performance.now() + 5000;
+      for (;;) {
+        check();
+        try {
+          results = [wiki.repairWikiDirectory(db, workerData.statements, check)];
+          break;
+        } catch (error) {
+          if (error.code !== 'SQLITE_BUSY' || db.inTransaction) throw error;
+          if (performance.now() >= deadline) { results = [false]; break; }
+        }
+      }
     } else {
       db = new Database(workerData.path, { readonly: true, fileMustExist: true, timeout: 5000 });
       db.pragma('query_only = ON');

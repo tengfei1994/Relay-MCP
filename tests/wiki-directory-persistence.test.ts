@@ -158,6 +158,18 @@ test("backfill rejects a stale plan when generation commits a new assignment bef
   assert.equal(listWikiDirectoryAssignments(store)[0].rawPath,"Normalized/New");
 });
 
+test("directory backfill retains key and slug identities when titles have no ASCII tokens", t => {
+  const root = mkdtempSync(join(tmpdir(), "relay-directory-identities-"));
+  const store = createKnowledgeStore({dbPath:join(root,"knowledge.db")});
+  t.after(() => { store.close(); cleanup(root); });
+  store.db.exec(`INSERT INTO knowledge_wiki_pages(id,page_key,external_slug,title,body,created_by,created_at,updated_at)
+    VALUES('one','page/one',NULL,'样品','Text',0,'now','now'),('two','page/two',NULL,'仪器','Text',0,'now','now'),
+          ('three','第一','slug/a','样品','Text',0,'now','now'),('four','第二','slug/b','样品','Text',0,'now','now')`);
+  assert.equal(backfillWikiDirectoryAssignments(store).total,4);
+  assert.equal(listWikiDirectoryAssignments(store).length,4);
+  assert.equal(new WikiService(store).list({actorId:7,isAdmin:true}).total,4);
+});
+
 test("same topic group keeps its persisted assignment when a new version is added", () => {
   const root = mkdtempSync(join(tmpdir(), "relay-wiki-directory-persist-"));
   const store = createKnowledgeStore({ dbPath: join(root, "knowledge.db") });

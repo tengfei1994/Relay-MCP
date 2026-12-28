@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import type { KnowledgeStore } from "./store.js";
+import type { SourceOutline } from "./wiki-source-outline.js";
+import { groupOutlinePlans, reviewedChapter } from "./wiki-outline-plans.js";
 import { IMAGE_DESCRIPTION_VERSION } from "./product-images.js";
 import { readingOrder, titleSubject, topicKey, wikiSourceContext } from "./wiki-topics.js";
 import { apiTopic, type ApiTopic } from "./wiki-api-topic.js";
@@ -13,6 +15,9 @@ export interface ArticleSource {
 }
 export interface ArticlePlan {
   topicGroupId: string; title: string; memberTopics: string[]; sources: ArticleSource[];
+  outlinePath?: string[];
+  officialReference?: boolean;
+  previousTopics?: string[];
   apiType?: string;
   apiParent?: string;
   guideKey?: string;
@@ -93,6 +98,10 @@ function chapters(families: Family[], key: string) {
   });
 }
 
+// Both the planner and the reader alias knowledge_product_documents as p.
+export const WIKI_SOURCE_MEMBER_SQL = `COALESCE(NULLIF(p.topic_group_id,''),(SELECT b.topic_id FROM knowledge_product_document_bindings b
+        WHERE b.document_id=p.id AND b.status='active'),'family:' || p.document_family_id)`;
+
 /** Keep editions of a source family together. Merge families only on an
  * exact subject within the same area, language, product and access boundary. */
 export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
@@ -102,8 +111,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
   if (cached?.key === key) return cached;
   const rows = store.db.prepare(`
     SELECT d.id,d.title,d.solution,d.module,d.project_name_snapshot AS product,p.document_family_id AS familyId,
-      COALESCE(NULLIF(p.topic_group_id,''),(SELECT b.topic_id FROM knowledge_product_document_bindings b
-        WHERE b.document_id=p.id AND b.status='active'),'family:' || p.document_family_id) AS member,
+      ${WIKI_SOURCE_MEMBER_SQL} AS member,
       p.version,p.language,p.source_path AS sourcePath,p.source_sha256 AS sourceSha256,
       d.source_sha256 AS documentSha,p.normalized_content_sha256 AS normalizedSha,p.parser_version AS parser,
       CASE WHEN c.classification='product' THEN 1 ELSE 0 END AS publicSource
@@ -150,7 +158,53 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
     if (!contexts.has(row.member)) contexts.set(row.member, new Set());
     contexts.get(row.member)!.add(id);
   }
-  const plans: ArticlePlan[] = [], byId = new Map<string, ArticlePlan>();
+  const links=new Map<string,SourceOutline>();
+  if (store.db.prepare("SELECT 1 FROM knowledge_wiki_source_outline LIMIT 1").get()) {
+    const lookup=store.db.prepare("SELECT document_id,entry_json FROM knowledge_wiki_source_outline WHERE document_id IN (SELECT value FROM json_each(?))");
+    const ids=rows.map(s=>s.id);
+    for(const {document_id,entry_json} of lookup.iterate(JSON.stringify(ids)) as Iterable<{document_id:string;entry_json:string}>)
+      links.set(document_id,JSON.parse(entry_json));
+  }
+  const chunkCounts=new Map<string,number>(), protectedChapters=new Map<string,Set<string>>();
+  if (links.size) {
+    // Count indexed passages without reading their content or the page bodies.
+    const counts=store.db.prepare("SELECT j.value AS id,(SELECT count(*) FROM knowledge_chunks WHERE document_id=j.value) AS n FROM json_each(?) j");
+    for (const row of counts.iterate(JSON.stringify([...links.keys()])) as Iterable<{id:string;n:number}>)
+      chunkCounts.set(row.id,row.n);
+    const protectedPages=store.db.prepare(`SELECT p.topic_group_id AS id,
+        (SELECT member_topics_json FROM knowledge_wiki_article_revisions r WHERE r.page_id=p.id ORDER BY r.revision DESC LIMIT 1) AS members
+      FROM knowledge_wiki_pages p INDEXED BY idx_wiki_article_topic
+      WHERE p.topic_group_id GLOB 'outline:*' AND p.project_id IS ? AND p.environment IS ?
+        AND p.id NOT LIKE 'engine-wiki:%'
+        AND (p.status<>'draft' OR p.generation_status<>'succeeded' OR p.created_by<>0 OR
+          EXISTS(SELECT 1 FROM knowledge_wiki_page_revisions h WHERE h.page_id=p.id AND h.author_id<>0))
+      ORDER BY (p.status='published') DESC,p.created_at,p.rowid`);
+    for (const row of protectedPages.iterate(scope.projectId ?? null,scope.environment ?? null) as Iterable<{id:string;members:string|null}>)
+      if (!protectedChapters.has(row.id)) protectedChapters.set(row.id,new Set(JSON.parse(row.members ?? "[]")));
+  }
+  // A title-based subject can gain a new family between editions. Keep
+  // review ownership at the family level before forming subject plans.
+  if (protectedChapters.size) {
+    const reservations=new Map<string,string[]>();
+    for (const [id,members] of protectedChapters) for (const member of members) {
+      if (!reservations.has(member)) reservations.set(member,[]);
+      reservations.get(member)!.push(id);
+    }
+    for (const [key,group] of [...subjects]) {
+      if (group.length<2 || group[0].api) continue;
+      const partitions=new Map<string,Family[]>();
+      for (const family of group) {
+        const owner=reviewedChapter(family.sources,links,reservations) ?? "";
+        if (!partitions.has(owner)) partitions.set(owner,[]);
+        partitions.get(owner)!.push(family);
+      }
+      if (partitions.size<2) continue;
+      moved.add(key);
+      subjects.delete(key);
+      for (const [owner,parts] of partitions) subjects.set(digest(["reviewed",key,owner]),parts);
+    }
+  }
+  const subjectsOnly: ArticlePlan[] = [], byId = new Map<string, ArticlePlan>();
   const guideOwners = new Map<string,string>();
   const legacySources = new Map<string,Set<string>>();
   const split = new Map<string, Set<string>>();
@@ -173,7 +227,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
     const title = api && (!single || chapter) ? api.name + (chapter ? " — " + chapter : "")
       : single ? lead.title : subjectContext(lead).subject || lead.title;
     const plan: ArticlePlan = { topicGroupId, title, memberTopics, sources, ...(api ? { apiType: api.type, apiParent:parent } : {}) };
-    plans.push(plan);
+    subjectsOnly.push(plan);
     byId.set(topicGroupId, plan);
     // Include the scoped parent ID in every chapter ID, so queued work can
     // follow a type both growing into chapters and collapsing back to one.
@@ -209,6 +263,19 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
   for (const [id,targets] of split) {
     if (targets.size === 1 && legacyContexts.get(id) && !byId.has(id)) byId.set(id, byId.get([...targets][0])!);
   }
+  if (links.size) {
+    for (const plan of subjectsOnly) {
+      const book=links.get(plan.sources[0].id);
+      if (plan.apiType && book?.library==="Form Designer" && plan.sources.every(s=>{
+        const linked=links.get(s.id);
+        return linked?.book===book.book && linked.archive===book.archive && linked.library===book.library;
+      })) {
+        plan.officialReference=true;
+        plan.outlinePath=["API reference",plan.apiType];
+      }
+    }
+  }
+  const plans=links.size ? groupOutlinePlans(subjectsOnly,links,byId,split,guideOwners,legacySources,chunkCounts,protectedChapters) : subjectsOnly;
   plans.sort((a,b) => a.title.localeCompare(b.title) || a.topicGroupId.localeCompare(b.topicGroupId));
   const resolveIds = (id: string) => {
     const plan = byId.get(id);
@@ -243,16 +310,29 @@ export function recordWikiAttempt(covered: Record<string,string[]>, id: string, 
     writable:true,enumerable:true,configurable:true});
 }
 
-export interface FailedWikiRequest { parent:string; refs?:string[] }
-export interface CompletedWikiPins { parent:string; refs:string[] }
+export interface FailedWikiRequest { parent:string; refs?:string[]; guide?:boolean }
+export interface CompletedWikiPins { parent:string; refs:string[]; guide?:boolean }
 
 export function recordChapterResult(payload: {
   chapterVersions?:Record<string,string>; chapterParents?:Record<string,string>; chapterSources?:Record<string,string[]>;
   failedRequests?:Record<string,FailedWikiRequest>; completedPins?:Record<string,CompletedWikiPins>;
+  guideMembers?:Record<string,string[]>;
 }, id:string, version:string, failed:boolean) {
   const supersedesFailure = Object.hasOwn(payload.failedRequests ?? {},id);
   const entry = {value:version,writable:true,enumerable:true,configurable:true};
   Object.defineProperty(payload.chapterVersions ??= {},id,entry);
+  if (Object.hasOwn(payload.guideMembers ?? {},id)) {
+    const refs=payload.guideMembers![id];
+    const pin={...entry,value:{parent:id,refs,guide:true}};
+    if (failed) {
+      delete payload.completedPins?.[id];
+      Object.defineProperty(payload.failedRequests ??= {},id,pin);
+    } else {
+      delete payload.failedRequests?.[id];
+      Object.defineProperty(payload.completedPins ??= {},id,pin);
+    }
+    return supersedesFailure;
+  }
   const parent = chapterId.exec(id)?.[1] ?? payload.chapterParents?.[id];
   const refs = Object.hasOwn(payload.chapterSources ?? {},id) ? payload.chapterSources![id] : undefined;
   if (!failed && parent && refs)
@@ -355,6 +435,12 @@ export function pendingWikiWork(catalog: Catalog, payload: {
       guideMembers.get(target)!.add(member);
     }
   }
+  function followGuides(members:string[]) {
+    for (const member of members) {
+      const current=catalog.guideOwners.get(member);
+      if (current) addGuide(catalog.byId.get(current)!,[member]);
+    }
+  }
   function followPins(parent:string, refs:string[]) {
     if (!owners.has(parent)) {
       const bySource = new Map<string,string>();
@@ -372,19 +458,35 @@ export function pendingWikiWork(catalog: Catalog, payload: {
   // boundary. Keep the original selection, never the entire sibling type.
   const pins = payload.completedPins as Record<string,CompletedWikiPins> | undefined;
   if (pins && payload.catalogKey !== catalog.key) {
-    for (const [id,{parent}] of Object.entries(pins)) {
+    for (const [id,{parent,guide}] of Object.entries(pins)) {
       const live = catalog.byId.get(id);
-      if (live?.topicGroupId === id && live.apiParent === parent &&
+      if (live?.topicGroupId === id && (guide ? live.guideKey : live.apiParent === parent) &&
           (!requestedIds || requestedIds.has(id)) && versions?.[id] === catalog.chapterVersion(live)) continue;
       stalePins.add(id);
     }
-    for (const id of stalePins) followPins(pins[id].parent,pins[id].refs);
+    for (const id of stalePins) {
+      const pin=pins[id];
+      if (pin.guide) followGuides(pin.refs);
+      else followPins(pin.parent,pin.refs);
+    }
   }
   // If an import removes an attempted chapter, resolve its replacement
   // before retiring the old error. A pin may follow only its own sources.
   const failed = payload.failedRequests as Record<string,FailedWikiRequest> | undefined;
-  for (const [id,{parent,refs}] of Object.entries(failed ?? {})) {
+  for (const [id,{parent,refs,guide}] of Object.entries(failed ?? {})) {
     const live = catalog.byId.get(id);
+    if (guide) {
+      // Repartitioning changes the catalog epoch. A provider failure alone
+      // must not rescan all earlier guides at every five-call checkpoint.
+      if (payload.catalogKey===catalog.key) continue;
+      if (live?.topicGroupId===id && live.guideKey && refs?.every(ref=>live.guideMembers?.includes(ref))) {
+        if (requestedIds && !requestedIds.has(id)) continue;
+        if (versions?.[id]===catalog.chapterVersion(live)) continue;
+      }
+      followGuides(refs ?? []);
+      superseded.push(id);
+      continue;
+    }
     if (live?.topicGroupId === id && live.apiParent === parent &&
         (!refs || refs.every(ref => live.sources.some(source=>source.id === ref)))) {
       if (requestedIds && !requestedIds.has(id)) continue;
@@ -411,10 +513,7 @@ export function pendingWikiWork(catalog: Catalog, payload: {
     if (guide && originalMembers && Object.hasOwn(originalMembers,id)) {
       // A temporary merge must not make this job claim unrelated members.
       // Follow the original scoped members even through repeated title edits.
-      for (const member of originalMembers[id]) {
-        const current = catalog.guideOwners.get(member);
-        if (current) addGuide(catalog.byId.get(current)!,[member]);
-      }
+      followGuides(originalMembers[id]);
       continue;
     }
     // Several outstanding chapters can carry the same whole-type request.
@@ -477,6 +576,7 @@ export function describePlan(plan: ArticlePlan) {
   const { topicGroupId, title, sources, memberTopics } = plan;
   return { topicGroupId, title, solution: sources[0].solution ?? undefined, module: sources[0].module ?? undefined,
     supportedVersions: [...new Set(sources.map(source => source.version))].sort(),
+    ...(plan.outlinePath ? {outlinePath:plan.outlinePath} : {}),
     sourceCount: sources.length, memberCount: memberTopics.length };
 }
 
@@ -498,7 +598,8 @@ export function articleManifest(store: KnowledgeStore) {
       imageCount += images.length;
       return [source, chunks.all(source.id), images];
     });
-    const format = plan.apiType ? ["api-reference-v1",plan.apiParent,plan.apiType,plan.title] : "illustrated-article-v1";
+    const format = plan.apiType ? [plan.officialReference ? "api-reference-v2" : "api-reference-v1",plan.apiParent,plan.apiType,plan.title]
+      : plan.previousTopics ? ["outline-v1",plan.outlinePath,plan.title] : "illustrated-article-v1";
     return { fingerprint: digest([format, plan.topicGroupId, sources]), imageCount };
   };
 }

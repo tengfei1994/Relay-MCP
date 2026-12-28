@@ -41,6 +41,7 @@ interface Topic {
   title: string;
   generatedPageId?: string;
   memberCount: number;
+  outlinePath?: string[];
   sourceCount: number;
   imageCount: number;
   solution?: string;
@@ -249,7 +250,7 @@ export default function KnowledgeWikiGeneration() {
     </div>
     <section className="glass grid grid-cols-2 divide-x divide-y divide-white/10 md:grid-cols-4 md:divide-y-0" aria-label="Wiki generation summary">
       {[{ label: "Active jobs", value: running.length }, { label: "Paused jobs", value: paused },
-        { label: "Generated topics", value: preview?.summary.generated }, { label: "Topics total", value: preview?.topicsPage.total }].map(item =>
+        { label: "Generated articles", value: preview?.summary.generated }, { label: "Article plans", value: preview?.topicsPage.total }].map(item =>
         <div key={item.label} className="min-w-0 px-5 py-4">
           <p className="text-[13px] text-muted">{item.label}</p>
           <p className="mt-2 font-display text-2xl font-semibold text-fg">{item.value?.toLocaleString() ?? "—"}</p>
@@ -281,6 +282,7 @@ export default function KnowledgeWikiGeneration() {
                 <div className="break-words font-medium text-fg">{generatedPageId
                   ? <Link className="hover:underline" to={pageLink(generatedPageId)}>{title} <ArrowUpRight size={13} className="inline" /></Link>
                   : title}</div>
+                {topic.outlinePath?.length ? <div className="mt-1 break-words text-xs text-muted">{topic.outlinePath.join(" › ")}</div> : null}
                 <div className="mt-1 text-xs text-muted">{topic.memberCount} groups · {topic.sourceCount} sources · {topic.imageCount} images</div>
               </td>
               <td className="px-3 py-3 text-muted">{[topic.solution, topic.module].filter(Boolean).join(" / ") || "Unassigned"}</td>

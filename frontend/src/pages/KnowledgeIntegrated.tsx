@@ -370,19 +370,32 @@ function WikiOutline({ level, depth = 0, ...actions }: OutlineActions & {
   </div>;
 }
 
+function isDeveloperReference(node: WikiNavigationNode) {
+  return node.path.some(segment => /^(?:API reference|Developer reference)(?: \(.+\))?$/i.test(segment));
+}
+
 function TopicLinks({ level, onOpenTopic }: Pick<OutlineActions,"onOpenTopic"> & { level: WikiNavigationLevel }) {
   const [visible, setVisible] = useState(36);
-  return <>
-    {level.nodes.length ? <div className="wiki-topic-landing-grid">{level.nodes.slice(0,visible).map(node =>
+  const references = level.nodes.filter(isDeveloperReference);
+  const guides = level.nodes.filter(node => !isDeveloperReference(node));
+  const group = (nodes: WikiNavigationNode[], heading?: string) => nodes.length > 0 && <>
+    {heading && <h3 className="wiki-library-heading">{heading}
+      <span>{nodes.reduce((sum,node) => sum+node.readingCount,0).toLocaleString()} topics</span>
+    </h3>}
+    <div className="wiki-topic-landing-grid">{nodes.slice(0,visible).map(node =>
       <button key={node.key} type="button" onClick={() => onOpenTopic(node.key)} className="wiki-topic-landing-item">
         <TopicBook path={node.key} />
-        <span><strong>{node.label}</strong><small>{node.readingCount === 1
+        <span><strong>{node.label === "Developer reference" ? "Developer guides" : node.label}</strong><small>{node.readingCount === 1
           ? node.count === 1 ? "1 page" : node.count.toLocaleString() + " chapters"
           : node.readingCount.toLocaleString() + " topics"}</small></span>
         <ChevronRight size={16} aria-hidden="true" />
-      </button>)}</div> : null}
-    {level.nodes.length > visible && <button type="button" className="wiki-more" onClick={() => setVisible(n => n+36)}>
-      Show more topics · {visible} of {level.nodes.length}
+      </button>)}</div>
+  </>;
+  return <>
+    {group(guides, references.length ? "Guides" : undefined)}
+    {group(references, guides.length ? "Developer reference" : undefined)}
+    {Math.max(guides.length,references.length) > visible && <button type="button" className="wiki-more" onClick={() => setVisible(n => n+36)}>
+      Show more topics · {Math.min(visible,guides.length)+Math.min(visible,references.length)} of {level.nodes.length}
     </button>}
   </>;
 }
@@ -390,11 +403,12 @@ function TopicLinks({ level, onOpenTopic }: Pick<OutlineActions,"onOpenTopic"> &
 function WikiTopicLanding({ path, level, onOpenPage, onOpenTopic, onMore }: OutlineActions & { path: string; level?: WikiNavigationLevel }) {
   const label = path.split("/").filter(Boolean).at(-1);
   const articles = level?.descendantTotal ?? 0;
+  const split = level?.nodes.some(isDeveloperReference) && level.nodes.some(node=>!isDeveloperReference(node));
   return <section className="wiki-topic-landing" aria-labelledby="wiki-topic-landing-title">
     <h2 id="wiki-topic-landing-title">{label || (level?.search ? "Search results" : "Topic library")}</h2>
     {!level || (level.loading && !articles) ? <p role="status">Loading topics…</p>
       : level.error ? <p role="alert">{level.error}</p>
-      : articles ? <p>{!level.search && <>{level.readingCount.toLocaleString()} {level.readingCount === 1 ? "topic" : "topics"} · </>}{articles.toLocaleString()} {articles === 1 ? "page" : "pages"}</p>
+      : articles ? <p>{!level.search && !split && <>{level.readingCount.toLocaleString()} {level.readingCount === 1 ? "topic" : "topics"} · </>}{articles.toLocaleString()} {articles === 1 ? "page" : "pages"}</p>
       : <div className="wiki-reader-empty"><BookOpen size={36} aria-hidden="true" /><p>No articles here yet. Try another topic or adjust the filters.</p></div>}
     {level && <TopicLinks key={path} level={level} onOpenTopic={onOpenTopic} />}
     {level?.pages.length ? <div className="wiki-topic-landing-pages">

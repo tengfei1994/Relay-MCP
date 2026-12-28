@@ -7,7 +7,8 @@ import { parse as parseYaml } from "yaml";
 import { diffLines } from "diff";
 import type { KnowledgeStore } from "./store.js";
 import type { KnowledgeDocument } from "./domain.js";
-import { parseHelpHtml, parseToc, parsePdfBytes, type ParsedHelpHtml } from "./parsers.js";
+import { parseHelpHtml, parsePdfBytes, type ParsedHelpHtml } from "./parsers.js";
+import { isOutlineScript, outlineBookKey, outlineSourcePath, outlineWriter, parseHelpOutlines, type SourceOutline } from "./wiki-source-outline.js";
 import { resolveChmExtractor, chmExtractionArguments } from "./chm-extractor.js";
 import { IMAGE_EXTENSIONS, MAX_IMAGE_BYTES, refreshProductImages, type ProductImageImportStats } from "./product-image-import.js";
 import { legacyHtmlBody } from "./product-image-html2.js";
@@ -114,7 +115,7 @@ function files(root: string): string[] {
     const info = lstatSync(path);
     if (info.isSymbolicLink()) continue;
     if (info.isDirectory()) result.push(...files(path));
-    else if (SUPPORTED.has(extname(entry).toLowerCase()) || (extname(entry).toLowerCase() === ".js" && /(?:^|[\\/])(?:_toc|Data[\\/]Tocs)(?:[\\/]|$)/i.test(relative(root, path)))) result.push(path);
+    else if (SUPPORTED.has(extname(entry).toLowerCase()) || isOutlineScript(path)) result.push(path);
   }
   return result;
 }
@@ -330,6 +331,103 @@ export async function importKnowledgeProductsAsync(store: KnowledgeStore, option
   });
 }
 
+function sourceOutlines(root:string, source:string, paths:string[], warn:(message:string)=>void, scannedBooks:Set<string>, version:string) {
+  let bytes=0;
+  return parseHelpOutlines(paths.filter(isOutlineScript).map(file=>({
+    path:relative(root,file),
+    read() {
+      const size=statSync(file).size;
+      if (size>8*1024*1024 || bytes+size>64*1024*1024) throw Error("TOC size limit exceeded");
+      bytes+=size;
+      return new TextDecoder("utf-8",{fatal:true}).decode(readFileSync(file));
+    },
+  })),warn,scannedBooks,resolve(source),version);
+}
+
+/** Source archives for pre-outline imports. Do not re-import documents,
+ * execute CHM tools, touch images/embeddings or enqueue generation. */
+export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, version:string, apply=false) {
+  const expanded:string[]=[];
+  try {
+    const {root,budget}=openProductSource(rootPath,expanded);
+    expandNestedZips(root,expanded,0,budget);
+    const paths=files(root), warnings:string[]=[];
+    const scannedBooks=new Set<string>();
+    const entries=sourceOutlines(root,rootPath,paths,message=>warnings.push(message),scannedBooks,version);
+    if (!scannedBooks.size && !entries.size) throw Error(warnings.join("; ") || "No official outline found");
+    // An HTML page may have been removed from a current book's menu or
+    // listed under multiple parents. Match its bytes before dropping its link.
+    const verified=new Map<string,SourceOutline|undefined>();
+    const duplicates=new Set<string>();
+    for (const path of paths) {
+      if (!/\.html?$/i.test(path)) continue;
+      const key=outlineSourcePath(relative(root,path)), entry=entries.get(key);
+      const identity=sha256(readFileSync(path))+"|"+key;
+      if (verified.has(identity)) duplicates.add(identity);
+      verified.set(identity,entry);
+    }
+    const scan=store.db.transaction(()=>{
+      const docs=store.db.prepare("SELECT p.id,p.source_path,p.source_sha256 FROM knowledge_product_documents p INDEXED BY idx_wiki_source_products "+
+        "JOIN knowledge_documents d INDEXED BY idx_wiki_source_documents ON d.id=p.id "+
+        "JOIN knowledge_product_classifications c ON c.document_id=p.id "+
+        "WHERE d.kind='product_document' AND d.lifecycle IN ('approved','verified') AND c.classification='product' "+
+        "AND d.source_sha256=p.source_sha256 AND p.version=?").all(version) as {id:string;source_path:string;source_sha256:string}[];
+      // A shared relative path and identical bytes do not establish the
+      // owner of reused help pages. Honor recorded archive provenance and
+      // leave ambiguous matches untouched, even on the first backfill.
+      // Unlike chapter grouping, backfill must retain the edition token.
+      const archiveName=(path:string)=>outlineSourcePath(path).split("/").filter(Boolean).at(-1);
+      const archive=archiveName(resolve(rootPath));
+      if (!archive) throw Error("Missing source archive name");
+      const history=new Map<string,Set<string>>();
+      const runs=store.db.prepare("SELECT id,source_root FROM knowledge_ingest_runs WHERE source_root IS NOT NULL").all() as {id:string;source_root:string}[];
+      const members=store.db.prepare("SELECT document_id FROM knowledge_product_document_items WHERE run_id=? AND document_id IS NOT NULL").pluck();
+      const allowed=new Set(docs.map(doc=>doc.id));
+      for (const run of runs) {
+        const owner=archiveName(run.source_root);
+        if (!owner) continue;
+        for (const id of members.iterate(run.id) as Iterable<string>) {
+          if (!allowed.has(id)) continue;
+          if (!history.has(id)) history.set(id,new Set());
+          history.get(id)!.add(owner);
+        }
+      }
+      const candidates=new Map<string,string>();
+      for (const doc of docs) {
+        const owners=history.get(doc.id);
+        if (!owners || owners.size!==1 || !owners.has(archive)) continue;
+        const key=doc.source_sha256+"|"+outlineSourcePath(doc.source_path);
+        if (candidates.has(key)) duplicates.add(key);
+        candidates.set(key,doc.id);
+      }
+      const write=apply ? outlineWriter(store.db) : undefined;
+      const previous=apply ? store.db.prepare("SELECT entry_json FROM knowledge_wiki_source_outline WHERE document_id=?").pluck() : undefined;
+      let matched=0,changed=0,unlisted=0;
+      for(const [key,id] of candidates) {
+        if (!verified.has(key) || duplicates.has(key)) continue;
+        const entry=verified.get(key);
+        if (entry) matched++;
+        else unlisted++;
+        if (!write) continue;
+        // A valid outer book might also link into a missing or corrupt
+        // nested book. Don't transfer its existing links to the outer book.
+        const old=previous?.get(id);
+        if (typeof old==="string") {
+          const oldBook=outlineBookKey(JSON.parse(old));
+          const path=key.slice(key.indexOf("|")+1);
+          if (!scannedBooks.has(oldBook) && !entries.ambiguous.get(path)?.has(oldBook) &&
+              (!entry || outlineBookKey(entry)!==oldBook)) continue;
+        }
+        if (entry || old) changed+=write(id,entry);
+      }
+      return {version,applied:apply,matched,changed,unlisted,unmatched:docs.length-matched-unlisted,warnings};
+    });
+    return apply ? scan.immediate() : scan();
+  } finally {
+    for (const path of expanded.reverse()) rmSync(path,{recursive:true,force:true});
+  }
+}
+
 type ImageBackfillOptions = { root: string; apply?: boolean; progress?: (processed: number, total: number) => void;
   onPageError?: (path: string, error: unknown) => void } & (
   { version: string } |
@@ -413,7 +511,16 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
     if (usage) report.imageUsage = usage.result;
     if (!base.sampleManagerVersion) throw new Error("sampleManagerVersion is required (or provide it in manifest.yaml)");
     // Synchronous imports record nested archive errors on the existing ingest run.
-    const { inputFiles, expanded: imageRoots, warnings } = prepare();
+    const { inputFiles: filesToImport, expanded: imageRoots, warnings } = prepare();
+    const inputFiles=filesToImport.filter(file=>!isOutlineScript(file));
+    const scannedBooks=new Set<string>();
+    const incomplete:string[]=[];
+    const outline=sourceOutlines(root,options.root,filesToImport,message=>incomplete.push(message),scannedBooks,base.sampleManagerVersion);
+    report.warnings.push(...incomplete);
+    // A missing or unrecognized index cannot authorize removing an
+    // unchanged document's mapping. Reconcile only verified books.
+    const oldOutline=store.db.prepare("SELECT entry_json FROM knowledge_wiki_source_outline WHERE document_id=?").pluck();
+    const writeOutline=outlineWriter(store.db);
     report.warnings.push(...warnings);
     global.gc?.();
     store.db.exec("CREATE INDEX IF NOT EXISTS idx_knowledge_topics_lower_title ON knowledge_topics(lower(canonical_title))");
@@ -432,8 +539,8 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       const raw = readFileSync(path);
       const ext = extname(path).toLowerCase();
       const htmlParsed = ext === ".html" || ext === ".htm" ? parseHelpHtml(raw.toString("utf8")) : undefined;
-      const tocEntries = ext === ".js" ? parseToc(raw.toString("utf8")) : [];
-      const body = ext === ".pdf" ? (options.pdfText?.[path] ?? pdfToText(raw)) : ext === ".chm" ? `[CHM archive: ${raw.length} bytes; extraction is staged for the CHM parser]` : tocEntries.length ? `# Navigation\n\n${tocEntries.map((entry) => `- ${entry.title} -> ${entry.path}`).join("\n")}` : htmlParsed?.text ?? raw.toString("utf8");
+
+      const body = ext === ".pdf" ? (options.pdfText?.[path] ?? pdfToText(raw)) : ext === ".chm" ? `[CHM archive: ${raw.length} bytes; extraction is staged for the CHM parser]` : htmlParsed?.text ?? raw.toString("utf8");
       const sourceHash = sha256(raw);
       sourceHashes.push(`${relativePath}:${sourceHash}`);
       const parsed = infer(relativePath, body, local.documentFamilyId, local.documentType, local.module, ext === ".html" || ext === ".htm" ? raw.toString("utf8") : undefined, htmlParsed);
@@ -499,7 +606,7 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       const prior = (store.db.prepare("SELECT d.id,d.lifecycle FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id WHERE p.document_family_id=? AND p.version=? AND p.source_path=? AND d.id<>? ORDER BY d.updated_at DESC").all(familyId,version,relativePath,id) as Array<{id:string;lifecycle:string}>).find(row=>sameImportScope(store,row.id,options));
       const createdAt = now;
       store.upsertDocument({ id, kind: "product_document", title: parsed.title, body, lifecycle: "approved", projectNameSnapshot: local.product, sampleManagerVersion: version, solution: local.solution, module: parsed.module, visibility: "global", scopeType: "version", scopeKey: version, locator: `product-doc:${relativePath}`, commit: options.sourceCommit, sha256: sourceHash, createdAt, updatedAt: createdAt });
-      const metadata = { confidence: parsed.confidence, reasons: parsed.reasons, module: parsed.module, sourceFormat: htmlParsed?.sourceFormat ?? (tocEntries.length ? "toc" : parsed.sourceFormat), sourcePath: relativePath, sourceHash, normalizedContentSha256, parserVersion: HTML_PARSER_VERSION, ...(ext === ".pdf" && options.pdfText?.[path] !== undefined ? { pdfExtraction: "pdf-parse" } : {}), stableIdentifiers: parsed.stableIdentifiers, links: htmlParsed?.links ?? [], images: htmlParsed?.images ?? [], tocEntries, manifestRule: rule };
+      const metadata = { confidence: parsed.confidence, reasons: parsed.reasons, module: parsed.module, sourceFormat: htmlParsed?.sourceFormat ?? parsed.sourceFormat, sourcePath: relativePath, sourceHash, normalizedContentSha256, parserVersion: HTML_PARSER_VERSION, ...(ext === ".pdf" && options.pdfText?.[path] !== undefined ? { pdfExtraction: "pdf-parse" } : {}), stableIdentifiers: parsed.stableIdentifiers, links: htmlParsed?.links ?? [], images: htmlParsed?.images ?? [], tocEntries: [], manifestRule: rule };
       store.db.prepare(`INSERT INTO knowledge_product_documents(id,document_family_id,document_type,language,authority,source_path,source_sha256,version,sections_json,metadata_json,revision_id,topic_group_id,normalized_content_sha256,parser_version,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET normalized_content_sha256=excluded.normalized_content_sha256,parser_version=excluded.parser_version,updated_at=excluded.updated_at`).run(id, familyId, parsed.documentType, local.language ?? "en", local.authority ?? "official", relativePath, sourceHash, version, JSON.stringify(parsed.sections), JSON.stringify(metadata), revisionId, `family:${familyId}`, normalizedContentSha256, HTML_PARSER_VERSION, createdAt, createdAt);
       if (!advanceCurrentProductBinding(store, id, familyId, version, relativePath, now,options)) {
         // A document family is the compatibility identity used by the first
@@ -526,6 +633,15 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       report.documents.push(id); report.items.push({ path: relativePath, id, status: prior?.id ? "updated" : "imported" });
       if (hasBatchTables) store.db.prepare("INSERT OR REPLACE INTO knowledge_product_document_items(id,run_id,relative_path,document_id,status,source_sha256,metadata_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)").run(`${runId}:${relativePath}`, runId, relativePath, id, prior?.id ? "updated" : "imported", sourceHash, JSON.stringify(metadata), now, now);
       })();
+      // Unchanged HTML can move in the publisher's table of contents.
+      if (htmlParsed) {
+        const targetPath=outlineSourcePath(relativePath);
+        const entry=outline.get(targetPath);
+        const old=oldOutline.get(id);
+        const book=typeof old==="string" ? outlineBookKey(JSON.parse(old)) : undefined;
+        if (!book || scannedBooks.has(book) || outline.ambiguous.get(targetPath)?.has(book) ||
+            (entry && outlineBookKey(entry)===book)) writeOutline(id,entry);
+      }
       // Also run on unchanged documents. Sibling images can change independently
       // of the HTML digest, including on a re-import of pre-image documents.
       if (options.classification !== "project" && (htmlParsed || ext === ".md" || ext === ".markdown")) {

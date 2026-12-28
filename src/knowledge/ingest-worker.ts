@@ -428,7 +428,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         nextCursor++;
         const whole = plan && !attempted && Object.hasOwn(payload.chapterParents ?? {},topicGroupId);
         const siblings = whole ? latest.resolveIds(plan.apiParent!) : [];
-        if (plan?.apiParent) {
+        if (plan?.apiParent || (plan?.guideKey && attempted)) {
           inBatchVersions[topicGroupId] = dispatchedVersion!;
           if (recordChapterResult(payload,topicGroupId,dispatchedVersion!,failure !== undefined)) retireFailure(topicGroupId);
         }

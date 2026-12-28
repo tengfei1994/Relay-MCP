@@ -116,10 +116,10 @@ function localPath(book:string,url:string) {
 
 // A book can be at the archive root. Use the logical archive name without
 // temporary extraction directories or version tokens, never an absolute path.
-function archiveIdentity(source:string) {
+function archiveIdentity(source:string,version?:string) {
   const name=posix.basename(outlineSourcePath(source)).replace(/\.zip$/i,"")
-    .replace(/(?:^|[ _-])v?\d+(?:\.\d+)+(?=$|[ _-])/ig," ")
-    .replace(/[ _-]+/g," ").trim().toLowerCase();
+    .split(/[ _-]+/).filter(token=>token.replace(/^v/i,"")!==version)
+    .join(" ").trim().toLowerCase();
   return createHash("sha256").update(name).digest("hex").slice(0,32);
 }
 
@@ -139,8 +139,8 @@ function developerLibrary(book:string,heading:string) {
 
 /** Resolve once per import. Duplicate targets under different branches are
  * deliberately left unassigned. Corrupt books never affect other books. */
-export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>void=()=>{}, scannedBooks=new Set<string>(), source?:string) {
-  const archive=source ? archiveIdentity(source) : undefined;
+export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>void=()=>{}, scannedBooks=new Set<string>(), source?:string, version?:string) {
+  const archive=source ? archiveIdentity(source,version) : undefined;
   const books=new Map<string,OutlineScript[]>(), targets=new Map<string,SourceOutline | null>();
   for(const file of files) {
     if (!isOutlineScript(file.path)) continue;

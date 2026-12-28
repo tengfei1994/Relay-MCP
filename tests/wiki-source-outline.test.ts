@@ -75,8 +75,9 @@ test("root and nested developer manuals use the official title without exposing 
 test("separate root manuals cannot share a chapter while edition folders retain one volume",t=>{
   const {store,add,write}=fixture(t);
   const files=[script("Data/Tocs/toc.js",tree),script("Data/Tocs/toc_Chunk0.js",chunk)];
-  const root=(name:string)=>parseHelpOutlines(files,undefined,undefined,name).get("Content/SM/Add.htm")!;
-  const a=root("Redbook 21.3.zip"),b=root("Bluebook 21.3.zip"),older=root("Redbook 21.1.zip");
+  const root=(name:string,version="21.3")=>parseHelpOutlines(files,undefined,undefined,name,version).get("Content/SM/Add.htm")!;
+  const a=root("Redbook 21.3.zip"),b=root("Bluebook 21.3.zip"),older=root("Redbook 21.1.zip","21.1");
+  assert.notEqual(root("Protocol 1.0.zip").archive,root("Protocol 2.0.zip").archive);
   assert.equal(a.book,".");
   assert.notEqual(a.archive,b.archive);
   assert.ok(!JSON.stringify(a).includes("Redbook"));
@@ -198,6 +199,9 @@ test("a partial archive removes obsolete links only from the book with an update
   assert.equal(backfillWikiOutline(store,file,"21.3",true).changed,1);
   assert.deepEqual(books.all(),["B/DS_HTML5"]);
   assert.equal(backfillWikiOutline(store,file,"21.3",true).changed,0);
+  const reimported=importKnowledgeProducts(store,{root:file,sampleManagerVersion:"21.3",solution:"SampleManager",module:"Lab",classification:"product"});
+  assert.equal(reimported.unchanged,2);
+  assert.deepEqual(books.all(),["B/DS_HTML5"]);
   pack(false,true);
   const repaired=backfillWikiOutline(store,file,"21.3",true);
   assert.equal(repaired.changed,1);
@@ -329,7 +333,7 @@ test("a legacy synthesis alias of one remaining guide does not select the entire
 test("an outline article keeps its current location when only the older edition of a moved family is cited",async t=>{
   const {store,add,chapter,write}=fixture(t);
   add("a");add("old",{member:"a",version:"21.1"});add("b");
-  write("a",chapter);write("b",chapter);
+  write("a",chapter);write("b",{...chapter,order:4});
   write("old",{...chapter,book:"21.1 Docs/User/DS_HTML5",parent:"former",path:["Legacy"]});
   const driver=new WikiGenerationService(store,undefined,{chat:async()=>({text:JSON.stringify({sections:[
     {key:"first",title:"Old",body:"Earlier",kind:"version",productVersion:"21.1",sourceRefs:["old"]},
@@ -337,6 +341,9 @@ test("an outline article keeps its current location when only the older edition 
   ]})})} as ManagedProviderHandle);
   await driver.generate({topicGroupId:"topic-a"});
   assert.deepEqual(listWikiDirectoryAssignments(store)[0].displayPath,["SampleManager",...chapter.path]);
+  write("old",{...chapter,book:"21.1 Docs/User/DS_HTML5",order:5});
+  ensureWikiDirectoryAssignments(store);
+  assert.equal(listWikiDirectoryAssignments(store)[0].officialOrder,1);
 });
 
 test("large documents split before a combined evidence pass can exceed its budget",t=>{

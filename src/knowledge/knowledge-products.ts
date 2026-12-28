@@ -331,7 +331,7 @@ export async function importKnowledgeProductsAsync(store: KnowledgeStore, option
   });
 }
 
-function sourceOutlines(root:string, source:string, paths:string[], warn:(message:string)=>void, scannedBooks?:Set<string>) {
+function sourceOutlines(root:string, source:string, paths:string[], warn:(message:string)=>void, scannedBooks:Set<string>, version:string) {
   let bytes=0;
   return parseHelpOutlines(paths.filter(isOutlineScript).map(file=>({
     path:relative(root,file),
@@ -342,7 +342,7 @@ function sourceOutlines(root:string, source:string, paths:string[], warn:(messag
       bytes+=size;
       return data;
     },
-  })),warn,scannedBooks,resolve(source));
+  })),warn,scannedBooks,resolve(source),version);
 }
 
 /** Source archives for pre-outline imports. Do not re-import documents,
@@ -354,7 +354,7 @@ export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, versi
     expandNestedZips(root,expanded,0,budget);
     const paths=files(root), warnings:string[]=[];
     const scannedBooks=new Set<string>();
-    const entries=sourceOutlines(root,rootPath,paths,message=>warnings.push(message),scannedBooks);
+    const entries=sourceOutlines(root,rootPath,paths,message=>warnings.push(message),scannedBooks,version);
     if (!scannedBooks.size && !entries.size) throw Error(warnings.join("; ") || "No official outline found");
     // An HTML page may have been removed from a current book's menu or
     // listed under multiple parents. Match its bytes before dropping its link.
@@ -514,9 +514,12 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
     const inputFiles=filesToImport.filter(file=>!isOutlineScript(file));
     const scannedBooks=new Set<string>();
     const incomplete:string[]=[];
-    const outline=sourceOutlines(root,options.root,filesToImport,message=>incomplete.push(message),scannedBooks);
+    const outline=sourceOutlines(root,options.root,filesToImport,message=>incomplete.push(message),scannedBooks,base.sampleManagerVersion);
     report.warnings.push(...incomplete);
-    const oldOutline=incomplete.length ? store.db.prepare("SELECT entry_json FROM knowledge_wiki_source_outline WHERE document_id=?").pluck() : undefined;
+    // A full reimport without any index explicitly returns to the legacy
+    // planner. In a multi-book import only reconcile the books supplied.
+    const oldOutline=filesToImport.some(isOutlineScript) ?
+      store.db.prepare("SELECT entry_json FROM knowledge_wiki_source_outline WHERE document_id=?").pluck() : undefined;
     const writeOutline=outlineWriter(store.db);
     report.warnings.push(...warnings);
     global.gc?.();

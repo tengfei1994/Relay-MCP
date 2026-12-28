@@ -228,7 +228,9 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     let section=sharedSection(docs,d=>d.entry);
     // A chapter can cite the earlier edition of a family that later moved.
     // Only consult its own live, scoped plan if the citations are incomplete.
-    if (item.topicGroupId?.startsWith("outline:") && (!section || item.versions.some(v=>!docs.some(d=>d.version===v)))) {
+    const hasMissingEdition=()=>item.versions.some(version=>docs.some(family=>
+      !docs.some(d=>d.version===version && d.member===family.member)));
+    if (item.topicGroupId?.startsWith("outline:") && (!section || hasMissingEdition())) {
       const scope={projectId:text(row.project_id),environment:text(row.environment)};
       const key=JSON.stringify(scope);
       if (!scopedCatalogs.has(key)) scopedCatalogs.set(key,wikiCatalog(store,scope));

@@ -71,6 +71,23 @@ test("root and nested developer manuals use the official title without exposing 
   }
 });
 
+test("separate root manuals cannot share a chapter while edition folders retain one volume",t=>{
+  const {store,add,write}=fixture(t);
+  const files=[script("Data/Tocs/toc.js",tree),script("Data/Tocs/toc_Chunk0.js",chunk)];
+  const root=(name:string)=>parseHelpOutlines(files,undefined,undefined,name).get("Content/SM/Add.htm")!;
+  const a=root("Redbook 21.3.zip"),b=root("Bluebook 21.3.zip"),older=root("Redbook 21.1.zip");
+  assert.equal(a.book,".");
+  assert.notEqual(a.archive,b.archive);
+  assert.ok(!JSON.stringify(a).includes("Redbook"));
+  const editions=[{version:"21.1",entry:{...older,book:"21.1 Docs"}},{version:"21.3",entry:{...a,book:"21.3 Docs"}}];
+  assert.equal(sharedSection(editions,s=>s.entry),editions[1].entry);
+  add("first");write("first",a);
+  add("second");write("second",b);
+  assert.equal(wikiCatalog(store,{}).plans.length,2);
+  write("second",a);
+  assert.equal(wikiCatalog(store,{}).plans.length,1);
+});
+
 test("corrupt or cyclic indexes fall back independently and ambiguous links stay out of the catalog",()=>{
   const bad=script("Other/_toc/c0.js",'(function () { Innovasys.DynamicToc.injectNodeInfo("n0",null,[{"id":"a","t":"oops","u":"x.htm"}])})();globalThis.fail()');
   const warnings:string[]=[];
@@ -297,6 +314,18 @@ test("short official API references retain signatures, detail and citations with
   assert.equal(wikiCatalog(store,{}).byId.get("topic-Hide")!.officialReference,undefined);
   await assert.rejects(service.generate({topicGroupId:"topic-Hide"}),/unexpected provider call/);
   assert.deepEqual(new Set(page.sourceRefs),new Set(["Show(String[])","Hide"]));
+});
+
+test("a single-member API reference includes the signature from metadata even when the passage omits it",async t=>{
+  const {store,add,chapter,write}=fixture(t);
+  add("one",{owner:"View",title:"Show Method"});
+  store.db.prepare("UPDATE knowledge_product_documents SET document_family_id=? WHERE id='one'").run("help:Thermo.SM~Thermo.SM.View~Show(String,Int32)");
+  write("one",{...chapter,library:"Form Designer"});
+  const service=new WikiGenerationService(store,undefined,{chat:async()=>{throw Error("unexpected provider call")}} as ManagedProviderHandle);
+  const result=await service.generate({topicGroupId:"topic-one"});
+  const page=new WikiService(store).get({actorId:0,isAdmin:true,id:result.pageId});
+  assert.match(page.body,/Show\(String,Int32\)/);
+  assert.deepEqual(page.sourceRefs,["one"]);
 });
 
 test("a book change invalidates an in-flight chapter and leaves no incomplete revision",async t=>{

@@ -18,7 +18,10 @@ citations, image references, permissions and version.
    npm run knowledge:wiki-outline -- "$KNOWLEDGE_DB_PATH" "$ARCHIVE" "$VERSION"
    ```
 
-   Use the same outer folder or ZIP layout as the original import. The tool
+   Use the original archive or folder name and internal layout. Books in
+   separate archives are identified by the archive name and relative book
+   path. Keep the same logical name between editions, changing only the
+   version token (e.g. `Lab 21.1.zip` and `Lab 21.3.zip`). The tool
    checks relative path, source SHA-256, version, product classification and
    lifecycle. Unlisted pages and non-HTML sources can legitimately remain
    unmatched. An unlisted HTML file whose path and bytes match the source

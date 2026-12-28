@@ -76,7 +76,7 @@ function referenceSections(plan:ArticlePlan, sources:TopicSource[], imageCount:n
     body:s.chunks.map(c=>c.content).join("\n\n"),
     sourceRefs:[s.id],chunkRefs:s.chunks.map(c=>c.id),
   }));
-  if (sources.length>1) sections.unshift({
+  sections.unshift({
     key:"index",kind:"common",title:"Member index",
     body:["| Member | Signature |","| --- | --- |",...sources.map(s=>"| "+cell(s.title)+" | "+cell(signature(s))+" |")].join("\n"),
     sourceRefs:sources.map(s=>s.id),chunkRefs:sources.map(s=>s.chunks[0].id),

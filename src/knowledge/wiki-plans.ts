@@ -224,7 +224,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
       const book=links.get(plan.sources[0].id);
       if (plan.apiType && book?.library==="Form Designer" && plan.sources.every(s=>{
         const linked=links.get(s.id);
-        return linked?.book===book.book && linked.library===book.library;
+        return linked?.book===book.book && linked.archive===book.archive && linked.library===book.library;
       })) {
         plan.officialReference=true;
         plan.outlinePath=["API reference",plan.apiType];

@@ -215,7 +215,7 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     const {language,product}=docs[0];
     if (language && language!=="en") path[0]+=" ("+language+")";
     return {officialPath:[cleanLabel(product),...path].filter((value):value is string=>!!value),officialOrder:section.order,
-      officialLibrary:section.library,officialBoundary:JSON.stringify([docs[0].boundary,outlineVolume(section.book),section.library])};
+      officialLibrary:section.library,officialBoundary:JSON.stringify([docs[0].boundary,section.archive,outlineVolume(section.book),section.library])};
   }
   const candidates = base.map((item) => ({
     identityKey: item.identityKey,

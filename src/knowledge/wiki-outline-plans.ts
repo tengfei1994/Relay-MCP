@@ -7,7 +7,7 @@ type Positioned = {plan:ArticlePlan; entry:SourceOutline};
 const maxPlans=12, maxDocuments=40;
 
 export function outlineVolume(book:string) {
-  return book.replace(/(?:^|\/)v?\d+(?:\.\d+)+(?:[-_ ]+docs?)?\//ig,"/");
+  return book.split("/").filter(part=>!/^v?\d+(?:\.\d+)+(?:[-_ ]+docs?)?$/i.test(part)).join("/") || ".";
 }
 
 /** Use the latest edition's entire set of links. A guide covering several
@@ -18,7 +18,7 @@ export function sharedSection<T extends {version:string}>(sources:T[], lookup:(s
   for(const source of sources) {
     if (source.version!==version) continue;
     const item=lookup(source);
-    if (!item || (entry && (entry.book!==item.book || entry.library!==item.library || entry.parent!==item.parent ||
+    if (!item || (entry && (entry.archive!==item.archive || entry.book!==item.book || entry.library!==item.library || entry.parent!==item.parent ||
         JSON.stringify(entry.path)!==JSON.stringify(item.path)))) return;
     if (!entry || item.order<entry.order) entry=item;
   }
@@ -28,7 +28,7 @@ export function sharedSection<T extends {version:string}>(sources:T[], lookup:(s
   for(const source of sources) {
     if (source.version===version) continue;
     const older=lookup(source);
-    if (!older || older.library!==entry.library || outlineVolume(older.book)!==outlineVolume(entry.book)) return;
+    if (!older || older.archive!==entry.archive || older.library!==entry.library || outlineVolume(older.book)!==outlineVolume(entry.book)) return;
   }
   return entry;
 }
@@ -59,7 +59,7 @@ export function groupOutlinePlans(
     if (entry.library==="Form Designer" && / Assembly$/i.test(entry.path[0])) continue;
     const context=JSON.stringify([source.publicSource,source.language,source.product,source.solution,source.module]);
     if (plan.sources.some(s=>JSON.stringify([s.publicSource,s.language,s.product,s.solution,s.module])!==context)) continue;
-    const key=JSON.stringify([context,entry.book,entry.library,entry.parent,entry.path]);
+    const key=JSON.stringify([context,entry.archive,entry.book,entry.library,entry.parent,entry.path]);
     if (!groups.has(key)) groups.set(key,[]);
     groups.get(key)!.push({plan,entry});
   }

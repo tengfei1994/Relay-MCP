@@ -1,10 +1,12 @@
 import type Database from "better-sqlite3";
+import { createHash } from "node:crypto";
 import { posix } from "node:path";
 
 /** The parent is scoped to a specific help book. Keep its full breadcrumb
  * for matching even when the reader shows a shorter version. */
 export interface SourceOutline {
   book: string;
+  archive?: string;
   library: string;
   parent: string;
   path: string[];
@@ -110,8 +112,17 @@ function localPath(book:string,url:string) {
   return posix.join(book,path);
 }
 
-export function outlineBookKey(entry:Pick<SourceOutline,"book"|"library">) {
-  return JSON.stringify([entry.book,entry.library]);
+// A book can be at the archive root. Use the logical archive name without
+// temporary extraction directories or version tokens, never an absolute path.
+function archiveIdentity(source:string) {
+  const name=posix.basename(outlineSourcePath(source)).replace(/\.zip$/i,"")
+    .replace(/(?:^|[ _-])v?\d+(?:\.\d+)+(?=$|[ _-])/ig," ")
+    .replace(/[ _-]+/g," ").trim().toLowerCase();
+  return createHash("sha256").update(name).digest("hex").slice(0,32);
+}
+
+export function outlineBookKey(entry:Pick<SourceOutline,"archive"|"book"|"library">) {
+  return JSON.stringify([entry.archive,entry.book,entry.library]);
 }
 
 function developerLibrary(book:string,heading:string) {
@@ -125,7 +136,8 @@ function developerLibrary(book:string,heading:string) {
 
 /** Resolve once per import. Duplicate targets under different branches are
  * deliberately left unassigned. Corrupt books never affect other books. */
-export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>void=()=>{}, scannedBooks=new Set<string>()) {
+export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>void=()=>{}, scannedBooks=new Set<string>(), source?:string) {
+  const archive=source ? archiveIdentity(source) : undefined;
   const books=new Map<string,OutlineScript[]>(), targets=new Map<string,SourceOutline | null>();
   for(const file of files) {
     if (!isOutlineScript(file.path)) continue;
@@ -153,13 +165,13 @@ export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>
         const owns=node.children.length>0 || parent===undefined;
         if (node.url) {
           const key=localPath(book,node.url);
-          if (key) found.push([key,{book,library,parent:owns?id:parent!,path:owns?branch:path,order:seen.size}]);
+          if (key) found.push([key,{archive,book,library,parent:owns?id:parent!,path:owns?branch:path,order:seen.size}]);
         }
         for (const child of node.children) walk(child,branch,id);
       }
       roots.forEach(root=>walk(root,[]));
       if (seen.size!==nodes.size) throw Error("Unreachable TOC nodes");
-      scannedBooks.add(outlineBookKey({book,library}));
+      scannedBooks.add(outlineBookKey({archive,book,library}));
       for(const [key,item] of found) {
         const old=targets.get(key);
         if (old===undefined) targets.set(key,item);

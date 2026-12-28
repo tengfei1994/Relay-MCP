@@ -331,7 +331,7 @@ export async function importKnowledgeProductsAsync(store: KnowledgeStore, option
   });
 }
 
-function sourceOutlines(root:string, paths:string[], warn:(message:string)=>void, scannedBooks?:Set<string>) {
+function sourceOutlines(root:string, source:string, paths:string[], warn:(message:string)=>void, scannedBooks?:Set<string>) {
   let bytes=0;
   return parseHelpOutlines(paths.filter(isOutlineScript).map(file=>({
     path:relative(root,file),
@@ -342,7 +342,7 @@ function sourceOutlines(root:string, paths:string[], warn:(message:string)=>void
       bytes+=size;
       return data;
     },
-  })),warn,scannedBooks);
+  })),warn,scannedBooks,resolve(source));
 }
 
 /** Source archives for pre-outline imports. Do not re-import documents,
@@ -354,7 +354,7 @@ export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, versi
     expandNestedZips(root,expanded,0,budget);
     const paths=files(root), warnings:string[]=[];
     const scannedBooks=new Set<string>();
-    const entries=sourceOutlines(root,paths,message=>warnings.push(message),scannedBooks);
+    const entries=sourceOutlines(root,rootPath,paths,message=>warnings.push(message),scannedBooks);
     if (!scannedBooks.size) throw Error(warnings.join("; ") || "No official outline found");
     // An HTML page may have been removed from a current book's menu or
     // listed under multiple parents. Match its bytes before dropping its link.
@@ -482,7 +482,7 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
     // Synchronous imports record nested archive errors on the existing ingest run.
     const { inputFiles: filesToImport, expanded: imageRoots, warnings } = prepare();
     const inputFiles=filesToImport.filter(file=>!isOutlineScript(file));
-    const outline=sourceOutlines(root,filesToImport,message=>report.warnings.push(message));
+    const outline=sourceOutlines(root,options.root,filesToImport,message=>report.warnings.push(message));
     const writeOutline=outlineWriter(store.db);
     report.warnings.push(...warnings);
     global.gc?.();

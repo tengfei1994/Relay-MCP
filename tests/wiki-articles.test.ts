@@ -659,6 +659,47 @@ test("withdrawing failed and in-flight chapters retires the error even without a
   assert.deepEqual(calls,["Events:1","Events:2","Methods:1","Properties:1"]);
 });
 
+test("failed singleton API work follows its new article when another type is generating", async t => {
+  const {store,add}=fixture(t);
+  const put=(id:string,owner:string) => {
+    add(id,id+" Property");
+    store.db.prepare("UPDATE knowledge_product_documents SET topic_group_id=?,document_family_id=? WHERE id=?")
+      .run(id,"help:Company~Company."+owner+"~"+id,id);
+  };
+  put("a","Box"); put("b","Jar");
+  const {job} = enqueueWikiGenerationDetailed(store,{});
+  const calls:string[] = [];
+  t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
+    calls.push(topicGroupId);
+    if (calls.length===1) throw new Error("Superseded singleton");
+    if (calls.length===2) put("c","Box");
+    return {topicGroupId};
+  });
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET status='running',control_state='active',owner_token='test',owner_pid=? WHERE id=?")
+    .run(process.ppid,job!.id);
+  assert.equal((await executeIngestJob(store,job!.id,{ownerToken:"test"})).status,"succeeded");
+  assert.deepEqual(calls,["a","b",wikiCatalog(store,{}).byId.get("a")!.topicGroupId]);
+});
+
+test("a failed pinned chapter can be replaced after its sources shift", async t => {
+  const {store,add}=fixture(t);
+  for (let i=10;i<52;i++) add("item"+i,"Run Method");
+  store.db.exec("UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.Box~Run('||id||')'");
+  const ids = wikiCatalog(store,{}).plans.map(plan=>plan.topicGroupId).sort();
+  const {job} = enqueueWikiGenerationDetailed(store,{topicGroupIds:ids});
+  const calls:string[] = [];
+  t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
+    calls.push(topicGroupId);
+    if (calls.length===1) throw new Error("Superseded chapter");
+    if (calls.length===2) store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='item10'");
+    return {topicGroupId};
+  });
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET status='running',control_state='active',owner_token='test',owner_pid=? WHERE id=?")
+    .run(process.ppid,job!.id);
+  assert.equal((await executeIngestJob(store,job!.id,{ownerToken:"test"})).status,"succeeded");
+  assert.deepEqual(calls,[...ids,...ids]);
+});
+
 test("shared topic IDs retain distinct property and method families across editions", t => {
   const {store,add} = fixture(t);
   const set = store.db.prepare("UPDATE knowledge_product_documents SET topic_group_id='box',document_family_id=?,version=? WHERE id=?");

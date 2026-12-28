@@ -243,14 +243,20 @@ export function recordWikiAttempt(covered: Record<string,string[]>, id: string, 
     writable:true,enumerable:true,configurable:true});
 }
 
+export interface FailedWikiRequest { parent:string; refs?:string[] }
+
 export function recordChapterResult(payload: {
-  chapterVersions?:Record<string,string>; chapterParents?:Record<string,string>; failedParents?:Record<string,string>;
+  chapterVersions?:Record<string,string>; chapterParents?:Record<string,string>; chapterSources?:Record<string,string[]>;
+  failedRequests?:Record<string,FailedWikiRequest>;
 }, id:string, version:string, failed:boolean) {
-  const supersedesFailure = Object.hasOwn(payload.failedParents ?? {},id);
+  const supersedesFailure = Object.hasOwn(payload.failedRequests ?? {},id);
   const entry = {value:version,writable:true,enumerable:true,configurable:true};
   Object.defineProperty(payload.chapterVersions ??= {},id,entry);
-  if (failed) Object.defineProperty(payload.failedParents ??= {},id,{...entry,value:payload.chapterParents?.[id]});
-  else delete payload.failedParents?.[id];
+  const parent = chapterId.exec(id)?.[1] ?? payload.chapterParents?.[id];
+  if (failed && parent) {
+    const refs = Object.hasOwn(payload.chapterSources ?? {},id) ? payload.chapterSources![id] : undefined;
+    Object.defineProperty(payload.failedRequests ??= {},id,{...entry,value:{parent,refs}});
+  } else delete payload.failedRequests?.[id];
   return supersedesFailure;
 }
 
@@ -286,7 +292,7 @@ export function restoreWikiProgress(payload: Record<string,unknown>, value: unkn
  * same scoped declaring type. A withdrawn source cannot select a new owner. */
 export function pendingWikiWork(catalog: Catalog, payload: {
   topicGroupIds?: unknown; cursor?: unknown; chapterSources?: unknown; completedChapters?: unknown; chapterParents?: unknown;
-  guideKeys?: unknown; guideMembers?: unknown; chapterVersions?: unknown;
+  guideKeys?: unknown; guideMembers?: unknown; chapterVersions?: unknown; failedRequests?: unknown;
 }, requestedIds?: ReadonlySet<string>) {
   const ids = Array.isArray(payload.topicGroupIds) ? payload.topicGroupIds.map(String) : [];
   const cursor = Math.max(0,Number(payload.cursor) || 0);
@@ -305,6 +311,7 @@ export function pendingWikiWork(catalog: Catalog, payload: {
   const saved = payload.chapterSources as Record<string,unknown> | undefined;
   const covered = payload.completedChapters as Record<string,unknown> | undefined;
   const versions = payload.chapterVersions as Record<string,string> | undefined;
+  const superseded: string[] = [];
   function add(id: string, source?: string, parent?: string) {
     // Enqueue checks run under the jobs write lock. Never read the chunks
     // and images of an unrelated completed chapter merely to test overlap.
@@ -341,6 +348,21 @@ export function pendingWikiWork(catalog: Catalog, payload: {
       if (!guideMembers.has(target)) guideMembers.set(target,new Set());
       guideMembers.get(target)!.add(member);
     }
+  }
+  // If an import removes an attempted chapter, resolve its replacement
+  // before retiring the old error. A pin may follow only its own sources.
+  const failed = payload.failedRequests as Record<string,FailedWikiRequest> | undefined;
+  for (const [id,{parent,refs}] of Object.entries(failed ?? {})) {
+    const live = catalog.byId.get(id);
+    if (live?.topicGroupId === id && live.apiParent === parent &&
+        (!refs || refs.every(ref => live.sources.some(source=>source.id === ref)))) continue;
+    for (const target of catalog.resolveIds(parent)) {
+      const plan = catalog.byId.get(target);
+      if (plan?.apiParent !== parent) continue;
+      if (!refs) add(target,undefined,parent);
+      else for (const source of plan.sources) if (refs.includes(source.id)) add(target,source.id,parent);
+    }
+    superseded.push(id);
   }
   for (const id of ids.slice(cursor)) {
     const retained = parents && Object.hasOwn(parents,id) ? parents[id] : undefined;
@@ -416,7 +438,7 @@ export function pendingWikiWork(catalog: Catalog, payload: {
     }
   }
   const chapterSources = Object.fromEntries([...chapters].map(([id,refs])=>[id,[...refs]]));
-  return { topicGroupIds:[...pending], chapterSources, chapterParents:Object.fromEntries(collapsed),
+  return { topicGroupIds:[...pending], chapterSources, chapterParents:Object.fromEntries(collapsed), superseded,
     guideKeys:Object.fromEntries(guideKeys),
     guideMembers:Object.fromEntries([...guideMembers].map(([id,members])=>[id,[...members]])) };
 }

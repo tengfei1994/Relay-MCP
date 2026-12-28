@@ -6,7 +6,7 @@ import type { KnowledgeStore } from "./store.js";
 import { readEngineControl, readEngineRuntime } from "./engine-config.js";
 import type { EngineModelBinding } from "./engine-model-gateway.js";
 import { importKnowledgeProductsAsync, type ProductDocumentImportOptions, type ProductDocumentImportReport } from "./knowledge-products.js";
-import { articleLabel, articleTarget, pendingWikiWork, recordChapterResult, recordWikiAttempt, restoreWikiProgress, wikiCatalog } from "./wiki-plans.js";
+import { articleLabel, articleTarget, pendingWikiWork, recordChapterResult, recordWikiAttempt, restoreWikiProgress, wikiCatalog, type FailedWikiRequest } from "./wiki-plans.js";
 import { listWikiTopicGenerationStatuses, WikiGenerationService, type WikiGenerationResult } from "./wiki-generation.js";
 import { ingestArtifactSet, type ArtifactIngestReport } from "./artifact-ingest.js";
 import { BackfillUnavailable, executeImageBackfill, IMAGE_BACKFILL_KIND } from "./product-image-backfill.js";
@@ -330,7 +330,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         topicGroupIds: string[]; projectId?: string; environment?: string; cursor?: number; article?: unknown;
         chapterSources?:Record<string,string[]>; completedChapters?:Record<string,string[]>; chapterParents?:Record<string,string>;
         guideKeys?:Record<string,string>; guideMembers?:Record<string,string[]>; chapterVersions?:Record<string,string>;
-        failedParents?:Record<string,string>;
+        failedRequests?:Record<string,FailedWikiRequest>;
       };
       const control = store.db.prepare("SELECT control_state,result_json FROM knowledge_ingest_jobs WHERE id=? AND status='running' AND owner_token=?").get(id, ownerToken) as { control_state?: string; result_json?: string } | undefined;
       if (!control) return ingestJobSnapshot(store, id);
@@ -359,16 +359,12 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
       const checkpointCursor = store.db.prepare(`UPDATE knowledge_ingest_jobs SET result_json=?,updated_at=?
         WHERE id=? AND status='running' AND owner_token=?`);
       const reconcile = (catalog:ReturnType<typeof wikiCatalog>) => {
-        // A withdrawn chapter may have no replacement left to generate.
-        // Reconcile even when every remaining sibling is already current.
-        for (const [old,parent] of Object.entries(payload.failedParents ?? {})) {
-          const live = catalog.byId.get(old);
-          if (live?.topicGroupId === old && live.apiParent === parent) continue;
+        const outstanding = pendingWikiWork(catalog,{...payload,cursor:nextCursor});
+        for (const old of outstanding.superseded) {
           retireFailure(old);
-          delete payload.failedParents![old];
+          delete payload.failedRequests![old];
           payload.chapterVersions![old] = "";
         }
-        const outstanding = pendingWikiWork(catalog,{...payload,cursor:nextCursor});
         payload.topicGroupIds = [...payload.topicGroupIds.slice(0,nextCursor), ...outstanding.topicGroupIds];
         payload.chapterSources = outstanding.chapterSources;
         payload.chapterParents = outstanding.chapterParents;
@@ -420,7 +416,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         nextCursor++;
         const whole = plan && !attempted && Object.hasOwn(payload.chapterParents ?? {},topicGroupId);
         const siblings = whole ? latest.resolveIds(plan.apiParent!) : [];
-        if (whole) {
+        if (plan?.apiParent) {
           inBatchVersions[topicGroupId] = dispatchedVersion!;
           if (recordChapterResult(payload,topicGroupId,dispatchedVersion!,failure !== undefined)) retireFailure(topicGroupId);
         }
@@ -430,8 +426,8 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         const changed = whole && (latest.key !== catalog.key ||
           (siblings.every(id=>Object.hasOwn(payload.chapterVersions!,id)) &&
             siblings.some(id=>id !== topicGroupId && payload.chapterVersions![id] !== latest.chapterVersion(latest.byId.get(id)!))));
-        if (changed) {
-          payload.topicGroupIds.splice(nextCursor,0,topicGroupId);
+        if (changed || (payload.failedRequests && latest.key !== catalog.key)) {
+          if (whole) payload.topicGroupIds.splice(nextCursor,0,topicGroupId);
           reconcile(latest);
           catalogKey = undefined;
           continue;

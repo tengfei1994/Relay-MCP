@@ -50,6 +50,13 @@ BEGIN
     UNION SELECT peer.id FROM knowledge_product_documents src
       CROSS JOIN knowledge_product_documents peer INDEXED BY idx_product_docs_topic_group ON peer.topic_group_id=src.topic_group_id
       WHERE src.id=${event === "DELETE" ? "OLD" : "NEW"}.document_id AND src.topic_group_id<>''
+    UNION SELECT peer.document_id FROM knowledge_product_documents src
+      CROSS JOIN knowledge_product_document_bindings peer INDEXED BY idx_product_bindings_topic ON peer.topic_id=src.topic_group_id AND peer.status='active'
+      WHERE src.id=${event === "DELETE" ? "OLD" : "NEW"}.document_id AND src.topic_group_id<>''
+    UNION SELECT peer.id FROM knowledge_product_documents src
+      CROSS JOIN knowledge_product_document_bindings b ON b.document_id=src.id AND b.status='active'
+      CROSS JOIN knowledge_product_documents peer INDEXED BY idx_product_docs_topic_group ON peer.topic_group_id=b.topic_id
+      WHERE src.id=${event === "DELETE" ? "OLD" : "NEW"}.document_id AND NULLIF(src.topic_group_id,'') IS NULL
     UNION SELECT peer.id FROM knowledge_product_documents src
       CROSS JOIN knowledge_product_documents peer INDEXED BY idx_product_docs_family ON peer.document_family_id=src.document_family_id
       WHERE src.id=${event === "DELETE" ? "OLD" : "NEW"}.document_id AND NULLIF(src.topic_group_id,'') IS NULL

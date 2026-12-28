@@ -387,11 +387,19 @@ test("a standalone guide citing only the previous edition follows the current of
   write("old",{...chapter,book:"21.1 Docs/User/DS_HTML5",parent:"former",path:["Legacy"]});
   const plan=wikiCatalog(store,{}).plans[0];
   assert.equal(plan.previousTopics,undefined);
+  store.db.exec(`INSERT INTO knowledge_topics(id,canonical_key,canonical_title,created_at,updated_at) VALUES ('topic-a','linked','Guide','now','now');
+    UPDATE knowledge_product_documents SET topic_group_id='' WHERE id='old';
+    INSERT INTO knowledge_product_document_bindings(id,topic_id,document_id,product_version,source_path,created_at,updated_at)
+      VALUES ('old','topic-a','old','21.1','old.htm','now','now');`);
   new WikiService(store).upsertGenerated({topicGroupId:plan.topicGroupId,pageKey:"a",title:"Guide",body:"Body",fingerprint:"a",
     sourceRefs:["old"],supportedVersions:["21.1","21.3"],sections:[{key:"main",kind:"common",title:"Overview",body:"Body",
       citations:[{documentId:"old",chunkIds:["old:chunk:0"]}],sortOrder:0}]});
   ensureWikiDirectoryAssignments(store);
   assert.deepEqual(listWikiDirectoryAssignments(store)[0].displayPath,["SampleManager",...chapter.path]);
+  write("a",{...chapter,order:3});
+  assert.ok(wikiDirectoryNeedsRepair(store,{}));
+  ensureWikiDirectoryAssignments(store);
+  assert.equal(listWikiDirectoryAssignments(store)[0].officialOrder,3);
 });
 
 test("the directory follows the latest chapter for editions linked by an active binding",t=>{
@@ -528,7 +536,9 @@ test("completed outline work follows only the selected members after a chapter b
   const second=after.byId.get("topic-item12")!;
   assert.notEqual(second.topicGroupId,first.topicGroupId);
   assert.deepEqual(remaining.stalePins,[first.topicGroupId]);
-  assert.deepEqual(new Set(remaining.topicGroupIds),new Set([first.topicGroupId,second.topicGroupId]));
+  const replacement=after.byId.get("topic-item1")!;
+  assert.notEqual(replacement.topicGroupId,first.topicGroupId);
+  assert.deepEqual(new Set(remaining.topicGroupIds),new Set([replacement.topicGroupId,second.topicGroupId]));
   assert.deepEqual(new Set(Object.values(remaining.guideMembers).flat()),new Set(first.guideMembers));
   assert.deepEqual(remaining.guideMembers[second.topicGroupId],[first.guideMembers!.at(-1)]);
 });
@@ -550,7 +560,10 @@ for(const fail of [false,true]) test("worker follows "+(fail?"failed":"completed
   const result=await executeIngestJob(store,job,{ownerToken:"test"});
   const second=wikiCatalog(store,{}).byId.get("topic-c")!.topicGroupId;
   assert.equal(result.status,"succeeded");
-  assert.deepEqual(calls,[first,"topic-other",first,second]);
+  const replacement=wikiCatalog(store,{}).byId.get("topic-a")!.topicGroupId;
+  assert.notEqual(replacement,first);
+  assert.deepEqual(calls.slice(0,2),[first,"topic-other"]);
+  assert.deepEqual(calls.slice(2).sort(),[replacement,second].sort());
 });
 
 test("publisher order crosses pre-grouped family boundaries and different inferred products remain separate",t=>{
@@ -686,6 +699,11 @@ test("a missing child chunk never turns an index page into a leaf and localized 
   assert.equal(parseHelpOutlines([missing,script("VGL/_toc/c3.js",scriptBody("c0").replace(/\[.*\]/,"[]"))],undefined,scanned).size,0);
   assert.equal(scanned.size,0);
   assert.equal(parseHelpOutlines([script(outline+"toc.js",tree),script(outline+"toc_Chunk1.js",chunk)]).size,0);
+  for (const suffix of ["","});"]) {
+    const damaged=chunk.slice(0,chunk.lastIndexOf("b:[")+3)+suffix;
+    assert.equal(parseHelpOutlines([script(outline+"toc.js",tree),script(outline+"toc_Chunk0.js",damaged)],undefined,scanned).size,0);
+    assert.equal(scanned.size,0);
+  }
   const entry={book:"Test",library:"",order:1,path:["Actions"],parent:"p"};
   readingSection(entry)[0]+=" (fr)";
   assert.deepEqual(readingSection(entry),["Actions"]);

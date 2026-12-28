@@ -157,12 +157,17 @@ export function groupOutlinePlans(
       maxCost=Math.max(maxCost,cost);
     }
     const path=readingSection(items[0].entry);
-    for (const [index,[topicGroupId,batch]] of [...batches].entries()) {
-      if (batch.length===1 && !protectedChapters.has(topicGroupId)) {
+    for (const [index,[slotKey,batch]] of [...batches].entries()) {
+      if (batch.length===1 && !protectedChapters.has(slotKey)) {
         batch[0].outlinePath=path;
         batch[0].sources=orderedSources(batch,entries);
         continue;
       }
+      // A slot can lose members when the publisher inserts a subject. Keep
+      // that draft intact until its reader can access replacement coverage.
+      const guideMembers=batch.flatMap(p=>p.guideMembers!);
+      const topicGroupId=protectedChapters.has(slotKey) ? slotKey :
+        prefix+createHash("sha256").update(JSON.stringify([...guideMembers].sort())).digest("hex").slice(0,32);
       const ids=batch.map(p=>p.topicGroupId);
       const heading=items[0].entry.path.at(-1)!;
       const short=(p:ArticlePlan)=>p.title.trim().replace(/\s+/g," ").slice(0,48);
@@ -170,7 +175,7 @@ export function groupOutlinePlans(
       const title=batches.size===1 ? heading : heading+" — "+(index+1)+(range ? " · "+range : "");
       const plan:ArticlePlan={
         title,topicGroupId,outlinePath:path,previousTopics:ids,guideKey:topicGroupId,
-        guideMembers:batch.flatMap(p=>p.guideMembers!),
+        guideMembers,
         memberTopics:[...new Set(batch.flatMap(p=>p.memberTopics))].sort(),
         sources:orderedSources(batch,entries),
       };

@@ -41,8 +41,14 @@ function madcap(files:OutlineScript[]) {
   for (const file of files) {
     if (file === main) continue;
     const chunkId=Number(file.path.match(/_Chunk(\d+)\.js$/i)?.[1]);
-    const chunk = file.read();
-    for (const [,literal,ids,titles] of chunk.matchAll(/'((?:\\.|[^'\\\r\n])+)':\{i:\[([\d, ]+)\],t:\[((?:'(?:\\.|[^'\\])*'[,]?\s*)+)\],b:\[/g)) {
+    const chunk = file.read().trim();
+    if (!chunk.startsWith("define({") || !chunk.endsWith("});")) throw Error("Incomplete MadCap chunk");
+    const rows=chunk.slice(8,-3).trim();
+    const record=/'((?:\\.|[^'\\\r\n])+)':\{i:\[(\d+(?:,\s*\d+)*)\],t:\[((?:'(?:\\.|[^'\\])*'[,]?\s*)+)\],b:\[(?:'(?:\\.|[^'\\])*'[,]?\s*)*\]\}(?:,\s*|$)/y;
+    while (record.lastIndex<rows.length) {
+      const match=record.exec(rows);
+      if (!match) throw Error("Invalid MadCap chunk entry");
+      const [,literal,ids,titles]=match;
       const url=literal.replace(/\\(['\\])/g,"$1");
       const names = Array.from(titles.matchAll(/'((?:\\.|[^'\\])*)'/g), m=>m[1].replace(/\\(['\\])/g,"$1"));
       ids.split(",").forEach((id,index)=>{

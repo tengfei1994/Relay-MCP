@@ -161,6 +161,17 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
     assert.equal(response.status, 200);
     assert.doesNotMatch(await response.text(), /withdrawn text/);
   });
+  await t.test("a concurrent directory repair supersedes the worker's old plan", async () => {
+    store.db.exec("UPDATE knowledge_wiki_directory_assignments SET taxonomy_version=2 WHERE page_id='p24'");
+    spy.mock.resetCalls();
+    let checks = 0;
+    onSnapshot = () => {
+      if (++checks === 2) store.db.exec("UPDATE knowledge_wiki_directory_assignments SET taxonomy_version=3,display_path='New path' WHERE page_id='p24'");
+    };
+    const result = await (await fetch(outline + "?search=Page%2024", { headers })).json() as any;
+    assert.equal(result.pages[0].directoryPath, "New path");
+    assert.ok(!spy.mock.calls.some(call => String(call.arguments[0]).includes("AS __wiki_rowid")), "never rebuild the catalog on Web");
+  });
   await t.test("repeated source withdrawals result in a bounded conflict", async () => {
     let changes = 0;
     onSnapshot = () => prepare("UPDATE knowledge_documents SET lifecycle='draft' WHERE id=?").run("doc" + (30 + ++changes));

@@ -19,7 +19,7 @@ import { enqueueArtifactImport, enqueueProductImport, enqueueProductMigration, e
 import { controlWikiGenerationJob, WikiGenerationControlError } from "../../knowledge/ingest-controls.js";
 import { wikiFailureMessage, wikiJobView } from "../../knowledge/wiki-job-view.js";
 import { listWikiTopicGenerationStatuses } from "../../knowledge/wiki-generation.js";
-import { ensureWikiDirectoryAssignments, WIKI_DIRECTORY_TAXONOMY_VERSION } from "../../knowledge/wiki-directory-assignments.js";
+import { applyWikiDirectoryPlan, WIKI_DIRECTORY_TAXONOMY_VERSION } from "../../knowledge/wiki-directory-assignments.js";
 import { attachWikiFigures } from "../../knowledge/wiki-figures.js";
 import { compareSourceBaselines, type SourceManifest } from "../../knowledge/source-baseline.js";
 import { compareSourceUpgradeWithSymbols } from "../../knowledge/source-symbol.js";
@@ -2260,15 +2260,16 @@ export async function knowledgeRoutes(app: FastifyInstance) {
         limit: parseBoundedInt(query.limit, 50, 1, 200), offset: parseBoundedInt(query.offset, 0, 0, 1_000_000),
       };
       let access: WikiAccessSnapshot | undefined;
+      let validateEngine: (() => void) | undefined;
       const result = await activeWikiService(store).list(input, async merge => {
         const snapshot = await wikiRead(reply, store, { kind: "list", input, canProduct, merge });
         if (!("local" in snapshot)) throw new Error("Invalid Wiki list result");
         access = snapshot.access;
-        return snapshot;
+        return { ...snapshot, onEngineRead: check => { validateEngine = check; } };
       });
       assertWikiActor(input, canProduct);
       if (!access) throw new Error("Missing Wiki access snapshot");
-      assertWikiWindowAccess(store, input, canProduct, result.items, access);
+      assertWikiWindowAccess(store, input, canProduct, result.items, access, validateEngine);
       return reply.send(result);
     } catch (error) { return sendError(reply, error, error instanceof WikiReadConflict ? 409 : 403); }
   });
@@ -2289,12 +2290,16 @@ export async function knowledgeRoutes(app: FastifyInstance) {
         limit: parseBoundedInt(query.limit, 50, 1, 100), offset: parseBoundedInt(query.offset, 0, 0, 1_000_000),
       } };
       let result = await wikiRead(reply, store, job);
-      if ("navigation" in result && !result.navigation) {
-        // Only the existing writer may reconcile missing or outdated assignments.
-        ensureWikiDirectoryAssignments(store, { projectId, environment });
+      if ("plan" in result) {
+        // The worker classified the directory. Never overwrite a newer repair.
+        const { plan, directoryEpoch } = result;
+        store.db.transaction(() => {
+          if (directoryEpoch === wikiReadEpoch(store, job.input, true))
+            applyWikiDirectoryPlan(store, job.input, plan);
+        }).immediate();
         result = await wikiRead(reply, store, job);
       }
-      if (!("navigation" in result) || !result.navigation) throw new WikiReadConflict("Wiki directory changed. Refresh the page.");
+      if (!("navigation" in result)) throw new WikiReadConflict("Wiki directory changed. Refresh the page.");
       const { navigation } = result;
       const pages = navigation.articles ?? navigation.pages;
       assertWikiWindowAccess(store, job.input, canProduct, pages, result.access);

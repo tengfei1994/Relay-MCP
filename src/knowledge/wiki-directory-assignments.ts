@@ -173,40 +173,29 @@ export function classifyWikiDirectory(candidates: WikiDirectoryCandidate[], taxo
   }));
 }
 
-function assignmentRow(store: KnowledgeStore, scope: WikiDirectoryScope, assignment: WikiDirectoryAssignment): WikiDirectoryAssignment {
-  const key = scopeKey(scope);
-  const row = { ...assignment, scopeProjectId: key.projectId, scopeEnvironment: key.environment };
-  const now = new Date().toISOString();
-  store.db.prepare(`INSERT INTO knowledge_wiki_directory_assignments
+function persistAssignments(store: KnowledgeStore, scope: WikiDirectoryScope, assignments: WikiDirectoryAssignment[]): number {
+  const persist = store.db.transaction(() => {
+    // Free unique page slots before inserting either half of legacy shared topics.
+    const key = scopeKey(scope);
+    const release = store.db.prepare(`DELETE FROM knowledge_wiki_directory_assignments
+      WHERE scope_project_id=? AND scope_environment=? AND page_id=? AND identity_key<>?`);
+    for (const row of assignments) release.run(key.projectId, key.environment, row.pageId, row.identityKey);
+    const write = store.db.prepare(`INSERT INTO knowledge_wiki_directory_assignments
     (scope_project_id,scope_environment,identity_key,page_id,topic_group_id,display_path,directory_context,raw_path,classification_source,taxonomy_version,created_at,updated_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(scope_project_id,scope_environment,identity_key) DO UPDATE SET
       page_id=excluded.page_id,topic_group_id=excluded.topic_group_id,display_path=excluded.display_path,
       directory_context=excluded.directory_context,raw_path=excluded.raw_path,classification_source=excluded.classification_source,
-      taxonomy_version=excluded.taxonomy_version,updated_at=excluded.updated_at`).run(
-    key.projectId, key.environment, row.identityKey, row.pageId, row.topicGroupId ?? null,
-    row.displayPath.join("/"), row.directoryContext ?? null, row.rawPath ?? null, row.classificationSource,
-    row.taxonomyVersion, now, now,
-  );
-  return { ...row, updatedAt: now };
-}
-
-function persistAssignments(store: KnowledgeStore, scope: WikiDirectoryScope, assignments: WikiDirectoryAssignment[]): number {
-  let written = 0;
-  const persist = store.db.transaction(() => {
-    // Free the unique page slot before inserting either half of a legacy
-    // shared-topic pair, independently of the two pages' ordering.
-    const key = scopeKey(scope);
-    const release = store.db.prepare(`DELETE FROM knowledge_wiki_directory_assignments
-      WHERE scope_project_id=? AND scope_environment=? AND page_id=? AND identity_key<>?`);
-    for (const row of assignments) release.run(key.projectId, key.environment, row.pageId, row.identityKey);
-    for (const assignment of assignments) {
-      assignmentRow(store, scope, assignment);
-      written += 1;
+      taxonomy_version=excluded.taxonomy_version,updated_at=excluded.updated_at`);
+    const now = new Date().toISOString();
+    for (const row of assignments) {
+      write.run(key.projectId, key.environment, row.identityKey, row.pageId, row.topicGroupId ?? null,
+        row.displayPath.join("/"), row.directoryContext ?? null, row.rawPath ?? null, row.classificationSource,
+        row.taxonomyVersion, now, now);
     }
   });
   persist.immediate();
-  return written;
+  return assignments.length;
 }
 
 export function listWikiDirectoryAssignments(store: KnowledgeStore, scope: WikiDirectoryScope = {}): WikiDirectoryAssignment[] {
@@ -238,7 +227,7 @@ export function backfillWikiDirectoryAssignments(store: KnowledgeStore, scope: W
   return { total: assignments.size, written, taxonomyVersion: WIKI_DIRECTORY_TAXONOMY_VERSION };
 }
 
-export function inspectWikiDirectoryAssignments(store: KnowledgeStore, scope: WikiDirectoryScope = {}) {
+export function planWikiDirectoryAssignments(store: KnowledgeStore, scope: WikiDirectoryScope = {}) {
   // A normal outline request should not materialize the entire catalog
   // twice. Fall through to canonicalization for duplicates or stale rows.
   const key = scopeKey(scope);
@@ -260,15 +249,21 @@ export function inspectWikiDirectoryAssignments(store: KnowledgeStore, scope: Wi
     return assignment?.pageId === row.id && assignment?.taxonomyVersion === WIKI_DIRECTORY_TAXONOMY_VERSION;
   });
   if (complete) return { total: rows.length, written: 0, taxonomyVersion: WIKI_DIRECTORY_TAXONOMY_VERSION };
-  return { rows, current };
+  return { plan: planChanges(store, rows, current) };
 }
 
 export function ensureWikiDirectoryAssignments(store: KnowledgeStore, scope: WikiDirectoryScope = {}): WikiDirectoryRefreshResult {
-  const state = inspectWikiDirectoryAssignments(store, scope);
-  return state.rows ? reconcileAssignments(store, scope, state.rows, state.current) : state;
+  const state = planWikiDirectoryAssignments(store, scope);
+  return state.plan ? applyWikiDirectoryPlan(store, scope, state.plan) : state;
 }
 
-function reconcileAssignments(store: KnowledgeStore, scope: WikiDirectoryScope, rows: Row[], current: WikiDirectoryAssignment[], requested: string[] = []): WikiDirectoryRefreshResult {
+export interface WikiDirectoryPlan {
+  total: number;
+  remove: string[];
+  affected: WikiDirectoryAssignment[];
+}
+
+function planChanges(store: KnowledgeStore, rows: Row[], current: WikiDirectoryAssignment[], requested: string[] = []): WikiDirectoryPlan {
   const previous = new Map(current.map(item => [item.identityKey, item]));
   const changed = new Set(requested);
   // v2 already recorded normalized source paths. Re-use them on upgrade so
@@ -285,19 +280,23 @@ function reconcileAssignments(store: KnowledgeStore, scope: WikiDirectoryScope, 
       old.displayPath.join("/") !== item.displayPath.join("/") || old.directoryContext !== item.directoryContext ||
       old.classificationSource !== item.classificationSource || old.rawPath !== item.rawPath;
   });
+  const remove = current.map(row => row.identityKey).filter(key => !assignments.has(key));
+  return { total: assignments.size, affected, remove };
+}
+
+export function applyWikiDirectoryPlan(store: KnowledgeStore, scope: WikiDirectoryScope, plan: WikiDirectoryPlan): WikiDirectoryRefreshResult {
   const key = scopeKey(scope);
   const written = store.db.transaction(() => {
     const remove = store.db.prepare("DELETE FROM knowledge_wiki_directory_assignments WHERE scope_project_id=? AND scope_environment=? AND identity_key=?");
-    for (const saved of current) {
-      if (!assignments.has(saved.identityKey)) remove.run(key.projectId, key.environment, saved.identityKey);
-    }
-    return persistAssignments(store, scope, affected);
+    for (const id of plan.remove) remove.run(key.projectId, key.environment, id);
+    return persistAssignments(store, scope, plan.affected);
   }).immediate();
-  return { total: assignments.size, written, taxonomyVersion: WIKI_DIRECTORY_TAXONOMY_VERSION };
+  return { total: plan.total, written, taxonomyVersion: WIKI_DIRECTORY_TAXONOMY_VERSION };
 }
 
 export function refreshWikiDirectoryAssignments(store: KnowledgeStore, input: WikiDirectoryScope & { topicGroupIds?: string[] } = {}): WikiDirectoryRefreshResult {
-  return reconcileAssignments(store, input, loadCanonicalRows(store, input), listWikiDirectoryAssignments(store, input), input.topicGroupIds);
+  const plan = planChanges(store, loadCanonicalRows(store, input), listWikiDirectoryAssignments(store, input), input.topicGroupIds);
+  return applyWikiDirectoryPlan(store, input, plan);
 }
 
 export function assignmentsByPage(store: KnowledgeStore, scope: WikiDirectoryScope = {}): Map<string, WikiDirectoryAssignment> {

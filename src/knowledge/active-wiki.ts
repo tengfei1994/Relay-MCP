@@ -66,7 +66,11 @@ export class ActiveWikiService {
     throw new EngineWikiError("unavailable", "Knowledge engine Wiki is unavailable; retry when the engine is healthy");
   }
 
-  async list(input: ScopedListInput, readLocal?: (merge: boolean) => Promise<{ local: WikiPageListResult; visiblePageIds: string[] }>): Promise<WikiPageListResult> {
+  async list(input: ScopedListInput, readLocal?: (merge: boolean) => Promise<{
+    local: WikiPageListResult;
+    visiblePageIds: string[];
+    onEngineRead?: (validate: () => void) => void;
+  }>): Promise<WikiPageListResult> {
     const localInput = this.localListInput(input);
     const limit = Math.max(1, Math.min(200, Math.trunc(input.limit ?? 50)));
     const offset = Math.max(0, Math.trunc(input.offset ?? 0));
@@ -112,6 +116,7 @@ export class ActiveWikiService {
       return this.local.list({ ...localInput, limit, offset });
     }
 
+    snapshot?.onEngineRead?.(() => this.engine!.assertListSources(engine));
     const merged = [...local, ...engine.filter(item => !this.enginePageShadowed(item, local))];
     const identity = (item: WikiPageListResult["items"][number]) => {
       const raw = item as unknown as Record<string, unknown>;

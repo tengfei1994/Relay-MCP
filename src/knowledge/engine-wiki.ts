@@ -120,10 +120,10 @@ export class EngineWikiService {
     return String(canonical.id) === String(row.id) ? undefined : String(canonical.id);
   }
 
-  private sourceRows(refs: string[], external = false): Source[] {
+  private sourceRows(refs: string[], external = false, loaded?: Map<string, Row>): Source[] {
     return [...new Set(refs)].map(ref => {
       const identity = external ? ref.split("|", 1)[0] : ref;
-      const row = this.store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE " + (external ? "external_document_id" : "id") + "=?").get(identity) as Row | undefined;
+      const row = loaded ? loaded.get(identity) : this.store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE " + (external ? "external_document_id" : "id") + "=?").get(identity) as Row | undefined;
       if (!row || row.status !== "published" || !optional(row.upstream_verified_at) ||
           row.external_knowledge_base_id !== this.options.knowledgeBaseId ||
           (row.project_id != null && !optional(row.project_id)) || (row.environment != null && !optional(row.environment)) ||
@@ -133,8 +133,8 @@ export class EngineWikiService {
       return { row, chunks: storedStrings(row.external_chunk_ids_json) };
     });
   }
-  private sources(refs: string[], scope: Scope, external = false): Source[] {
-    return this.sourceRows(refs, external).map(source => {
+  private sources(refs: string[], scope: Scope, external = false, loaded?: Map<string, Row>): Source[] {
+    return this.sourceRows(refs, external, loaded).map(source => {
       const sourceScope = this.scope(source.row);
       if ((!this.global(sourceScope) && (sourceScope.projectId !== scope.projectId || sourceScope.environment !== scope.environment)) ||
           (["productVersion", "topicId", "solution", "module"] as const).some(key => scope[key] && sourceScope[key] !== scope[key])) {
@@ -142,6 +142,17 @@ export class EngineWikiService {
       }
       return source;
     });
+  }
+  /** Remote pages can add citations absent from the local Wiki mapping.
+   * Revalidate even off-window sources that contributed to a merged total. */
+  assertListSources(items: Array<Scope & { sourceRefs: string[] }>): void {
+    const ids = [...new Set(items.flatMap(item => item.sourceRefs))];
+    if (!ids.length) return;
+    const rows = this.store.db.prepare(`SELECT id,status,upstream_verified_at,external_knowledge_base_id,project_id,
+      environment,product_version,topic_id,solution,module FROM knowledge_weknora_documents
+      WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)) as Row[];
+    const loaded = new Map(rows.map(row => [String(row.id), row]));
+    for (const item of items) this.sources(item.sourceRefs, item, false, loaded);
   }
   private hydrate(row: Row, remote: Row, actorId: number, isAdmin = false): EngineWikiPage {
     const current = this.store.db.prepare("SELECT * FROM knowledge_wiki_pages WHERE id=?").get(row.id) as Row | undefined;

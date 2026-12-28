@@ -128,6 +128,28 @@ test('Wiki key resolution and ID deep links enforce exact current project/enviro
     assert.equal(shared.statusCode,200,shared.body);
     assert.deepEqual(new Set(shared.json().pages.map((row:{id:string})=>row.id)),new Set([overview.id,draft.id]));
   }
+  // A source learned only from the upstream page is absent from the local
+  // directory. Its withdrawal still invalidates a total beyond the last page.
+  store.db.prepare("UPDATE knowledge_wiki_pages SET project_id=NULL,environment=NULL,status='published' WHERE id=?").run(managedId);
+  store.db.exec(`INSERT INTO knowledge_weknora_documents(id,external_document_id,external_knowledge_base_id,title,
+      normalized_content_sha256,parser_version,status,idempotency_key,created_at,updated_at,upstream_verified_at)
+    VALUES('remote-doc','remote-ref','private-fixture-kb','Source','hash','1','published','fixture','now','now','now')`);
+  let withdraw = false;
+  manager.request=async(_method, path)=>{
+    if(new URL(path,"http://fixture").searchParams.get("page")==="1")
+      return {pages:[{slug:"entity/samplemanager-pims",title:"Example",content:"Example",version:1,source_refs:["remote-ref"]}],total_pages:2};
+    if(withdraw) store.db.exec("UPDATE knowledge_weknora_documents SET status='deprecated' WHERE id='remote-doc'");
+    return {pages:[],total_pages:2};
+  };
+  const emptyWindow={url:"/api/knowledge/wiki?offset=10",headers:{"x-other":"1"}};
+  const allowed=await app.inject(emptyWindow);
+  assert.equal(allowed.statusCode,200,allowed.body);
+  assert.equal(allowed.json().total,1);
+  assert.deepEqual(allowed.json().items,[]);
+  withdraw=true;
+  const withdrawn=await app.inject(emptyWindow);
+  assert.equal(withdrawn.statusCode,403,withdrawn.body);
+  assert.equal(withdrawn.json().total,undefined);
  } finally {
   await app.close();store.close();(db as any).session.client.close();
   for(const [key,value]of Object.entries(previous)){if(value===undefined)delete process.env[key];else process.env[key]=value;}

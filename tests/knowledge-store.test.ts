@@ -6,6 +6,7 @@ import { join } from "path";
 import { tmpdir } from "os";
 import { createKnowledgeStore } from "../src/knowledge/store.ts";
 import { wikiReadEpoch } from "../src/knowledge/wiki-access.ts";
+import { removeWikiReadMigration } from "./fixtures/wiki-visibility.ts";
 import { INITIAL_KNOWLEDGE_SCHEMA } from "../src/knowledge/migrations/001-initial.ts";
 import { KNOWLEDGE_DOMAIN_SCHEMA } from "../src/knowledge/migrations/002-domain.ts";
 
@@ -26,13 +27,8 @@ test("Wiki visibility upgrade follows existing references, engine aliases and ex
   let store = createKnowledgeStore({ dbPath });
   t.after(() => { store.close(); cleanup(root); });
   // Recreate the pre-upgrade state with already-populated Wiki rows.
-  const triggers = store.db.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'wiki_read_*'").pluck().all();
-  for (const trigger of triggers) store.db.exec(`DROP TRIGGER "${trigger}"`);
+  removeWikiReadMigration(store);
   store.db.exec(`
-    DROP TABLE knowledge_wiki_read_epochs;
-    DROP TABLE knowledge_wiki_read_refs;
-    DROP INDEX idx_wiki_read_mapped_document;
-    DELETE FROM schema_migrations WHERE version='064-wiki-read-visibility';
     INSERT INTO knowledge_wiki_pages(id,page_key,title,body,project_id,environment,source_refs_json,created_by,created_at,updated_at) VALUES
       ('one','one','One','Body','1','dev','["external","external"]',0,'now','now'),
       ('two','two','Two','Body','2',NULL,'["local"]',0,'now','now'),

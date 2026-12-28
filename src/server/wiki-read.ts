@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import type { KnowledgeStore } from "../knowledge/store.js";
-import { visibleWikiPageIds, wikiAccessSnapshot, type WikiAccessSnapshot } from "../knowledge/wiki-access.js";
-import { inspectWikiDirectoryAssignments } from "../knowledge/wiki-directory-assignments.js";
+import { visibleWikiPageIds, wikiAccessSnapshot, wikiReadEpoch, type WikiAccessSnapshot } from "../knowledge/wiki-access.js";
+import { planWikiDirectoryAssignments, type WikiDirectoryPlan } from "../knowledge/wiki-directory-assignments.js";
 import { WikiService, type WikiNavigationQuery, type WikiNavigationResult, type WikiPageListQuery, type WikiPageListResult } from "../knowledge/wiki.js";
 
 export type WikiRead =
@@ -9,15 +9,19 @@ export type WikiRead =
   | { kind: "list"; input: WikiPageListQuery; canProduct: boolean; merge: boolean };
 
 export type WikiSnapshot = { access: WikiAccessSnapshot } &
-  ({ navigation: WikiNavigationResult | null } | { local: WikiPageListResult; visiblePageIds: string[] });
+  ({ navigation: WikiNavigationResult } | { plan: WikiDirectoryPlan; directoryEpoch: number }
+    | { local: WikiPageListResult; visiblePageIds: string[] });
 
 /** Called inside one read transaction. Never construct a migrating store on a reader. */
 export function readWikiSnapshot(db: Database.Database, job: WikiRead): WikiSnapshot {
   const store = { db } as KnowledgeStore;
   const wiki = new WikiService(store);
   const access = wikiAccessSnapshot(store, job.input, job.canProduct);
-  if (job.kind === "navigation" && inspectWikiDirectoryAssignments(store, job.input).rows)
-    return { access, navigation: null };
+  if (job.kind === "navigation") {
+    const { plan } = planWikiDirectoryAssignments(store, job.input);
+    // Reconciliation includes global entries even for project-only readers.
+    if (plan) return { access, plan, directoryEpoch: wikiReadEpoch(store, job.input, true) };
+  }
   const visiblePageIds = visibleWikiPageIds(store, job.canProduct, job.input.projectId);
   if (job.kind === "navigation") {
     const navigation = wiki.listNavigation({ ...job.input, visiblePageIds });

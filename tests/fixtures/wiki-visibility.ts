@@ -1,0 +1,15 @@
+import type { KnowledgeStore } from "../../src/knowledge/store.ts";
+
+/** Rewind a temporary test database before simulating an older schema.
+ * Migration 064 installs cross-table triggers that reference the mapping
+ * table rebuilt by 043. Reopen through KnowledgeStore to replay both. */
+export function removeWikiReadMigration(store: KnowledgeStore) {
+  const triggers = store.db.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'wiki_read_*'").pluck().all();
+  for (const trigger of triggers) store.db.exec(`DROP TRIGGER "${trigger}"`);
+  store.db.exec(`
+    DROP TABLE knowledge_wiki_read_epochs;
+    DROP TABLE knowledge_wiki_read_refs;
+    DROP INDEX idx_wiki_read_mapped_document;
+    DELETE FROM schema_migrations WHERE version='064-wiki-read-visibility';
+  `);
+}

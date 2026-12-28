@@ -270,9 +270,7 @@ export function pendingWikiWork(catalog: Catalog, payload: {
       if (!plan?.apiType) {
         // A guide-only job must never expand into API siblings if its
         // canonical ID temporarily reverts to the old shared digest.
-        if (plan?.guideKey && (target.startsWith("synthesis:") || guide || plan.guideKey === id)) {
-          guideKeys.set(target,plan.guideKey);
-        }
+        if (plan?.guideKey) guideKeys.set(target,plan.guideKey);
         add(target);
         continue;
       }

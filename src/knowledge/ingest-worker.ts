@@ -366,6 +366,11 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
             completed[topicGroupId] = [...new Set([...(completed[topicGroupId] ?? []), ...sources])];
           }
         } catch (error) {
+          // An attempted chapter is not proof of source coverage. Record
+          // an empty set so later imports may remap pending sources to it.
+          if (payload.chapterSources && Object.hasOwn(payload.chapterSources,topicGroupId)) {
+            (payload.completedChapters ??= {})[topicGroupId] ??= [];
+          }
           failures.push({ topicGroupId, error: error instanceof Error ? error.message : String(error) });
         }
         delete payload.chapterSources?.[topicGroupId];

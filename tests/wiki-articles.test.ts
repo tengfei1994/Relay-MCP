@@ -142,6 +142,18 @@ test("new guide jobs cannot acquire an API owner introduced after enqueue", t =>
   assert.deepEqual(enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-api"]}).queuedTopicGroupIds,["topic-api"]);
 });
 
+test("a queued singleton guide stays separate if its raw topic later gains an API family", t => {
+  const {store,add} = fixture(t);
+  add("a","Name Property");
+  const queued = enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-a"]});
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(queued.job!.id);
+  add("api","Name Property");
+  store.db.exec("UPDATE knowledge_product_documents SET topic_group_id='topic-a',document_family_id='help:Company~Company.Box~Name' WHERE id='api'");
+  const active = statuses(store).filter(p=>p.generationStatus==="paused");
+  assert.equal(active.length,1);
+  assert.deepEqual(wikiCatalog(store,{}).byId.get(active[0].topicGroupId)?.sources.map(s=>s.id),["a"]);
+});
+
 test("an assembly-relative namespace never aliases an external namespace", () => {
   const path = (name:string) => apiTopicPath(apiTopic("help:Lib~"+name+"~Name","Name Property")!,"en","Lab");
   assert.notDeepEqual(path("Lib.Tools.Box"),path("Tools.Box"));
@@ -285,6 +297,7 @@ test("a paused API plan follows a growing type across the chapter threshold", t 
   const movedId = moved.byId.get("topic-"+work.chapterSources[second][0])!.topicGroupId;
   assert.equal(movedId,first);
   assert.deepEqual(pendingWikiWork(moved,{...work,cursor:1,completedChapters}).topicGroupIds,[first]);
+  assert.deepEqual(pendingWikiWork(moved,{...work,cursor:1,completedChapters:{[first]:[]}}).topicGroupIds,[first]);
   store.db.prepare("UPDATE knowledge_documents SET lifecycle='approved' WHERE id=?").run(work.chapterSources[first][0]);
   store.db.prepare("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='item99'").run();
   store.db.prepare("UPDATE knowledge_ingest_jobs SET payload_json=? WHERE id=?")

@@ -53,7 +53,7 @@ test("original directory indexes are data, preserve vendor ordering and disambig
   assert.deepEqual(entries.get("SampleManagerDevDocs/Content/VGL/Data Types.html")?.path,["Lists & Sets"]);
 });
 
-test("a root-level developer manual uses its official library title and never a dot",()=>{
+test("root and nested developer manuals use the official title without exposing the wrapper folder",()=>{
   for (const [heading,expected] of [
     ["Thermo Scientific SampleManager LIMS Form Designer Documentation","Form Designer"],
     ["SampleManager REST API Documentation","REST API"],
@@ -65,6 +65,9 @@ test("a root-level developer manual uses its official library title and never a 
     assert.equal(item.book,".");
     assert.equal(item.library,expected);
     assert.equal(readingSection(item)[1],expected);
+    const nested=parseHelpOutlines([{...index,path:"Private.zip/_toc/c0.js"}]).get("Private.zip/start.html")!;
+    assert.equal(nested.library,expected);
+    assert.ok(!readingSection(nested).join("/").includes("Private.zip"));
   }
 });
 
@@ -122,10 +125,11 @@ test("nested ZIP import attaches indexes to HTML only, backfill requires matchin
 test("a partial archive removes obsolete links only from the book with an updated outline",t=>{
   const {store,root}=fixture(t);
   const file=join(root,"books.zip");
-  const pack=(partial:boolean)=>writeFileSync(file,zipSync({
+  const pack=(partial:boolean,broken=false)=>writeFileSync(file,zipSync({
     ["A/"+outline+"toc.js"]:strToU8(tree),
     ["A/"+outline+"toc_Chunk0.js"]:strToU8(partial ? chunk.replace("/Add.htm","/Removed.htm") : chunk),
-    ...(!partial ? {["B/"+outline+"toc.js"]:strToU8(tree),["B/"+outline+"toc_Chunk0.js"]:strToU8(chunk)} : {}),
+    ...(broken ? {["B/"+outline+"toc.js"]:strToU8(tree)} :
+      !partial ? {["B/"+outline+"toc.js"]:strToU8(tree),["B/"+outline+"toc_Chunk0.js"]:strToU8(chunk)} : {}),
     "A/DS_HTML5/Content/SM/Add.htm":strToU8("<h1>Plan a batch</h1>"),
     "B/DS_HTML5/Content/SM/Add.htm":strToU8("<h1>Plan an experiment</h1>"),
   }));
@@ -139,6 +143,14 @@ test("a partial archive removes obsolete links only from the book with an update
   assert.equal(backfillWikiOutline(store,file,"21.3",true).changed,1);
   assert.deepEqual(books.all(),["B/DS_HTML5"]);
   assert.equal(backfillWikiOutline(store,file,"21.3",true).changed,0);
+  pack(false,true);
+  const repaired=backfillWikiOutline(store,file,"21.3",true);
+  assert.equal(repaired.changed,1);
+  assert.equal(repaired.warnings.length,1);
+  assert.deepEqual(books.all(),["A/DS_HTML5","B/DS_HTML5"]);
+  writeFileSync(file,zipSync({["B/"+outline+"toc.js"]:strToU8(tree)}));
+  assert.throws(()=>backfillWikiOutline(store,file,"21.3",true),/Ignored incomplete help outline/);
+  assert.deepEqual(books.all(),["A/DS_HTML5","B/DS_HTML5"]);
 });
 
 test("same-named reader chapters stay separate across books and modules",t=>{

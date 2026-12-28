@@ -96,6 +96,15 @@ function localPath(book:string,url:string) {
   return posix.join(book,path);
 }
 
+function developerLibrary(book:string,heading:string) {
+  const manuals=["Form Designer","REST API","VGL"];
+  const named=label(heading).match(/^(?:Thermo Scientific )?(?:SampleManager (?:LIMS )?)?(.+) Documentation$/i)?.[1];
+  const recognized=manuals.find(name=>name.toLowerCase()===named?.toLowerCase());
+  // Only publish well-known library labels. A wrapper name may be private.
+  const folder=posix.basename(book).replace(/^SampleManager/i,"").replace(/\s/g,"").toLowerCase();
+  return recognized ?? manuals.find(name=>name.replace(/\s/g,"").toLowerCase()===folder) ?? "Reference";
+}
+
 /** Resolve once per import. Duplicate targets under different branches are
  * deliberately left unassigned. Corrupt books never affect other books. */
 export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>void=()=>{}, scannedBooks=new Set<string>()) {
@@ -113,10 +122,7 @@ export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>
       const {roots,nodes}=guide ? madcap(scripts) : innovasys(scripts);
       if (!roots.length) throw Error("Empty book");
       const heading=nodes.get(roots[0])?.title ?? "";
-      const named=heading.match(/^(?:Thermo Scientific )?(?:SampleManager (?:LIMS )?)?(Form Designer|REST API|VGL) Documentation$/i)?.[1];
-      const library=guide ? "" : book==="." ? named || "Reference" :
-        label(posix.basename(book).replace(/^SampleManager/i,"")
-          .replace(/RESTAPI/i,"REST API").replace(/([a-z])([A-Z])/g,"$1 $2")) || "Reference";
+      const library=guide ? "" : developerLibrary(book,heading);
       const seen=new Set<string>();
       const found:[string,SourceOutline][]=[];
       function walk(id:string,path:string[],parent?:string) {

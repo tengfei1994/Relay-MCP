@@ -23,8 +23,10 @@ citations, image references, permissions and version.
    lifecycle. Unlisted pages and non-HTML sources can legitimately remain
    unmatched. An unlisted HTML file whose path and bytes match the source
    loses its obsolete mapping on apply only when the same book's outline
-   was successfully parsed. A partial archive preserves links from other
-   books. The archive needs room for temporary extraction alongside it.
+   was successfully parsed. A partial archive preserves links from missing
+   or damaged books. Check `warnings` for skipped tables of contents.
+   If no valid book is available, the command fails before writing.
+   The archive needs room for temporary extraction alongside it.
 3. To apply the matches, append `--apply`. Repeat for the other editions.
    Each invocation commits the matching public links in one transaction.
    Rerunning an unchanged archive reports zero changes. Neither command

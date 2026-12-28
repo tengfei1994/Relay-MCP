@@ -354,7 +354,7 @@ export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, versi
     const paths=files(root), warnings:string[]=[];
     const scannedBooks=new Set<string>();
     const entries=sourceOutlines(root,paths,message=>warnings.push(message),scannedBooks);
-    if (!paths.some(isOutlineScript) || warnings.length) throw Error(warnings.join("; ") || "No official outline found");
+    if (!scannedBooks.size) throw Error(warnings.join("; ") || "No official outline found");
     // An HTML page may have been removed from a current book's menu or
     // listed under multiple parents. Match its bytes before dropping its link.
     const verified=new Map<string,SourceOutline|undefined>();
@@ -384,7 +384,7 @@ export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, versi
         const previousBook=entry ? undefined : previous?.get(doc.id);
         if (write && (entry || (typeof previousBook==="string" && scannedBooks.has(previousBook)))) changed+=write(doc.id,entry);
       }
-      return {version,applied:apply,matched,changed,unlisted,unmatched:docs.length-matched-unlisted};
+      return {version,applied:apply,matched,changed,unlisted,unmatched:docs.length-matched-unlisted,warnings};
     });
     return apply ? scan.immediate() : scan();
   } finally {

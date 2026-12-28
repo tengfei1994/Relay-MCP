@@ -172,7 +172,7 @@ export async function readKnowledgeInWorker(db: Database.Database, statements: K
   },signal) as [WikiSnapshot];
   if ("navigation" in result) {
     const updated = result.index ? {index:result.index, access:result.access} : entry;
-    if (updated && updated.index.size <= 10_000 && result.navigation.descendantTotal <= 100_000) {
+    if (updated && updated.index.size <= 10_000 && (updated.index.get("")?.descendantTotal ?? Infinity) <= 100_000) {
       cache.delete(key);
       cache.set(key,updated);
       if (cache.size > 4) cache.delete(cache.keys().next().value!);

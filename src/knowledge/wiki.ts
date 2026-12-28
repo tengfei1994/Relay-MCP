@@ -642,7 +642,9 @@ export class WikiService {
       let depth = path.length;
       if (!term && !depth) {
         while (depth < firstPath.length && items.every(item => item.path[depth] === firstPath[depth])) depth++;
-        if (items.every(item => item.path.length === depth && isReadingTopic(item.row))) depth = 0;
+        const shared = items.filter(item => item.path.length === depth);
+        if (shared.length > 1 && shared.every(item => isReadingTopic(item.row) &&
+            item.row.project_id === shared[0].row.project_id)) depth = 0;
       }
       const branches = new Map<string, typeof entries>();
       const direct: typeof entries = [];
@@ -700,7 +702,8 @@ export class WikiService {
     const limit = Math.max(1, Math.min(input.readTopic ? 8 : 100, Math.trunc(input.limit ?? 50)));
     const offset = Math.max(0, Math.trunc(input.offset ?? 0));
     const ids = level.ids.slice(offset,offset+limit);
-    const rows = ids.length ? this.store.db.prepare(`SELECT p.id,p.page_key,p.title,p.status,p.project_id,p.environment,
+    const environmentSql = this.hasEnvironmentColumn() ? "p.environment" : "NULL";
+    const rows = ids.length ? this.store.db.prepare(`SELECT p.id,p.page_key,p.title,p.status,p.project_id,${environmentSql} AS environment,
         p.product_version,p.topic_id,p.topic_group_id,p.solution,p.module,p.source_refs_json,p.supported_versions_json,
         p.generation_status,p.generation_fingerprint,p.current_revision,p.created_by,p.created_at,p.updated_at,
         p.published_at,p.deprecated_at,a.display_path AS directory_path,a.directory_context

@@ -1,6 +1,6 @@
 // Source paths retain the help system, headings and API member names. Only a
 // product, area and shared subject belong in the reading outline.
-const wrappers = /^(?:dev|user|admin|ds[ _-]html5|content|topic families|other topics|unassigned|properties|methods|events|members|constructors|overview|reference|SampleManager LIMS Documentation|属性|方法|事件|概述)$/i;
+const wrappers = /^(?:dev|user|admin|ds[ _-]html5|content|topic families|other topics|unassigned|properties|methods|events|members|constructors|overview|reference|属性|方法|事件|概述)$/i;
 
 function key(label: string): string {
   return label.normalize("NFKC").toLowerCase().replace(/[\s_-]+/g, "");
@@ -52,13 +52,14 @@ export function readingPaths(items: { base: string[]; title: string }[]): string
     const labels = new Map<string, string>();
     if (root) labels.set(key(root), root);
     for (const part of source) {
-      if (wrappers.test(part) || (key(root) === "samplemanager" && /^sm$/i.test(part))) continue;
+      if (wrappers.test(part) || (key(root) === "samplemanager" && /^(?:sm|SampleManager LIMS Documentation)$/i.test(part))) continue;
       const label = subject(part);
       if (label && !wrappers.test(label) && !labels.has(topicKey(label))) labels.set(topicKey(label), label);
       if (labels.size >= 3) break;
     }
     const topic = titleSubject(title);
-    if (topic && !wrappers.test(topic) && !labels.has(topicKey(topic)) && labels.size < 3) labels.set(topicKey(topic), topic);
+    if (topic && !wrappers.test(topic) && !/^SampleManager LIMS Documentation$/i.test(topic) &&
+        !labels.has(topicKey(topic)) && labels.size < 3) labels.set(topicKey(topic), topic);
     let siblings = roots;
     const path: Branch[] = [];
     for (const [id, label] of labels) {

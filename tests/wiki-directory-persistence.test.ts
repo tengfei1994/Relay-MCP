@@ -52,6 +52,35 @@ test("related guide areas share one business category without adding a single-ch
   assert.deepEqual(result.get("InstrumentSetup")?.displayPath,["SampleManager","Instrument"]);
 });
 
+test("a standalone reference library still groups related functions", () => {
+  const entries = ["IsApril() Expression Function","IsMay() Expression Function"].map(title=>({
+    identityKey:title,pageId:title,title,rawPath:"SampleManager/VGL/"+title,
+  }));
+  const groups = classifyWikiDirectory(entries);
+  for (const row of entries) assert.deepEqual(groups.get(row.identityKey)?.displayPath,["SampleManager","VGL","Dates and times"]);
+});
+
+test("a common parent with its own chapters stays readable alongside its child topics", t => {
+  const root = mkdtempSync(join(tmpdir(),"wiki-parent-reader-"));
+  const store = createKnowledgeStore({dbPath:join(root,"knowledge.db")});
+  t.after(()=>{ store.close(); cleanup(root); });
+  const wiki = new WikiService(store);
+  const actor = {actorId:7,isAdmin:true};
+  for (const title of ["Intro","Setup","Trim","Match"]) {
+    wiki.create({...actor,pageKey:"guides/"+title,title,body:"Read "+title,reason:"test",solution:"Guides",module:"VGL"});
+  }
+  store.db.exec(`UPDATE knowledge_wiki_directory_assignments SET classification_source='reading_topic',
+    display_path=CASE WHEN page_id IN (SELECT id FROM knowledge_wiki_pages WHERE title IN ('Trim','Match'))
+      THEN 'Guides/VGL/Text' ELSE 'Guides/VGL' END`);
+  const start = wiki.listNavigation(actor);
+  assert.equal(start.readingCount,2);
+  assert.deepEqual(start.nodes.map(n=>n.key),["Guides/VGL"]);
+  const parent = wiki.listNavigation({...actor,path:start.nodes[0].key,readTopic:true});
+  assert.equal(parent.readingCount,2);
+  assert.deepEqual(parent.articles?.map(p=>p.body).sort(),["Read Intro","Read Setup"]);
+  assert.deepEqual(parent.nodes.map(n=>n.key),["Guides/VGL/Text"]);
+});
+
 test("upgrade compacts a populated v2 directory, pages topics in reading order and retains individual article identities", t => {
   const root = mkdtempSync(join(tmpdir(), "relay-wiki-reader-"));
   const store = createKnowledgeStore({ dbPath: join(root, "knowledge.db") });

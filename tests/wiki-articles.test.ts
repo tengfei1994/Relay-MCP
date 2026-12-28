@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { createKnowledgeStore } from "../src/knowledge/store.js";
 import { WikiService } from "../src/knowledge/wiki.js";
 import { wikiCatalog } from "../src/knowledge/wiki-plans.js";
+import { apiTopic, apiTopicPath } from "../src/knowledge/wiki-api-topic.js";
 import { ensureWikiDirectoryAssignments } from "../src/knowledge/wiki-directory-assignments.js";
 import { WikiGenerationService, listWikiTopicGenerationStatuses as statuses } from "../src/knowledge/wiki-generation.js";
 import { enqueueWikiGenerationDetailed, ensureWikiGeneration } from "../src/knowledge/ingest-worker.js";
@@ -58,7 +59,7 @@ test("Help IDs organize existing drafts into a reader and synthesize one referen
   // old machine titles which no longer contain a type identifier.
   store.db.prepare("UPDATE knowledge_wiki_directory_assignments SET taxonomy_version=3").run();
   assert.ok(ensureWikiDirectoryAssignments(store).written);
-  const path = "SampleManager/API reference/ObjectModel/Sample";
+  const path = "SampleManager/API reference/SM › ObjectModel/Sample";
   const topic = wiki.listNavigation({...admin,path,readTopic:true});
   assert.equal(topic.descendantTotal,6);
   assert.equal(topic.readingCount,1);
@@ -96,6 +97,41 @@ test("a legacy job alias splits by declaring type, never across access boundarie
   const mixed=wikiCatalog(store,{});
   assert.equal(mixed.byId.has("shared"),false);
   assert.deepEqual(mixed.resolveIds("shared"),["shared"]);
+});
+
+test("paused synthesis IDs expand to new API types and any remaining guides only for legacy requests", t => {
+  const {store,add} = fixture(t);
+  for (const id of ["a","b","guide1","guide2"]) add(id,"Name Property");
+  const queued = enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-a","topic-b"]});
+  const [old] = queued.queuedTopicGroupIds;
+  assert.match(old,/^synthesis:/);
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(queued.job!.id);
+  store.db.exec(`UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.'||id||'~Name'
+    WHERE id IN ('a','b')`);
+  const {plans,resolveIds} = wikiCatalog(store,{});
+  assert.equal(plans.length,3);
+  assert.deepEqual(new Set(resolveIds(old)),new Set(plans.map(plan=>plan.topicGroupId)));
+  for (const plan of plans) assert.deepEqual(resolveIds(plan.topicGroupId),[plan.topicGroupId]);
+  assert.equal(statuses(store).filter(topic=>topic.generationStatus==="paused").length,3);
+  assert.equal(enqueueWikiGenerationDetailed(store,{}).coveredByJobId,queued.job!.id);
+});
+
+test("an assembly-relative namespace never aliases an external namespace", () => {
+  const path = (name:string) => apiTopicPath(apiTopic("help:Lib~"+name+"~Name","Name Property")!,"en","Lab");
+  assert.notDeepEqual(path("Lib.Tools.Box"),path("Tools.Box"));
+});
+
+test("a single API member with over 40 editions splits without losing or duplicating a source", t => {
+  const {store,add} = fixture(t);
+  const ids = Array.from({length:41},(_,i)=>"edition"+i);
+  const set = store.db.prepare(`UPDATE knowledge_product_documents SET topic_group_id='box-name',
+    document_family_id='help:Company~Company.Box~Name',version=? WHERE id=?`);
+  for (const id of ids) { add(id,"Name Property"); set.run(id,id); }
+  const {plans,resolveIds} = wikiCatalog(store,{});
+  assert.deepEqual(plans.map(p=>p.sources.length),[40,1]);
+  assert.equal(new Set(plans.map(p=>p.topicGroupId)).size,2);
+  assert.deepEqual(new Set(resolveIds("box-name")),new Set(plans.map(p=>p.topicGroupId)));
+  assert.deepEqual(new Set(plans.flatMap(p=>p.sources.map(s=>s.id))),new Set(ids));
 });
 
 test("large API references preserve every member and keep language, module, assembly and scope separate", t=>{

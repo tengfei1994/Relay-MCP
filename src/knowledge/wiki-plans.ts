@@ -38,28 +38,33 @@ function subjectContext(row: ArticleSource, api?: ApiTopic) {
   // Avoid synthesising unrelated pages with headings like "Overview".
   const specific = subject.length >= 2 && !/^(overview|properties|settings|configuration|introduction|guide|reference|examples?|概述|设置|属性|示例)$/i.test(subject);
   const namespace = row.title.match(/^(\S+)\.[^\s.]+\.[^\s.]+\s+(?:method|property|event)\b/i)?.[1];
-  if (api) return { subject: api.name, key: digest([context, labels.map(topicKey), "api", api.assembly, api.type]) };
-  return { subject, key: digest([context, area, namespace, specific ? topicKey(subject) : [row.member]]) };
+  const legacyKey = digest([context, area, namespace, specific ? topicKey(subject) : [row.member]]);
+  if (api) return { subject: api.name, legacyKey, key: digest([context, labels.map(topicKey), "api", api.assembly, api.type]) };
+  return { subject, key: legacyKey, legacyKey };
 }
 
-interface Family { sources: ArticleSource[]; api?: ApiTopic }
+interface Family { sources: ArticleSource[]; api?: ApiTopic; previousKey: string; divided?: boolean }
+const chapterLimit = 40;
 
-// Keep all editions of a family together. Oversized types are still one
-// reading topic, with bounded chapters for the generator's citation budget.
+// Keep editions together where possible. A member larger than an entire
+// chapter is partitioned in source order, with a distinct ID for each part.
 function chapters(families: Family[], key: string) {
   const api = families[0].api;
   const size = (items: Family[]) => items.reduce((n, item) => n + item.sources.length, 0);
-  if (!api || size(families) <= 40) return [{ key, families, chapter: "" }];
+  if (!api || size(families) <= chapterLimit) return [{ key, families, chapter: "" }];
   const kinds = new Map<string, Family[]>();
   for (const family of families) {
     const kind = family.api!.kind;
     if (!kinds.has(kind)) kinds.set(kind, []);
-    kinds.get(kind)!.push(family);
+    if (family.sources.length <= chapterLimit) kinds.get(kind)!.push(family);
+    else for (let i = 0; i < family.sources.length; i += chapterLimit) {
+      kinds.get(kind)!.push({ ...family, divided:true, sources:family.sources.slice(i,i+chapterLimit) });
+    }
   }
   return [...kinds].flatMap(([kind, items]) => {
     const batches: Family[][] = [[]];
     for (const family of items.sort((a, b) => a.sources[0].member.localeCompare(b.sources[0].member))) {
-      if (batches.at(-1)!.length && size(batches.at(-1)!) + family.sources.length > 40) batches.push([]);
+      if (batches.at(-1)!.length && size(batches.at(-1)!) + family.sources.length > chapterLimit) batches.push([]);
       batches.at(-1)!.push(family);
     }
     return batches.map((batch, i) => ({
@@ -95,6 +100,9 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
   const families = new Map<string, Family>();
   const contexts = new Map<string, Set<string>>();
   const legacyContexts = new Map<string, string | null>();
+  const legacyKeys = new Map<string, string>();
+  const moved = new Set<string>();
+  const subjects = new Map<string, Family[]>();
   for (const {familyId, ...row} of rows) {
     const api = apiTopic(familyId, row.title);
     const boundary = JSON.stringify([row.publicSource, row.language, row.product, row.solution, row.module]);
@@ -102,45 +110,57 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
     if (!legacyContexts.has(row.member)) legacyContexts.set(row.member, boundary);
     else if (legacyContexts.get(row.member) !== boundary) legacyContexts.set(row.member, null);
     const id = JSON.stringify([row.member, context]);
-    if (!families.has(id)) families.set(id, { sources: [], api });
-    const family = families.get(id)!;
-    family.sources.push(row);
+    if (!families.has(id)) {
+      // The old grouping chose the first edition in a member's boundary,
+      // even when its other editions now have different declaring types.
+      const oldFamily = JSON.stringify([row.member, boundary]);
+      const { key, legacyKey } = subjectContext(row, api);
+      const previousKey = legacyKeys.get(oldFamily) ?? legacyKey;
+      legacyKeys.set(oldFamily, previousKey);
+      if (key !== previousKey) moved.add(previousKey);
+      const family: Family = { sources: [], api, previousKey };
+      families.set(id, family);
+      if (!subjects.has(key)) subjects.set(key, []);
+      subjects.get(key)!.push(family);
+    }
+    families.get(id)!.sources.push(row);
     if (!contexts.has(row.member)) contexts.set(row.member, new Set());
     contexts.get(row.member)!.add(context);
   }
-  const subjects = new Map<string, Family[]>();
-  for (const family of families.values()) {
-    const { key } = subjectContext(family.sources[0], family.api);
-    if (!subjects.has(key)) subjects.set(key, []);
-    subjects.get(key)!.push(family);
-  }
   const plans: ArticlePlan[] = [], byId = new Map<string, ArticlePlan>();
-  const split = new Map<string, string[]>();
+  const split = new Map<string, Set<string>>();
+  const alias = (from: string, to: string) => {
+    if (!split.has(from)) split.set(from,new Set());
+    split.get(from)!.add(to);
+  };
   for (const [subjectKey, group] of subjects) for (const { key, families: parts, chapter } of chapters(group, subjectKey)) {
     const sources = parts.flatMap(part => part.sources);
     const api = parts[0].api;
     const memberTopics = [...new Set(sources.map(row => row.member))].sort();
-    const single = memberTopics.length === 1 && contexts.get(memberTopics[0])!.size === 1;
-    const topicGroupId = single ? memberTopics[0] : "synthesis:" + key.slice(0, 32);
+    const single = memberTopics.length === 1 && contexts.get(memberTopics[0])!.size === 1 && !parts[0].divided;
+    // Reserve a split digest for old jobs. An explicit new request for the
+    // remaining guides must not implicitly schedule every separated API.
+    const planKey = moved.has(key) ? digest(["guides", key]) : key;
+    const topicGroupId = single ? memberTopics[0] : "synthesis:" + planKey.slice(0, 32);
     const lead = sources.reduce((a, b) => readingOrder(b.title, titleSubject(b.title)) < readingOrder(a.title, titleSubject(a.title)) ? b : a);
     const title = api && (!single || chapter) ? api.name + (chapter ? " — " + chapter : "")
       : single ? lead.title : subjectContext(lead).subject || lead.title;
     const plan = { topicGroupId, title, memberTopics, sources, ...(api ? { apiType: api.type } : {}) };
     plans.push(plan);
     byId.set(topicGroupId, plan);
-    for (const member of memberTopics) {
-      if (contexts.get(member)!.size === 1) byId.set(member, plan);
+    for (const part of parts) {
+      const member = part.sources[0].member;
+      // Pre-upgrade queues may already have coalesced several raw IDs into
+      // the previous subject digest. Each old digest can span several types.
+      if (moved.has(part.previousKey)) alias("synthesis:" + part.previousKey.slice(0,32), topicGroupId);
+      if (contexts.get(member)!.size === 1 && !part.divided) byId.set(member, plan);
       // A queued pre-upgrade family can contain different declaring types.
       // Expand it only within its original, unambiguous access boundary.
-      else if (legacyContexts.get(member)) {
-        const ids = split.get(member) ?? [];
-        ids.push(topicGroupId);
-        split.set(member, ids);
-      }
+      else if (legacyContexts.get(member)) alias(member,topicGroupId);
     }
   }
   plans.sort((a,b) => a.title.localeCompare(b.title) || a.topicGroupId.localeCompare(b.topicGroupId));
-  const resolveIds = (id: string) => split.get(id) ?? [byId.get(id)?.topicGroupId ?? id];
+  const resolveIds = (id: string) => byId.has(id) ? [byId.get(id)!.topicGroupId] : [...(split.get(id) ?? [id])];
   const catalog = { key, plans, byId, resolveIds };
   // A transaction can roll back the epoch along with its source changes.
   if (!store.db.inTransaction) catalogs.set(store, catalog);

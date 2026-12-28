@@ -27,9 +27,10 @@ export function apiTopic(family: string, title: string): ApiTopic | undefined {
 
 export function apiTopicPath(owner: ApiTopic, language: string, product: string): string[] {
   const namespace = owner.type.slice(0, -(owner.name.length + 1));
-  const relative = namespace === owner.assembly ? namespace
-    : owner.assembly + " · " + (namespace.startsWith(owner.assembly + ".") ? namespace.slice(owner.assembly.length + 1) : namespace);
-  const area = /^samplemanager$/i.test(product) ? relative.replace(/^Thermo\.SampleManager\./, "") : relative;
+  // Keep the assembly boundary reversible even for a namespace outside it.
+  const assembly = /^samplemanager$/i.test(product) ? owner.assembly.replace(/^Thermo\.SampleManager\./, "SM › ") : owner.assembly;
+  const area = namespace === owner.assembly ? assembly : namespace.startsWith(owner.assembly + ".")
+    ? assembly + " · " + namespace.slice(owner.assembly.length + 1) : assembly + " ↦ " + namespace;
   const guide = language && language !== "en" ? "API reference (" + language + ")" : "API reference";
   return [product, guide, area, owner.name].filter(Boolean);
 }
@@ -60,8 +61,8 @@ export function guidePath(path: string[]): string[] {
  * hundreds of commands at the same level. Unrecognised keys stay searchable
  * in the original library. These are reading groups, never generation IDs. */
 export function referencePath(path: string[], title: string): string[] {
-  if (path.length !== 3 || !/^samplemanager$/i.test(path[0])) return path;
-  const area = path[2];
+  if ((path.length !== 2 && path.length !== 3) || !/^samplemanager$/i.test(path[0])) return path;
+  const area = path.at(-1)!;
   const label = title.replace(/([a-z])([A-Z])/g,"$1 $2").replace(/[_$-]+/g," ").trim();
   const groups: [RegExp,string][] = [];
   if (/^(vgl|expression|parsing script|mapping script)$/i.test(area)) {

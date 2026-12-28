@@ -157,6 +157,12 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
     // Include the scoped parent ID in every chapter ID, so queued work can
     // follow a type both growing into chapters and collapsing back to one.
     if (api && parent !== topicGroupId) alias(parent,topicGroupId);
+    if (!api && !moved.has(key)) {
+      // A previously separated guide may outlive all API siblings that
+      // originally occupied its pre-upgrade synthesis ID.
+      alias("synthesis:" + digest(["guides",key]).slice(0,32),topicGroupId);
+      if (single) alias(parent,topicGroupId);
+    }
     for (const part of parts) {
       const member = part.sources[0].member;
       // Pre-upgrade queues may already have coalesced several raw IDs into
@@ -197,7 +203,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
  * Retain the requested sources while queued and remap them only within the
  * same scoped declaring type. A withdrawn source cannot select a new owner. */
 export function pendingWikiWork(catalog: Catalog, payload: {
-  topicGroupIds?: unknown; cursor?: unknown; chapterSources?: unknown;
+  topicGroupIds?: unknown; cursor?: unknown; chapterSources?: unknown; completedChapters?: unknown;
 }) {
   const ids = Array.isArray(payload.topicGroupIds) ? payload.topicGroupIds.map(String) : [];
   const cursor = Math.max(0,Number(payload.cursor) || 0);
@@ -206,8 +212,15 @@ export function pendingWikiWork(catalog: Catalog, payload: {
   const chapters = new Map<string, Set<string>>();
   const owners = new Map<string, Map<string,string>>();
   const saved = payload.chapterSources as Record<string,unknown> | undefined;
+  const covered = payload.completedChapters as Record<string,unknown> | undefined;
   function add(id: string, source?: string) {
-    if (!id || completed.has(id)) return;
+    if (!id) return;
+    if (completed.has(id)) {
+      // Ordinals alone are insufficient after repartitioning. An outstanding
+      // source may now belong to a chapter already visited in this job.
+      const processed = covered?.[id];
+      if (!source || !Array.isArray(processed) || processed.includes(source)) return;
+    }
     pending.add(id);
     if (source && chapterId.test(id)) {
       if (!chapters.has(id)) chapters.set(id,new Set());

@@ -114,6 +114,11 @@ test("paused synthesis IDs expand to new API types and any remaining guides only
   for (const plan of plans) assert.deepEqual(resolveIds(plan.topicGroupId),[plan.topicGroupId]);
   assert.equal(statuses(store).filter(topic=>topic.generationStatus==="paused").length,3);
   assert.equal(enqueueWikiGenerationDetailed(store,{}).coveredByJobId,queued.job!.id);
+  const guide = plans.find(p=>!p.apiType)!;
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id IN ('a','b')");
+  const onlyGuides = wikiCatalog(store,{});
+  assert.deepEqual(onlyGuides.resolveIds(guide.topicGroupId),[onlyGuides.plans[0].topicGroupId]);
+  assert.equal(onlyGuides.plans[0].sources.length,2);
 });
 
 test("an assembly-relative namespace never aliases an external namespace", () => {
@@ -145,6 +150,10 @@ test("a paused member request follows its source when an import shifts chapter b
   const queued = enqueueWikiGenerationDetailed(store,{topicGroupIds:[member]});
   const job = queued.job!.id;
   store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(job);
+  const sibling = enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-item10"]});
+  assert.deepEqual(sibling.queuedTopicGroupIds,queued.queuedTopicGroupIds);
+  assert.notEqual(sibling.job!.id,job);
+  assert.equal(enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-item10",member]}).queuedTopicGroupIds.length,0);
   put("item00");
   const current = wikiCatalog(store,{}).byId.get(member)!.topicGroupId;
   assert.notEqual(queued.queuedTopicGroupIds[0],current);
@@ -193,6 +202,16 @@ test("a paused API plan follows a growing type across the chapter threshold", t 
   assert.equal(statuses(store).filter(p=>p.generationStatus==="paused").length,2);
   const [first,second] = plans.map(p=>p.topicGroupId);
   assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),{topicGroupIds:[first,old],cursor:1}).topicGroupIds,[second]);
+  const work = pendingWikiWork(wikiCatalog(store,{}),{topicGroupIds:[first,second]});
+  const completedChapters = { [first]:work.chapterSources[first] };
+  store.db.prepare("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id=?").run(work.chapterSources[first][0]);
+  put(99);
+  const moved = wikiCatalog(store,{});
+  const movedId = moved.byId.get("topic-"+work.chapterSources[second][0])!.topicGroupId;
+  assert.equal(movedId,first);
+  assert.deepEqual(pendingWikiWork(moved,{...work,cursor:1,completedChapters}).topicGroupIds,[first]);
+  store.db.prepare("UPDATE knowledge_documents SET lifecycle='approved' WHERE id=?").run(work.chapterSources[first][0]);
+  store.db.prepare("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='item99'").run();
   store.db.prepare("UPDATE knowledge_ingest_jobs SET payload_json=? WHERE id=?")
     .run(JSON.stringify({topicGroupIds:[old,"unrelated"],cursor:1}),queued.job!.id);
   assert.equal(statuses(store).filter(p=>p.generationStatus==="paused").length,0);

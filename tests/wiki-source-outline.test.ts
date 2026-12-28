@@ -78,6 +78,7 @@ test("separate root manuals cannot share a chapter while edition folders retain 
   const root=(name:string,version="21.3")=>parseHelpOutlines(files,undefined,undefined,name,version).get("Content/SM/Add.htm")!;
   const a=root("Redbook 21.3.zip"),b=root("Bluebook 21.3.zip"),older=root("Redbook 21.1.zip","21.1");
   assert.notEqual(root("Protocol 1.0.zip").archive,root("Protocol 2.0.zip").archive);
+  assert.notEqual(root("Lab-A.zip").archive,root("Lab_A.zip").archive);
   assert.equal(a.book,".");
   assert.notEqual(a.archive,b.archive);
   assert.ok(!JSON.stringify(a).includes("Redbook"));
@@ -95,6 +96,10 @@ test("a malformed link does not discard valid links from the same book",()=>{
     script(outline+"toc_Chunk0.js",chunk.replace("Edit.htm","100%.htm"))]);
   assert.equal(parsed.size,2);
   assert.equal(parsed.get("DS_HTML5/Content/SM/Add.htm")?.order,2);
+  const quoted=parseHelpOutlines([script(outline+"toc.js",tree),
+    script(outline+"toc_Chunk0.js",chunk.replace("Edit.htm","Bob\\'s.htm"))]);
+  assert.equal(quoted.get("DS_HTML5/Content/SM/Bob's.htm")?.order,3);
+  assert.equal(quoted.has("DS_HTML5/s.htm"),false);
 });
 
 test("a corrected developer library title refreshes an unchanged HTML page in the same archive",t=>{
@@ -344,6 +349,10 @@ test("an outline article keeps its current location when only the older edition 
   write("old",{...chapter,book:"21.1 Docs/User/DS_HTML5",order:5});
   ensureWikiDirectoryAssignments(store);
   assert.equal(listWikiDirectoryAssignments(store)[0].officialOrder,1);
+  write("a",{...chapter,order:2});
+  assert.ok(wikiDirectoryNeedsRepair(store,{}));
+  ensureWikiDirectoryAssignments(store);
+  assert.equal(listWikiDirectoryAssignments(store)[0].officialOrder,2);
 });
 
 test("large documents split before a combined evidence pass can exceed its budget",t=>{

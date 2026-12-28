@@ -42,7 +42,8 @@ function madcap(files:OutlineScript[]) {
     if (file === main) continue;
     const chunkId=Number(file.path.match(/_Chunk(\d+)\.js$/i)?.[1]);
     const chunk = file.read();
-    for (const [,url,ids,titles] of chunk.matchAll(/'([^'\r\n]+)':\{i:\[([\d, ]+)\],t:\[((?:'(?:\\.|[^'\\])*'[,]?\s*)+)\],b:\[/g)) {
+    for (const [,literal,ids,titles] of chunk.matchAll(/'((?:\\.|[^'\\\r\n])+)':\{i:\[([\d, ]+)\],t:\[((?:'(?:\\.|[^'\\])*'[,]?\s*)+)\],b:\[/g)) {
+      const url=literal.replace(/\\(['\\])/g,"$1");
       const names = Array.from(titles.matchAll(/'((?:\\.|[^'\\])*)'/g), m=>m[1].replace(/\\(['\\])/g,"$1"));
       ids.split(",").forEach((id,index)=>{
         if (entries.has(id.trim()) || entries.size>=MAX_NODES) throw Error("Invalid MadCap index");
@@ -118,8 +119,8 @@ function localPath(book:string,url:string) {
 // temporary extraction directories or version tokens, never an absolute path.
 function archiveIdentity(source:string,version?:string) {
   const name=posix.basename(outlineSourcePath(source)).replace(/\.zip$/i,"")
-    .split(/[ _-]+/).filter(token=>token.replace(/^v/i,"")!==version)
-    .join(" ").trim().toLowerCase();
+    .split(/([ _-]+)/).filter(token=>token.replace(/^v/i,"")!==version)
+    .join("").trim();
   return createHash("sha256").update(name).digest("hex").slice(0,32);
 }
 

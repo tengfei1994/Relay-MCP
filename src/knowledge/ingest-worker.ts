@@ -6,7 +6,7 @@ import type { KnowledgeStore } from "./store.js";
 import { readEngineControl, readEngineRuntime } from "./engine-config.js";
 import type { EngineModelBinding } from "./engine-model-gateway.js";
 import { importKnowledgeProductsAsync, type ProductDocumentImportOptions, type ProductDocumentImportReport } from "./knowledge-products.js";
-import { articleLabel, articleTarget, pendingWikiWork, recordWikiAttempt, restoreWikiProgress, wikiCatalog } from "./wiki-plans.js";
+import { articleLabel, articleTarget, pendingWikiWork, recordWikiAttempt, restoreWikiProgress, wikiCatalog, wikiChapterVersion } from "./wiki-plans.js";
 import { listWikiTopicGenerationStatuses, WikiGenerationService, type WikiGenerationResult } from "./wiki-generation.js";
 import { ingestArtifactSet, type ArtifactIngestReport } from "./artifact-ingest.js";
 import { BackfillUnavailable, executeImageBackfill, IMAGE_BACKFILL_KIND } from "./product-image-backfill.js";
@@ -170,6 +170,14 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
       const row = coveredByJobId ? store.db.prepare("SELECT * FROM knowledge_ingest_jobs WHERE id=?").get(coveredByJobId) as Record<string, unknown> | undefined : undefined;
       return { job: row ? wikiJobFromRow(row, triggerKind) : undefined, queuedTopicGroupIds: [], skippedTopicGroupIds: skipped, ...(coveredByJobId ? { coveredByJobId } : {}) };
     }
+    // A second request can cover just the finished part of a type while
+    // another job still owns the rest. Keep those outstanding sources pinned
+    // so resolving the parent cannot re-enroll the excluded chapters.
+    const sharedParents = new Set(skipped.map(id=>work.chapterParents[id]).filter(Boolean));
+    for (const id of pending) {
+      if (!remaining.has(id) && sharedParents.has(work.chapterParents[id]))
+        remaining.set(id,new Set(catalog.byId.get(id)!.sources.map(source=>source.id)));
+    }
     const outstanding = (guides:boolean) => Object.fromEntries(pending
       .filter(id=>remaining.has(id) && Object.hasOwn(work.guideMembers,id) === guides)
       .map(id=>[id,[...remaining.get(id)!].sort()]));
@@ -317,7 +325,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
       const payload = JSON.parse(String(row.payload_json)) as {
         topicGroupIds: string[]; projectId?: string; environment?: string; cursor?: number; article?: unknown;
         chapterSources?:Record<string,string[]>; completedChapters?:Record<string,string[]>; chapterParents?:Record<string,string>;
-        guideKeys?:Record<string,string>; guideMembers?:Record<string,string[]>;
+        guideKeys?:Record<string,string>; guideMembers?:Record<string,string[]>; chapterVersions?:Record<string,string>;
       };
       const control = store.db.prepare("SELECT control_state,result_json FROM knowledge_ingest_jobs WHERE id=? AND status='running' AND owner_token=?").get(id, ownerToken) as { control_state?: string; result_json?: string } | undefined;
       if (!control) return ingestJobSnapshot(store, id);
@@ -329,6 +337,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
       const generated: unknown[] = [], failures: Array<{ topicGroupId: string; error: string }> = [];
       restoreWikiProgress(payload,control.result_json);
       const cursor = Math.max(0, Number(payload.cursor ?? 0));
+      const inBatchVersions: Record<string,string> = Object.create(null);
       let nextCursor = cursor, catalogKey: string | undefined;
       const previousResult = control.result_json ? JSON.parse(control.result_json) as { generatedTotal?: unknown; failureTotal?: unknown; generated?: unknown; failures?: unknown } : {};
       const priorGenerated = Number(previousResult.generatedTotal ?? (Array.isArray(previousResult.generated) ? previousResult.generated.length : 0)) || 0;
@@ -339,27 +348,30 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         WHERE id=? AND status='running' AND owner_token=?`);
       const checkpointCursor = store.db.prepare(`UPDATE knowledge_ingest_jobs SET result_json=?,updated_at=?
         WHERE id=? AND status='running' AND owner_token=?`);
+      const reconcile = (catalog:ReturnType<typeof wikiCatalog>) => {
+        const outstanding = pendingWikiWork(catalog,{...payload,cursor:nextCursor});
+        payload.topicGroupIds = [...payload.topicGroupIds.slice(0,nextCursor), ...outstanding.topicGroupIds];
+        payload.chapterSources = outstanding.chapterSources;
+        payload.chapterParents = outstanding.chapterParents;
+        payload.guideKeys = outstanding.guideKeys;
+        payload.guideMembers = outstanding.guideMembers;
+        const single = payload.topicGroupIds.length === 1 && catalog.byId.get(payload.topicGroupIds[0]);
+        if (single) payload.article = { title:articleLabel(single), sourceRefs:single.sources.map(source=>source.id) };
+        else if (payload.topicGroupIds.length !== 1) delete payload.article;
+      };
       for (let calls = 0; calls < 5 && nextCursor < payload.topicGroupIds.length; calls++) {
         assertOwner();
         // Inference yields to concurrent imports. Resolve unfinished work
         // again if the catalog changed before selecting the next chapter.
         const catalog = wikiCatalog(store,payload);
         if (catalog.key !== catalogKey) {
-          const outstanding = pendingWikiWork(catalog,{...payload,cursor:nextCursor});
-          payload.topicGroupIds = [...payload.topicGroupIds.slice(0,nextCursor), ...outstanding.topicGroupIds];
-          payload.chapterSources = outstanding.chapterSources;
-          payload.chapterParents = outstanding.chapterParents;
-          payload.guideKeys = outstanding.guideKeys;
-          payload.guideMembers = outstanding.guideMembers;
-          const single = payload.topicGroupIds.length === 1 && catalog.byId.get(payload.topicGroupIds[0]);
-          if (single) payload.article = { title:articleLabel(single), sourceRefs:single.sources.map(source=>source.id) };
-          else if (payload.topicGroupIds.length !== 1) delete payload.article;
+          reconcile(catalog);
           catalogKey = catalog.key;
           payload.cursor = nextCursor;
           if (!checkpoint.run(JSON.stringify(payload),JSON.stringify(progress()),new Date().toISOString(),id,ownerToken).changes)
             return ingestJobSnapshot(store,id);
         } else {
-          const state = {...progress(),inBatchCursor:nextCursor};
+          const state = {...progress(),inBatchCursor:nextCursor,inBatchVersions};
           if (!checkpointCursor.run(JSON.stringify(state),new Date().toISOString(),id,ownerToken).changes)
             return ingestJobSnapshot(store,id);
         }
@@ -386,11 +398,24 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         if (result && !result.skipped) generated.push(result);
         if (failure !== undefined) failures.push({topicGroupId,error:failure});
         if (attempted) recordWikiAttempt(payload.completedChapters ??= {},topicGroupId,failure === undefined ? attempted : []);
+        nextCursor++;
+        const whole = plan && !attempted && Object.hasOwn(payload.chapterParents ?? {},topicGroupId);
+        if (whole) {
+          inBatchVersions[topicGroupId] = wikiChapterVersion(plan);
+          Object.defineProperty(payload.chapterVersions ??= {},topicGroupId,{value:inBatchVersions[topicGroupId],
+            writable:true,enumerable:true,configurable:true});
+        }
+        if (latest.key !== catalog.key && whole) {
+          // Even an unchanged last chapter may have acquired new siblings.
+          // Resolve the parent with this edition already marked complete.
+          payload.topicGroupIds.splice(nextCursor,0,topicGroupId);
+          reconcile(latest);
+          continue;
+        }
         delete payload.chapterSources?.[topicGroupId];
         delete payload.chapterParents?.[topicGroupId];
         delete payload.guideKeys?.[topicGroupId];
         delete payload.guideMembers?.[topicGroupId];
-        nextCursor++;
       }
       assertOwner();
       const summary = progress();

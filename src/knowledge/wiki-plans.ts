@@ -220,6 +220,10 @@ export function recordWikiAttempt(covered: Record<string,string[]>, id: string, 
     writable:true,enumerable:true,configurable:true});
 }
 
+export function wikiChapterVersion(plan: ArticlePlan) {
+  return digest(plan.sources);
+}
+
 /** The plan is persisted at batch boundaries and on catalog changes. The
  * small result checkpoint advances between calls without rewriting the plan.
  * Operates only on the caller's freshly decoded job payload. */
@@ -235,6 +239,9 @@ export function restoreWikiProgress(payload: Record<string,unknown>, value: unkn
   if (!Array.isArray(payload.topicGroupIds) || !Number.isInteger(end) || end <= start || end > payload.topicGroupIds.length) return;
   const saved = payload.chapterSources as Record<string,string[]> | undefined;
   const guides = payload.guideMembers as Record<string,string[]> | undefined;
+  if (result.inBatchVersions && typeof result.inBatchVersions === "object") {
+    payload.chapterVersions = {...(payload.chapterVersions as Record<string,string>),...result.inBatchVersions};
+  }
   const failed = new Set((Array.isArray(result.failures) ? result.failures : []).map(f=>f?.topicGroupId));
   const covered = (payload.completedChapters ??= {}) as Record<string,string[]>;
   for (const id of payload.topicGroupIds.slice(start,end)) {
@@ -250,7 +257,7 @@ export function restoreWikiProgress(payload: Record<string,unknown>, value: unkn
  * same scoped declaring type. A withdrawn source cannot select a new owner. */
 export function pendingWikiWork(catalog: Catalog, payload: {
   topicGroupIds?: unknown; cursor?: unknown; chapterSources?: unknown; completedChapters?: unknown; chapterParents?: unknown;
-  guideKeys?: unknown; guideMembers?: unknown;
+  guideKeys?: unknown; guideMembers?: unknown; chapterVersions?: unknown;
 }) {
   const ids = Array.isArray(payload.topicGroupIds) ? payload.topicGroupIds.map(String) : [];
   const cursor = Math.max(0,Number(payload.cursor) || 0);
@@ -268,13 +275,18 @@ export function pendingWikiWork(catalog: Catalog, payload: {
   const guideMembers = new Map<string,Set<string>>();
   const saved = payload.chapterSources as Record<string,unknown> | undefined;
   const covered = payload.completedChapters as Record<string,unknown> | undefined;
+  const versions = payload.chapterVersions as Record<string,string> | undefined;
   function add(id: string, source?: string, parent?: string) {
     if (!id) return;
     if (completed.has(id)) {
       // Ordinals alone are insufficient after repartitioning. An outstanding
       // source may now belong to a chapter already visited in this job.
       const processed = covered?.[id];
-      if (!source || !Array.isArray(processed) || processed.includes(source)) return;
+      if (!source && parent) {
+        // A whole-type request follows the current edition of each chapter.
+        // Preserve historical cursors for old jobs with no chapter snapshot.
+        if (!versions || !Object.hasOwn(versions,id) || versions[id] === wikiChapterVersion(catalog.byId.get(id)!)) return;
+      } else if (!source || !Array.isArray(processed) || processed.includes(source)) return;
     }
     pending.add(id);
     if (!source && parent) {

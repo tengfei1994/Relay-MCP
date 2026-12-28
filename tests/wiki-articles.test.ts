@@ -448,6 +448,38 @@ test("a paused API plan follows a growing type across the chapter threshold", t 
   assert.deepEqual(enqueueWikiGenerationDetailed(store,{topicGroupIds:[old]}).queuedTopicGroupIds.sort(),[first,second].sort());
 });
 
+test("whole-type jobs revisit changed chapters, discover new kinds on the last call, and preserve partial exclusions", async t => {
+  const {store,add} = fixture(t);
+  for(let i=10;i<52;i++) add("item"+i,"Run Method");
+  store.db.exec("UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.Box~Run('||id||')'");
+  const parent = wikiCatalog(store,{}).plans[0].apiParent!;
+  const enqueue = () => enqueueWikiGenerationDetailed(store,{topicGroupIds:[parent]});
+  const initial = enqueue(), job = initial.job!.id;
+  const [first,second] = initial.queuedTopicGroupIds;
+  const calls:string[] = [];
+  let partial: string[] | undefined;
+  t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
+    calls.push(topicGroupId);
+    if (calls.length===2) {
+      const more = enqueue();
+      const payload = JSON.parse(store.db.prepare("SELECT payload_json FROM knowledge_ingest_jobs WHERE id=?")
+        .pluck().get(more.job!.id) as string);
+      partial = pendingWikiWork(wikiCatalog(store,{}),payload).topicGroupIds;
+      store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='item10'");
+    }
+    if (calls.length===4) {
+      add("name","Name Property");
+      store.db.exec("UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.Box~Name' WHERE id='name'");
+    }
+    return {topicGroupId};
+  });
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET status='running',control_state='active',owner_token='test',owner_pid=? WHERE id=?")
+    .run(process.ppid,job);
+  assert.equal((await executeIngestJob(store,job,{ownerToken:"test"})).status,"succeeded");
+  assert.deepEqual(partial,[first]);
+  assert.deepEqual(calls,[first,second,first,second,parent+":Properties:1"]);
+});
+
 test("queued chapters collapse into the same reference when editions are withdrawn", t => {
   const {store,add} = fixture(t);
   for(let i=0;i<42;i++) add("item"+i,"Run Method");

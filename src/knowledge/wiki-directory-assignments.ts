@@ -148,16 +148,17 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
   const withOutline=store.db.prepare("SELECT 1 FROM knowledge_wiki_source_outline LIMIT 1").get();
   if (refs.size) {
     if (withOutline) {
-      const sourceRows=store.db.prepare(`SELECT p.id,p.version,p.language,p.source_path AS path,d.solution,d.module,d.project_name_snapshot AS product,o.entry_json
+      const sourceRows=store.db.prepare(`SELECT p.id,p.version,p.language,p.source_path AS path,d.solution,d.module,d.project_name_snapshot AS product,o.entry_json,c.classification
         FROM json_each(?) j
         CROSS JOIN knowledge_product_documents p INDEXED BY idx_wiki_source_products ON p.id=j.value
         CROSS JOIN knowledge_documents d INDEXED BY idx_wiki_source_documents ON d.id=p.id
         LEFT JOIN knowledge_wiki_source_outline o ON o.document_id=p.id
+        LEFT JOIN knowledge_product_classifications c ON c.document_id=p.id
         WHERE d.kind='product_document' AND d.lifecycle IN ('approved','verified')`)
         .iterate(JSON.stringify([...refs])) as Iterable<Record<string,string>>;
       for(const doc of sourceRows) {
         const product=wikiSourceContext(doc.path,doc.solution).product || doc.product || doc.solution;
-        const boundary=JSON.stringify([product,doc.product,doc.solution,doc.module,doc.language]);
+        const boundary=JSON.stringify([product,doc.product,doc.solution,doc.module,doc.language,doc.classification==="product"]);
         official.set(doc.id,{version:doc.version,entry:doc.entry_json ? JSON.parse(doc.entry_json) : undefined,product,language:doc.language,boundary});
       }
     }
@@ -205,7 +206,7 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     const path = apiPaths.get(refs[0]);
     return path && refs.every(ref => apiPaths.get(ref)?.join("/") === path.join("/")) ? path : undefined;
   }
-  function officialPath(ids:string[]) {
+  function officialPath(ids:string[],project:boolean) {
     if (!withOutline || !ids.length) return;
     const docs=ids.map(id=>official.get(id)!);
     if (docs.some(d=>!d || d.boundary!==docs[0].boundary)) return;
@@ -215,9 +216,9 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     const {language,product}=docs[0];
     if (language && language!=="en") path[0]+=" ("+language+")";
     return {officialPath:[cleanLabel(product),...path].filter((value):value is string=>!!value),officialOrder:section.order,
-      officialLibrary:section.library,officialBoundary:JSON.stringify([docs[0].boundary,section.archive,outlineVolume(section.book),section.library])};
+      officialLibrary:section.library,officialBoundary:JSON.stringify([project,docs[0].boundary,section.archive,outlineVolume(section.book),section.library])};
   }
-  const candidates = base.map((item) => ({
+  const candidates = base.map((item,i) => ({
     identityKey: item.identityKey,
     pageId: item.pageId,
     topicGroupId: item.topicGroupId,
@@ -226,7 +227,7 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     solution: item.solution,
     module: item.module,
     apiPath: sharedApiPath(item.sourceRefs),
-    ...officialPath(item.sourceRefs),
+    ...officialPath(item.sourceRefs,!!scopeValue(rows[i].project_id)),
   }));
   // A project outline may contain both public and project pages, even
   // pages citing exactly the same document. Qualify at page scope.

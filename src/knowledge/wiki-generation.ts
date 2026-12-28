@@ -402,7 +402,8 @@ export function listWikiTopicGenerationStatuses(store: KnowledgeStore, input: { 
     const needsUpdate = Boolean(page && !page.protected && page.fingerprint !== fingerprint);
     const generationStatus = current?.status ?? (state?.status === "failed" && !page?.protected && (!page || page.fingerprint !== fingerprint)
       ? "failed" : page ? "succeeded" : "not_started");
-    const migrationPending = page ? !page.planned : !state && plan.memberTopics.some(member => states.has(member) || target(member));
+    const migrationPending = page ? !page.planned : !state &&
+      [...plan.memberTopics,...(plan.previousTopics ?? [])].some(member => states.has(member) || target(member));
     return {
       ...group, title: articleLabel(plan), imageCount, currentFingerprint: fingerprint, protected: Boolean(page?.protected), needsUpdate, migrationPending,
       generationStatus,

@@ -16,6 +16,23 @@ CREATE TABLE knowledge_wiki_source_outline (
   document_id TEXT PRIMARY KEY REFERENCES knowledge_product_documents(id) ON DELETE CASCADE,
   entry_json TEXT NOT NULL CHECK(json_valid(entry_json))
 ) WITHOUT ROWID;
+-- The planner uses passage counts and reserves the original members of
+-- reviewed articles. Ordinary automatic draft updates keep the cache hot.
+${["INSERT","DELETE"].map(event=>`
+CREATE TRIGGER wiki_outline_chunks_${event} AFTER ${event} ON knowledge_chunks
+WHEN EXISTS (SELECT 1 FROM knowledge_wiki_source_outline WHERE document_id=${event==="DELETE"?"OLD":"NEW"}.document_id)
+BEGIN UPDATE knowledge_wiki_catalog SET epoch=epoch+1; END;`).join("\n")}
+CREATE TRIGGER wiki_outline_review AFTER INSERT ON knowledge_wiki_page_revisions
+WHEN NEW.author_id<>0 AND EXISTS(SELECT 1 FROM knowledge_wiki_pages p WHERE p.id=NEW.page_id AND p.topic_group_id GLOB 'outline:*')
+BEGIN UPDATE knowledge_wiki_catalog SET epoch=epoch+1; END;
+CREATE TRIGGER wiki_outline_protect AFTER UPDATE OF status,created_by,generation_status,topic_group_id ON knowledge_wiki_pages
+WHEN (NEW.topic_group_id GLOB 'outline:*' OR OLD.topic_group_id GLOB 'outline:*') AND
+  (NEW.status IS NOT OLD.status OR NEW.created_by IS NOT OLD.created_by OR
+   NEW.generation_status IS NOT OLD.generation_status OR NEW.topic_group_id IS NOT OLD.topic_group_id)
+BEGIN UPDATE knowledge_wiki_catalog SET epoch=epoch+1; END;
+CREATE TRIGGER wiki_outline_remove AFTER DELETE ON knowledge_wiki_pages
+WHEN OLD.topic_group_id GLOB 'outline:*'
+BEGIN UPDATE knowledge_wiki_catalog SET epoch=epoch+1; END;
 CREATE TRIGGER wiki_outline_identity AFTER UPDATE OF source_path,source_sha256,version ON knowledge_product_documents
 WHEN OLD.source_path IS NOT NEW.source_path OR OLD.source_sha256 IS NOT NEW.source_sha256 OR OLD.version IS NOT NEW.version
 BEGIN

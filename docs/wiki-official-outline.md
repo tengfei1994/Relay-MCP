@@ -48,8 +48,11 @@ citations, image references, permissions and version.
 The latest edition selects the parent. A previous edition can move within
 the same book. Ambiguous mappings and mixed volumes keep the previous
 plan. Language, product, module and access boundaries are preserved.
-A chapter contains up to 12 previous plans and 40 source documents. A
-larger existing subject keeps its own plan. The reading view can present
+A chapter combines up to 12 previous plans and 40 source documents.
+The planner splits long chapters earlier using indexed passage counts and
+the evidence budget. A larger existing subject keeps its own plan. A new
+subject joining a reviewed chapter keeps its own generation target.
+The reading view can present
 small subsections together, with the original order and page history.
 
 API members retain their exact declaring type. Short single-edition Form

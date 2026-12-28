@@ -9,7 +9,7 @@ import {backfillWikiOutline,importKnowledgeProducts} from "../src/knowledge/know
 import {parseHelpOutlines,outlineWriter,type SourceOutline} from "../src/knowledge/wiki-source-outline.js";
 import {wikiCatalog,pendingWikiWork,restoreWikiProgress} from "../src/knowledge/wiki-plans.js";
 import {readingSection,sharedSection} from "../src/knowledge/wiki-outline-plans.js";
-import {WikiGenerationService} from "../src/knowledge/wiki-generation.js";
+import {WikiGenerationService,listWikiTopicGenerationStatuses} from "../src/knowledge/wiki-generation.js";
 import {enqueueWikiGenerationDetailed,executeIngestJob} from "../src/knowledge/ingest-worker.js";
 import {WikiService} from "../src/knowledge/wiki.js";
 import {wikiReadEpoch} from "../src/knowledge/wiki-access.js";
@@ -295,6 +295,56 @@ test("12-topic chapters preserve scoped owners, edition pairs, source coverage a
   assert.ok(editions.sources.some(s=>s.id==="old"));assert.deepEqual(editions.outlinePath,chapter.path);
 });
 
+test("large documents split before a combined evidence pass can exceed its budget",t=>{
+  const {store,add,chapter,write}=fixture(t);
+  for(let i=0;i<12;i++) {
+    const id="large"+i;
+    add(id);
+    write(id,{...chapter,order:i});
+  }
+  assert.equal(wikiCatalog(store,{}).plans.length,1);
+  const insert=store.db.prepare("INSERT INTO knowledge_chunks(id,document_id,ordinal,content,content_sha256) VALUES(?,?,?,?,'hash')");
+  store.db.transaction(()=>{
+    for(let i=0;i<12;i++) for(let j=1;j<=30;j++) insert.run("extra"+i+"-"+j,"large"+i,j,"x".repeat(2000));
+  })();
+  const catalog=wikiCatalog(store,{});
+  assert.equal(catalog.plans.length,2);
+  for(const plan of catalog.plans) assert.ok(plan.sources.length*31<=12*22);
+});
+
+test("reviewed chapters do not mark newly inserted members as generated",async t=>{
+  const {store,add,chapter,write}=fixture(t);
+  for(const id of ["old1","old2"]) {add(id);write(id,chapter);}
+  const driver=new WikiGenerationService(store,undefined,{chat:async()=>({text:JSON.stringify({sections:[
+    {key:"main",title:"Read",kind:"common",body:"Notes",sourceRefs:["old1","old2"]},
+  ]})})} as ManagedProviderHandle);
+  const generated=await driver.generate({topicGroupId:"topic-old1"});
+  const wiki=new WikiService(store),actor={actorId:0,isAdmin:true,id:generated.pageId};
+  wiki.edit({...actor,reason:"Reviewed",body:"Reviewed version"});
+  add("new");write("new",{...chapter,order:0});
+  const plans=wikiCatalog(store,{});
+  assert.equal(plans.byId.get("topic-old2")?.topicGroupId,generated.topicGroupId);
+  assert.equal(plans.byId.get("topic-new")?.topicGroupId,"topic-new");
+  const state=listWikiTopicGenerationStatuses(store);
+  assert.equal(state.find(s=>s.topicGroupId==="topic-new")?.generationStatus,"not_started");
+  assert.equal(wiki.get(actor).body,"Reviewed version");
+});
+
+test("a guide completed before the archive is linked follows its scoped source into the chapter",async t=>{
+  const {store,add,chapter,write}=fixture(t);
+  add("a");add("b");add("other");
+  const job=enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-a","topic-other"]}).job!.id;
+  const calls:string[]=[];
+  t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
+    calls.push(topicGroupId);
+    if (topicGroupId==="topic-other") {write("a",chapter);write("b",chapter);}
+    return {topicGroupId};
+  });
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET status='running',control_state='active',owner_token='test',owner_pid=? WHERE id=?").run(process.ppid,job);
+  assert.equal((await executeIngestJob(store,job,{ownerToken:"test"})).status,"succeeded");
+  assert.deepEqual(calls,["topic-a","topic-other",wikiCatalog(store,{}).byId.get("topic-a")!.topicGroupId]);
+});
+
 test("completed outline work follows only the selected members after a chapter boundary shifts",t=>{
   const {store,add,chapter,write}=fixture(t);
   for (let i=1;i<=14;i++) {add("item"+i);write("item"+i,{...chapter,order:i});}
@@ -341,11 +391,16 @@ test("publisher order crosses pre-grouped family boundaries and different inferr
   add("c",{title:"Tickets"});
   add("other",{title:"Schedules"});
   store.db.prepare("UPDATE knowledge_product_documents SET source_path='OtherUserDocs/Content/Workflows/x.htm' WHERE id='other'").run();
-  assert.equal(wikiCatalog(store,{}).byId.get("topic-b")!.sources.length,2);
+  const old=wikiCatalog(store,{}).byId.get("topic-b")!;
+  assert.equal(old.sources.length,2);
+  new WikiService(store).upsertGenerated({topicGroupId:old.topicGroupId,pageKey:"old/report",title:"Reports",body:"Report",fingerprint:"old",
+    sourceRefs:["a"],supportedVersions:["21.3"],sections:[{key:"main",kind:"common",title:"Read",body:"Report",
+      citations:[{documentId:"a",chunkIds:["a:chunk:0"]}],sortOrder:0}]});
   for(const [i,id] of ["b","c","a","other"].entries()) write(id,{...chapter,order:i+1});
   const catalog=wikiCatalog(store,{});
   assert.deepEqual(catalog.byId.get("topic-b")!.sources.map(s=>s.id),["b","c","a"]);
   assert.deepEqual(catalog.byId.get("topic-other")!.sources.map(s=>s.id),["other"]);
+  assert.equal(listWikiTopicGenerationStatuses(store).find(s=>s.topicGroupId===catalog.byId.get("topic-b")!.topicGroupId)?.migrationPending,true);
 });
 
 test("outline write invalidates existing navigation, retains manual work and verifies every cited family",async t=>{

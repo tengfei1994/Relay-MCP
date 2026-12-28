@@ -66,6 +66,7 @@ function orderedSources(plans:ArticlePlan[],entries:Map<string,SourceOutline>) {
 export function groupOutlinePlans(
   plans:ArticlePlan[], entries:Map<string,SourceOutline>, byId:Map<string,ArticlePlan>,
   aliases:Map<string,Set<string>>, owners:Map<string,string>, legacy:Map<string,Set<string>>,
+  chunkCounts:Map<string,number>, protectedChapters:Map<string,Set<string>>,
 ) {
   const groups=new Map<string,Positioned[]>();
   const replacement=new Map<string,ArticlePlan>();
@@ -86,26 +87,41 @@ export function groupOutlinePlans(
   for(const [key,items] of groups) {
     items.sort((a,b)=>a.entry.order-b.entry.order || a.plan.topicGroupId.localeCompare(b.plan.topicGroupId));
     const batches:ArticlePlan[][]=[];
-    let size=0;
+    let size=0,passages=0,maxCost=0;
     for(const {plan} of items) {
-      if (!batches.length || batches.at(-1)!.length>=maxPlans || size+plan.sources.length>maxDocuments) {
+      // localChunkRanges emits at most 2,000 characters per passage.
+      // Bound the same 12 × (48,000 characters or 80 passages) evidence
+      // windows as condenseSources even at the longest title in the batch.
+      const count=plan.sources.reduce((n,s)=>n+(chunkCounts.get(s.id) ?? 1),0);
+      const cost=Math.max(...plan.sources.map(s=>2100+s.title.length));
+      const limit=12*Math.min(80,Math.floor(48_000/Math.max(maxCost,cost)));
+      if (!batches.length || batches.at(-1)!.length>=maxPlans || size+plan.sources.length>maxDocuments || passages+count>limit) {
         batches.push([]);
         size=0;
+        passages=0;
+        maxCost=0;
       }
       batches.at(-1)!.push(plan);
       size+=plan.sources.length;
+      passages+=count;
+      maxCost=Math.max(maxCost,cost);
     }
     const path=readingSection(items[0].entry);
-    for (const [index,batch] of batches.entries()) {
-      if (batch.length===1) {
-        batch[0].outlinePath=path;
-        batch[0].sources=orderedSources(batch,entries);
-        continue;
-      }
-      const ids=batch.map(p=>p.topicGroupId);
-      // Changes to chapter membership update the existing draft and its
-      // history. Pinned jobs follow scoped members across batch boundaries.
+    for (const [index,proposed] of batches.entries()) {
       const topicGroupId="outline:"+createHash("sha256").update(JSON.stringify([key,index])).digest("hex").slice(0,32);
+      // A reviewed article keeps its original members. New subjects retain
+      // their own generation targets rather than inheriting protected status.
+      const reserved=protectedChapters.get(topicGroupId);
+      const batch:ArticlePlan[]=[];
+      for (const plan of proposed) {
+        if (reserved ? plan.memberTopics.every(id=>reserved.has(id)) : proposed.length>1) batch.push(plan);
+        else {
+          plan.outlinePath=path;
+          plan.sources=orderedSources([plan],entries);
+        }
+      }
+      if (!batch.length) continue;
+      const ids=batch.map(p=>p.topicGroupId);
       const heading=items[0].entry.path.at(-1)!;
       const short=(p:ArticlePlan)=>p.title.trim().replace(/\s+/g," ").slice(0,48);
       const range=[short(batch[0]),short(batch.at(-1)!)].filter(Boolean).join(" … ");

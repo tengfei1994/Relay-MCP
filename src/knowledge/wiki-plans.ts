@@ -70,9 +70,21 @@ function chapters(families: Family[], key: string) {
   }
   return [...kinds].flatMap(([kind, items]) => {
     const batches: Family[][] = [[]];
+    const signatures = new Map<string,Family[]>();
     for (const family of items.sort((a, b) => a.sources[0].member.localeCompare(b.sources[0].member))) {
-      if (batches.at(-1)!.length && size(batches.at(-1)!) + family.sources.length > chapterLimit) batches.push([]);
-      batches.at(-1)!.push(family);
+      // Different editions may have acquired different topic aliases. Pack
+      // the signature together but keep the per-alias provenance intact.
+      const signature = family.sources[0].apiSignature!;
+      if (!signatures.has(signature)) signatures.set(signature,[]);
+      signatures.get(signature)!.push(family);
+    }
+    for (const group of signatures.values()) {
+      const count = size(group);
+      if (count <= chapterLimit && size(batches.at(-1)!) + count > chapterLimit) batches.push([]);
+      for (const family of group) {
+        if (size(batches.at(-1)!) + family.sources.length > chapterLimit) batches.push([]);
+        batches.at(-1)!.push(family);
+      }
     }
     return batches.map((batch, i) => ({
       key, families: batch, chapter: kind + (batches.length > 1 ? " " + (i + 1) : ""),

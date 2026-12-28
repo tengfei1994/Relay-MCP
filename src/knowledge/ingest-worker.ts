@@ -359,6 +359,15 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
       const checkpointCursor = store.db.prepare(`UPDATE knowledge_ingest_jobs SET result_json=?,updated_at=?
         WHERE id=? AND status='running' AND owner_token=?`);
       const reconcile = (catalog:ReturnType<typeof wikiCatalog>) => {
+        // A withdrawn chapter may have no replacement left to generate.
+        // Reconcile even when every remaining sibling is already current.
+        for (const [old,parent] of Object.entries(payload.failedParents ?? {})) {
+          const live = catalog.byId.get(old);
+          if (live?.topicGroupId === old && live.apiParent === parent) continue;
+          retireFailure(old);
+          delete payload.failedParents![old];
+          payload.chapterVersions![old] = "";
+        }
         const outstanding = pendingWikiWork(catalog,{...payload,cursor:nextCursor});
         payload.topicGroupIds = [...payload.topicGroupIds.slice(0,nextCursor), ...outstanding.topicGroupIds];
         payload.chapterSources = outstanding.chapterSources;
@@ -414,17 +423,6 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         if (whole) {
           inBatchVersions[topicGroupId] = dispatchedVersion!;
           if (recordChapterResult(payload,topicGroupId,dispatchedVersion!,failure !== undefined)) retireFailure(topicGroupId);
-          // A type can collapse or repartition while another chapter runs.
-          // Retire only failures of obsolete editions of this same owner.
-          if (failure === undefined && payload.failedParents) {
-            for (const [old,parent] of Object.entries(payload.failedParents)) {
-              if (parent !== plan.apiParent || siblings.includes(old)) continue;
-              retireFailure(old);
-              delete payload.failedParents[old];
-              payload.chapterVersions![old] = "";
-              catalogKey = undefined;
-            }
-          }
         }
         if (failure !== undefined) failures.push({topicGroupId,error:failure});
         // An import can create siblings. Image analysis and reparsing can

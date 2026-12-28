@@ -631,6 +631,32 @@ test("queued chapters collapse into the same reference when editions are withdra
   assert.deepEqual(after.sources,before.sources);
   assert.notEqual(after.title,before.title);
   assert.ok(pendingWikiWork(extended,state).topicGroupIds.includes(id));
+  // The last edition is far from the first in member order. Its exact
+  // signature should still occupy one chapter with the prior edition.
+  store.db.exec("UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.Box~Run(item12)',version='22.0' WHERE id='zz'");
+  const grouped = wikiCatalog(store,{});
+  assert.equal(grouped.byId.get("topic-item12"),grouped.byId.get("topic-zz"));
+  assert.ok(grouped.byId.get("topic-zz")!.sources.length<=40);
+});
+
+test("withdrawing failed and in-flight chapters retires the error even without a replacement call", async t => {
+  const {store,add}=fixture(t);
+  for(let i=10;i<=50;i++) add("event"+i,"Added Event");
+  add("method","Clear Method"); add("property","Name Property");
+  store.db.exec("UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.Box~'||id");
+  const {job} = enqueueWikiGenerationDetailed(store,{});
+  const calls:string[] = [];
+  t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
+    calls.push(topicGroupId.split(":").slice(-2).join(":"));
+    if (calls.length===3) throw new Error("Superseded");
+    if (calls.length===4) store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id IN ('method','property')");
+    return {topicGroupId};
+  });
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET status='running',control_state='active',owner_token='test',owner_pid=? WHERE id=?")
+    .run(process.ppid,job!.id);
+  const result = await executeIngestJob(store,job!.id,{ownerToken:"test"});
+  assert.equal(result.status,"succeeded");
+  assert.deepEqual(calls,["Events:1","Events:2","Methods:1","Properties:1"]);
 });
 
 test("shared topic IDs retain distinct property and method families across editions", t => {

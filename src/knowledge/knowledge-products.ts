@@ -518,10 +518,9 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
     const incomplete:string[]=[];
     const outline=sourceOutlines(root,options.root,filesToImport,message=>incomplete.push(message),scannedBooks,base.sampleManagerVersion);
     report.warnings.push(...incomplete);
-    // A full reimport without any index explicitly returns to the legacy
-    // planner. In a multi-book import only reconcile the books supplied.
-    const oldOutline=filesToImport.some(isOutlineScript) ?
-      store.db.prepare("SELECT entry_json FROM knowledge_wiki_source_outline WHERE document_id=?").pluck() : undefined;
+    // A missing or unrecognized index cannot authorize removing an
+    // unchanged document's mapping. Reconcile only verified books.
+    const oldOutline=store.db.prepare("SELECT entry_json FROM knowledge_wiki_source_outline WHERE document_id=?").pluck();
     const writeOutline=outlineWriter(store.db);
     report.warnings.push(...warnings);
     global.gc?.();
@@ -639,7 +638,7 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       if (htmlParsed) {
         const targetPath=outlineSourcePath(relativePath);
         const entry=outline.get(targetPath);
-        const old=oldOutline?.get(id);
+        const old=oldOutline.get(id);
         const book=typeof old==="string" ? outlineBookKey(JSON.parse(old)) : undefined;
         if (!book || scannedBooks.has(book) || outline.ambiguous.get(targetPath)?.has(book) ||
             (entry && outlineBookKey(entry)===book)) writeOutline(id,entry);

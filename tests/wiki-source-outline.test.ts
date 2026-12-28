@@ -211,8 +211,8 @@ test("nested ZIP import attaches indexes to HTML only, backfill requires matchin
   assert.equal(store.db.prepare("select count(*) from knowledge_wiki_source_outline").pluck().get(),2);
   pack(false,"");
   assert.equal(importKnowledgeProducts(store,options).unchanged,3);
-  assert.equal(store.db.prepare("select count(*) from knowledge_wiki_source_outline").pluck().get(),0);
-  assert.equal(wikiCatalog(store,{}).plans.length,3);
+  assert.equal(store.db.prepare("select count(*) from knowledge_wiki_source_outline").pluck().get(),2);
+  assert.equal(wikiCatalog(store,{}).plans.length,2);
   assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_ingest_jobs WHERE kind='wiki_generation'").pluck().get(),0);
 });
 
@@ -397,6 +397,12 @@ test("an outline article keeps its current location when only the older edition 
   assert.ok(wikiDirectoryNeedsRepair(store,{}));
   ensureWikiDirectoryAssignments(store);
   assert.equal(listWikiDirectoryAssignments(store)[0].officialOrder,2);
+  for(const id of ["a","b"]) {
+    add(id+"-next",{member:id,version:"21.4"});
+    write(id+"-next",{...chapter,book:"21.4 Docs/User/DS_HTML5",parent:"new",path:["Revised"]});
+  }
+  ensureWikiDirectoryAssignments(store);
+  assert.deepEqual(listWikiDirectoryAssignments(store)[0].displayPath,["SampleManager","Revised"]);
 });
 
 test("a standalone guide citing only the previous edition follows the current official heading",t=>{

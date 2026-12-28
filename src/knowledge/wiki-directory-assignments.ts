@@ -5,7 +5,7 @@ import { apiTopic, apiTopicPath, guidePath, referencePath } from "./wiki-api-top
 import { readingPaths, wikiSourceContext } from "./wiki-topics.js";
 import { WikiReadConflict, wikiReadEpoch } from "./wiki-access.js";
 import { outlineVolume, readingSection, sharedSection } from "./wiki-outline-plans.js";
-import { wikiCatalog, WIKI_SOURCE_MEMBER_SQL } from "./wiki-plans.js";
+import { wikiCatalog, WIKI_SOURCE_MEMBER_SQL, type ArticleSource } from "./wiki-plans.js";
 import type { SourceOutline } from "./wiki-source-outline.js";
 
 export const WIKI_DIRECTORY_TAXONOMY_VERSION = 4;
@@ -219,7 +219,11 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     if (!physicalBooks.has(key)) physicalBooks.set(key,new Set());
     physicalBooks.get(key)!.add(doc.entry.book);
   }
-  const scopedCatalogs=new Map<string,ReturnType<typeof wikiCatalog>>();
+  // Index by cited document. Both the old topic ID and chapter ID can
+  // disappear when a book is republished. Restrict peers to the same
+  // live, scoped subject and never borrow a neighbouring chapter's order.
+  const scopedFamilies=new Map<string,Map<string,ArticleSource[]>>();
+  const lookup=store.db.prepare("SELECT entry_json FROM knowledge_wiki_source_outline WHERE document_id=?").pluck();
   function officialPath(item:typeof base[number],row:Row) {
     const ids=item.sourceRefs, project=!!scopeValue(row.project_id);
     if (!withOutline || !ids.length) return;
@@ -229,16 +233,26 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     // A chapter can cite the earlier edition of a family that later moved.
     // A newer edition can arrive after generation. Consult the current
     // scoped plan even if every version saved on the old page is cited.
-    if (item.topicGroupId && !sharedApiPath(ids)) {
+    if (!sharedApiPath(ids)) {
       const scope={projectId:text(row.project_id),environment:text(row.environment)};
       const key=JSON.stringify(scope);
-      if (!scopedCatalogs.has(key)) scopedCatalogs.set(key,wikiCatalog(store,scope));
-      const plan=scopedCatalogs.get(key)!.byId.get(item.topicGroupId);
-      if (plan?.guideKey && ids.every(id=>plan.sources.some(s=>s.id===id))) {
-        const lookup=store.db.prepare("SELECT entry_json FROM knowledge_wiki_source_outline WHERE document_id=?").pluck();
-        const citedMembers=new Set(docs.map(doc=>doc.member));
-        const sources=plan.topicGroupId===item.topicGroupId ? plan.sources :
-          plan.sources.filter(source=>citedMembers.has(source.member));
+      if (!scopedFamilies.has(key)) {
+        const bySource=new Map<string,ArticleSource[]>();
+        for (const plan of wikiCatalog(store,scope).plans) {
+          if (!plan.guideKey) continue;
+          const families=new Map<string,ArticleSource[]>();
+          for (const s of plan.sources) {
+            if (!families.has(s.member)) families.set(s.member,[]);
+            const peers=families.get(s.member)!;
+            peers.push(s);
+            bySource.set(s.id,peers);
+          }
+        }
+        scopedFamilies.set(key,bySource);
+      }
+      const families=scopedFamilies.get(key)!;
+      if (ids.every(id=>families.has(id))) {
+        const sources=[...new Set(ids.map(id=>families.get(id)!))].flat();
         section=sharedSection(sources,s=>{
           const existing=official.get(s.id);
           if (existing) return existing.entry;

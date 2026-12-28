@@ -60,7 +60,7 @@ import { matchesCatalogText, publicSourceLocation } from "../../knowledge/source
 import { enqueueCandidateInsight, getCandidateInsightJob } from "../../knowledge/candidate-worker.js";
 import { WIKI_PAGE_STATUSES } from "../../knowledge/wiki.js";
 import type { WikiRead, WikiSnapshot } from "../wiki-read.js";
-import { assertWikiWindowAccess, WikiReadConflict, wikiPageVisible, wikiRevisionVisible, wikiSourcesVisible } from "../../knowledge/wiki-access.js";
+import { assertWikiWindowAccess, type WikiAccessSnapshot, WikiReadConflict, wikiReadEpoch, wikiPageVisible, wikiRevisionVisible, wikiSourcesVisible } from "../../knowledge/wiki-access.js";
 import { WeKnoraError } from "../../knowledge/weknora.js";
 import { WeKnoraIngestor } from "../../knowledge/weknora-ingest.js";
 import {
@@ -462,7 +462,7 @@ async function wikiRead(reply: FastifyReply, store: ReturnType<typeof getKnowled
     assertWikiActor(job.input, job.canProduct);
     // A source update may change aggregate folder names and counts beyond
     // the returned page window. Retry once, never classify catalog churn as a denial.
-    if (result.catalogEpoch === store.db.prepare("SELECT epoch FROM knowledge_wiki_catalog").pluck().get())
+    if (result.access.epoch === wikiReadEpoch(store, job.input, job.canProduct))
       return result;
   }
   throw new WikiReadConflict("Wiki sources are changing. Refresh the page.");
@@ -2259,15 +2259,16 @@ export async function knowledgeRoutes(app: FastifyInstance) {
         solution: queryValue(query, "solution"), module: queryValue(query, "module"), search: queryValue(query, "search"),
         limit: parseBoundedInt(query.limit, 50, 1, 200), offset: parseBoundedInt(query.offset, 0, 0, 1_000_000),
       };
-      let hadDraftAccess = false;
+      let access: WikiAccessSnapshot | undefined;
       const result = await activeWikiService(store).list(input, async merge => {
         const snapshot = await wikiRead(reply, store, { kind: "list", input, canProduct, merge });
         if (!("local" in snapshot)) throw new Error("Invalid Wiki list result");
-        hadDraftAccess = snapshot.draftAccess;
+        access = snapshot.access;
         return snapshot;
       });
       assertWikiActor(input, canProduct);
-      assertWikiWindowAccess(store, input, canProduct, result.items, hadDraftAccess);
+      if (!access) throw new Error("Missing Wiki access snapshot");
+      assertWikiWindowAccess(store, input, canProduct, result.items, access);
       return reply.send(result);
     } catch (error) { return sendError(reply, error, error instanceof WikiReadConflict ? 409 : 403); }
   });
@@ -2296,7 +2297,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
       if (!("navigation" in result) || !result.navigation) throw new WikiReadConflict("Wiki directory changed. Refresh the page.");
       const { navigation } = result;
       const pages = navigation.articles ?? navigation.pages;
-      assertWikiWindowAccess(store, job.input, canProduct, pages, result.draftAccess);
+      assertWikiWindowAccess(store, job.input, canProduct, pages, result.access);
       if (canProduct) for (const article of navigation.articles ?? []) attachWikiFigures(store, article);
       return reply.send(directory ? {
         ...navigation, items: navigation.pages, directoryVersion: WIKI_DIRECTORY_TAXONOMY_VERSION, directory: navigation.nodes,

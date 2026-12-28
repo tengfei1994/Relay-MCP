@@ -1,0 +1,92 @@
+// Invalidate a reader's entire outline (including folders and counts), but
+// only if a page in its scope, or a source used by such a page, changes.
+// Source writes must use indexed lookups, never scan all Wiki pages.
+const bump = (selection: string) => `
+  INSERT INTO knowledge_wiki_read_epochs(project_id,environment,epoch)
+    ${selection}
+    ON CONFLICT(project_id,environment) DO UPDATE SET epoch=epoch+1;`;
+const scope = (row: string) => `COALESCE(${row}.project_id,''),COALESCE(${row}.environment,'')`;
+const bumpPages = (ids: string) => bump(`SELECT DISTINCT ${scope("p")},1 FROM knowledge_wiki_pages p WHERE p.id IN (${ids})`);
+
+function bumpSource(refs: string) {
+  // A page may name the local document, the engine record, or its external ID.
+  return bumpPages(`
+    WITH changed(ref) AS (${refs}),
+    records(ref) AS (
+      SELECT ref FROM changed UNION
+      SELECT document_id FROM knowledge_migration_documents WHERE local_document_id IN changed
+    ),
+    aliases(ref) AS (
+      SELECT ref FROM records UNION
+      SELECT external_document_id FROM knowledge_weknora_documents WHERE id IN records
+    )
+    SELECT page_id FROM knowledge_wiki_read_refs WHERE document_id IN aliases
+    UNION
+    SELECT page_id FROM knowledge_wiki_sections WHERE id IN (
+      SELECT section_id FROM knowledge_wiki_section_citations WHERE document_id IN aliases
+    )`);
+}
+
+function watch(table: string, columns: string[], invalidate: (rows: string[]) => string) {
+  const changed = columns.map(col => `OLD.${col} IS NOT NEW.${col}`).join(" OR ");
+  const events: [string, string[]][] = [
+    ["INSERT", ["NEW"]],
+    ["DELETE", ["OLD"]],
+    [`UPDATE OF ${columns.join(",")}`, ["OLD", "NEW"]],
+  ];
+  return events.map(([event, rows]) => `
+    CREATE TRIGGER wiki_read_${table}_${event.split(" ")[0]} AFTER ${event} ON knowledge_${table}
+    ${rows.length === 2 ? "WHEN " + changed : ""}
+    BEGIN ${invalidate(rows)} END;`).join("\n");
+}
+
+const sourceRefs = (row: string) => `
+  SELECT DISTINCT ${row}.id,j.value FROM json_each(
+    CASE WHEN json_valid(${row}.source_refs_json) THEN ${row}.source_refs_json ELSE '[]' END
+  ) j WHERE j.type='text'`;
+
+export const WIKI_READ_VISIBILITY_MIGRATION = {
+  version: "064-wiki-read-visibility",
+  sql: `
+CREATE TABLE knowledge_wiki_read_epochs (
+  project_id TEXT NOT NULL, environment TEXT NOT NULL, epoch INTEGER NOT NULL,
+  PRIMARY KEY(project_id,environment)
+) WITHOUT ROWID;
+CREATE TABLE knowledge_wiki_read_refs (
+  page_id TEXT NOT NULL, document_id TEXT NOT NULL, PRIMARY KEY(page_id,document_id)
+) WITHOUT ROWID;
+CREATE INDEX idx_wiki_read_refs_document ON knowledge_wiki_read_refs(document_id);
+CREATE INDEX idx_wiki_read_mapped_document ON knowledge_migration_documents(local_document_id,document_id);
+INSERT INTO knowledge_wiki_read_refs(page_id,document_id)
+  SELECT DISTINCT p.id,j.value FROM knowledge_wiki_pages p,
+    json_each(CASE WHEN json_valid(p.source_refs_json) THEN p.source_refs_json ELSE '[]' END) j
+  WHERE j.type='text';
+CREATE TRIGGER wiki_read_refs_insert AFTER INSERT ON knowledge_wiki_pages BEGIN
+  DELETE FROM knowledge_wiki_read_refs WHERE page_id=NEW.id;
+  INSERT INTO knowledge_wiki_read_refs ${sourceRefs("NEW")};
+END;
+CREATE TRIGGER wiki_read_refs_update AFTER UPDATE OF id,source_refs_json ON knowledge_wiki_pages BEGIN
+  DELETE FROM knowledge_wiki_read_refs WHERE page_id IN (OLD.id,NEW.id);
+  INSERT INTO knowledge_wiki_read_refs ${sourceRefs("NEW")};
+END;
+CREATE TRIGGER wiki_read_refs_delete AFTER DELETE ON knowledge_wiki_pages BEGIN
+  DELETE FROM knowledge_wiki_read_refs WHERE page_id=OLD.id;
+END;
+${watch("wiki_pages", ["id","project_id","environment","status","current_revision","source_refs_json","topic_group_id"],
+  rows => rows.map(row => bump(`VALUES(${scope(row)},1)`)).join("\n"))}
+${watch("wiki_sections", ["id","page_id","product_version"],
+  rows => bumpPages(rows.map(row => `SELECT ${row}.page_id`).join(" UNION ")))}
+${watch("wiki_section_citations", ["section_id","document_id"],
+  rows => bumpPages(`SELECT page_id FROM knowledge_wiki_sections WHERE id IN (${rows.map(row => row + ".section_id").join(",")})`))}
+${Object.entries({
+  documents: ["id","kind","lifecycle","project_id"],
+  product_classifications: ["document_id","classification"],
+  scope_bindings: ["document_id","source_project_id","updated_at"],
+  migration_documents: ["document_id","local_document_id","status"],
+  weknora_documents: ["id","external_document_id","project_id","status","upstream_verified_at"],
+}).map(([table, columns]) => watch(table, columns, rows => {
+  const ids = table === "weknora_documents" ? ["id","external_document_id"] : [columns[0]];
+  return bumpSource(rows.flatMap(row => ids.map(id => `SELECT ${row}.${id}`)).join(" UNION "));
+})).join("\n")}
+`,
+};

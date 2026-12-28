@@ -107,6 +107,14 @@ test('Wiki key resolution and ID deep links enforce exact current project/enviro
   assert.equal(revoked.statusCode,403,revoked.body);
   assert.doesNotMatch(revoked.body,/Global overview/);
   store.grantAcl("1",7,true);
+  store.db.prepare("UPDATE knowledge_wiki_pages SET status='published' WHERE id=?").run(draft.id);
+  manager.request=async()=>{
+    store.db.prepare("UPDATE knowledge_wiki_pages SET status='deprecated' WHERE id=?").run(draft.id);
+    throw new Error("offline");
+  };
+  const staleTotal=await app.inject({url:"/api/knowledge/wiki?offset=10",headers:{"x-other":"1"}});
+  assert.equal(staleTotal.statusCode,409,staleTotal.body);
+  assert.equal(staleTotal.json().total,undefined);
 
   // The legacy project directory already holds the project half of this
   // pair under the unscoped topic key. Both identities must survive repair.

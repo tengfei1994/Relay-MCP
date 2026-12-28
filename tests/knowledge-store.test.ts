@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { createKnowledgeStore } from "../src/knowledge/store.ts";
+import { wikiReadEpoch } from "../src/knowledge/wiki-access.ts";
 import { INITIAL_KNOWLEDGE_SCHEMA } from "../src/knowledge/migrations/001-initial.ts";
 import { KNOWLEDGE_DOMAIN_SCHEMA } from "../src/knowledge/migrations/002-domain.ts";
 
@@ -18,6 +19,46 @@ const eventDefaults = {
   jobId: "job-1",
   payload: { status: "succeeded" },
 };
+
+test("Wiki visibility upgrade follows existing references, engine aliases and exact project scopes", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "relay-wiki-visibility-"));
+  const dbPath = join(root, "knowledge.db");
+  let store = createKnowledgeStore({ dbPath });
+  t.after(() => { store.close(); cleanup(root); });
+  // Recreate the pre-upgrade state with already-populated Wiki rows.
+  const triggers = store.db.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'wiki_read_*'").pluck().all();
+  for (const trigger of triggers) store.db.exec(`DROP TRIGGER "${trigger}"`);
+  store.db.exec(`
+    DROP TABLE knowledge_wiki_read_epochs;
+    DROP TABLE knowledge_wiki_read_refs;
+    DROP INDEX idx_wiki_read_mapped_document;
+    DELETE FROM schema_migrations WHERE version='064-wiki-read-visibility';
+    INSERT INTO knowledge_wiki_pages(id,page_key,title,body,project_id,environment,source_refs_json,created_by,created_at,updated_at) VALUES
+      ('one','one','One','Body','1','dev','["external","external"]',0,'now','now'),
+      ('two','two','Two','Body','2',NULL,'["local"]',0,'now','now'),
+      ('bad','bad','Bad','Body',NULL,NULL,'invalid json',0,'now','now');
+    INSERT INTO knowledge_weknora_documents(id,external_document_id,title,normalized_content_sha256,parser_version,status,idempotency_key,created_at,updated_at,upstream_verified_at)
+      VALUES ('engine','external','Guide','hash','v1','published','key','now','now','now');
+    INSERT INTO knowledge_documents(id,kind,title,body,lifecycle,source_locator,created_at,updated_at)
+      VALUES ('local','product_document','Guide','Body','approved','fixture','now','now');
+  `);
+  store.close();
+  store = createKnowledgeStore({ dbPath });
+  const epoch = (projectId?: string, environment?: string) => wikiReadEpoch(store, { actorId: 1, projectId, environment }, true);
+  const dev = epoch("1","dev"), other = epoch("2");
+  store.db.exec("UPDATE knowledge_weknora_documents SET upstream_verified_at=NULL WHERE id='engine'");
+  assert.ok(epoch("1","dev") > dev);
+  assert.equal(epoch("1","prod"), epoch());
+  assert.equal(epoch("2"), other);
+  const after = epoch("1","dev");
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='local'");
+  assert.ok(epoch("2") > other);
+  assert.equal(epoch("1","dev"), after);
+  store.db.exec("UPDATE knowledge_wiki_pages SET source_refs_json='[]' WHERE id='two'");
+  const removed = epoch("2");
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='approved' WHERE id='local'");
+  assert.equal(epoch("2"), removed);
+});
 
 test("repairs legacy double-quoted document checks before reopening", (t) => {
   const root = mkdtempSync(join(tmpdir(), "relay-legacy-schema-"));
@@ -390,7 +431,7 @@ test("migrations tolerate a partially applied event_key column", async (t) => {
       "017-product-document-operations",
       "018-evidence-metadata",
       "019-human-display-projection", "020-observation-candidate", "021-observation-review", "022-chunk-fts-ownership", "023-business-context", "024-product-topics", "025-artifact-baselines", "026-source-index", "027-ingest-jobs", "028-product-revisions", "029-work-sessions", "030-provider-configs", "031-weknora-documents", "032-candidate-insights", "033-work-session-ops", "034-provider-runtime", "035-weknora-ingest-identity", "036-candidate-insight-review", "037-wiki", "038-integration-routing", "039-provider-secrets", "040-managed-engine", "041-candidate-scope", "042-candidate-worker-lease", "043-migration-withdrawal", "044-provider-admission", "045-ingest-ownership", "046-product-revision-parser-identity", "047-confirmed-memory",
-      "048-product-topic-query-indexes", "049-product-graph", "050-product-graph-query-indexes", "051-knowledge-entity-evidence-index", "052-unified-product-wiki", "053-wiki-generation-controls", "054-wiki-directory-assignments", "055-knowledge-access", "056-knowledge-overview-indexes", "057-product-images", "058-vision-provider", "059-memory-intake", "060-provider-connections", "061-provider-models", "062-project-memory", "063-wiki-articles", "knowledge-post-repair-backfill-v2",
+      "048-product-topic-query-indexes", "049-product-graph", "050-product-graph-query-indexes", "051-knowledge-entity-evidence-index", "052-unified-product-wiki", "053-wiki-generation-controls", "054-wiki-directory-assignments", "055-knowledge-access", "056-knowledge-overview-indexes", "057-product-images", "058-vision-provider", "059-memory-intake", "060-provider-connections", "061-provider-models", "062-project-memory", "063-wiki-articles", "064-wiki-read-visibility", "knowledge-post-repair-backfill-v2",
     ]);
       for (const table of ["knowledge_product_graph_entities", "knowledge_product_graph_relations"]) {
         assert.ok(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table));

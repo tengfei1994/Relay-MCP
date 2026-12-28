@@ -116,36 +116,56 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
   // Inject changes after the worker's read transaction and before HTTP serialization.
   let onSnapshot = () => {};
   spy.mock.mockImplementation((sql: string) => {
-    if (sql.includes("SELECT epoch FROM knowledge_wiki_catalog")) onSnapshot();
+    if (sql.includes("FROM knowledge_wiki_read_epochs")) onSnapshot();
     return prepare(sql);
   });
-  await t.test("retry a concurrent catalog write once and report sustained churn as a conflict", async () => {
-    let count = 0;
+  const headers = { "x-public": "1" };
+  await t.test("unrelated ingestion cannot invalidate the outline", async () => {
+    let changes = 0;
     onSnapshot = () => {
-      if (++count === 1) store.db.exec("UPDATE knowledge_documents SET title='Updated' WHERE id='doc2'");
+      prepare(`INSERT INTO knowledge_documents(id,kind,title,body,lifecycle,source_locator,created_at,updated_at)
+        VALUES (?,'product_document','Other','Other','approved','fixture','now','now')`).run("unrelated" + ++changes);
     };
-    assert.equal((await fetch(outline)).status, 200);
-    assert.equal(count, 2);
-    count = 0;
+    const response = await fetch(outline);
+    assert.equal(response.status, 200);
+    assert.ok(changes > 0);
+  });
+  await t.test("a restricted citation outside the returned window invalidates folder metadata", async () => {
+    store.db.exec("UPDATE knowledge_wiki_pages SET status='published' WHERE id IN ('p5','p25','p6','p26')");
+    onSnapshot = () => {};
+    const before = await (await fetch(outline, { headers })).json() as any;
+    assert.equal(before.descendantTotal, 4);
+    assert.equal(before.pages.length, 0);
+    let changed = false;
     onSnapshot = () => {
-      count++;
-      store.db.exec("UPDATE knowledge_documents SET title=title||'!' WHERE id='doc2'");
+      if (changed) return;
+      changed = true;
+      store.db.exec("INSERT INTO knowledge_wiki_section_citations(id,section_id,document_id,created_at) VALUES ('private','s5','denied','now')");
     };
-    assert.equal((await fetch(outline)).status, 409);
-    assert.equal(count, 2);
+    const after = await (await fetch(outline, { headers })).json() as any;
+    assert.equal(after.descendantTotal, 3);
+    assert.equal(after.nodes.length, 1);
+    assert.equal(after.pages[0].id, "p25");
   });
   await t.test("a reader cannot receive an article withdrawn during navigation", async () => {
     store.db.exec(`
-      UPDATE knowledge_wiki_pages SET status='published',body='withdrawn text' WHERE id IN ('p4','p24');
+      UPDATE knowledge_wiki_pages SET status='published',body='withdrawn text' WHERE id='p4';
+      UPDATE knowledge_wiki_pages SET status='published' WHERE id='p24';
       UPDATE knowledge_wiki_directory_assignments SET classification_source='reading_topic' WHERE page_id IN ('p4','p24');
     `);
     const url = outline + "?path=Guides%2FGroup%204&view=reader";
-    const headers = { "x-public": "1" };
     onSnapshot = () => {};
     assert.match(await (await fetch(url, { headers })).text(), /withdrawn text/);
     onSnapshot = () => store.db.exec("UPDATE knowledge_wiki_pages SET status='deprecated' WHERE id='p4'");
     const response = await fetch(url, { headers });
-    assert.equal(response.status, 409);
+    assert.equal(response.status, 200);
     assert.doesNotMatch(await response.text(), /withdrawn text/);
+  });
+  await t.test("repeated source withdrawals result in a bounded conflict", async () => {
+    let changes = 0;
+    onSnapshot = () => prepare("UPDATE knowledge_documents SET lifecycle='draft' WHERE id=?").run("doc" + (30 + ++changes));
+    const result = await fetch(outline);
+    assert.equal(result.status, 409);
+    assert.equal(changes, 2);
   });
 });

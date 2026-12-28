@@ -68,18 +68,37 @@ export function visibleWikiPageIds(store: KnowledgeStore, canReadProduct: boolea
 
 export class WikiReadConflict extends Error {}
 
+export function wikiReadEpoch(store: KnowledgeStore, input: WikiPageListQuery, canProduct: boolean): number {
+  return Number(store.db.prepare(`SELECT COALESCE(SUM(epoch),0) FROM knowledge_wiki_read_epochs
+    WHERE (project_id='' AND environment='' AND ?=1) OR (project_id=? AND environment=?)`)
+    .pluck().get(canProduct ? 1 : 0, input.projectId ?? null, input.environment?.trim() ?? ""));
+}
+
+export function wikiAccessSnapshot(store: KnowledgeStore, input: WikiPageListQuery, canProduct: boolean) {
+  const grants = store.db.prepare("SELECT project_id,can_review FROM knowledge_acl WHERE user_id=? AND can_read=1")
+    .all(input.actorId) as Array<{ project_id: string; can_review: number }>;
+  const project = grants.find(row => row.project_id === input.projectId);
+  if (input.projectId && !project) throw new Error("Project access denied");
+  return {
+    epoch: wikiReadEpoch(store, input, canProduct),
+    drafts: Boolean(input.isAdmin || grants.length),
+    globalReview: Boolean(input.isAdmin || grants.some(row => row.can_review)),
+    projectReview: Boolean(project?.can_review),
+  };
+}
+export type WikiAccessSnapshot = ReturnType<typeof wikiAccessSnapshot>;
+
 /** Recheck just the returned window after the worker and any engine pagination.
  * A provider can supply additional refs, including citations absent from the
  * local page. Check both sets against the same fresh document cache. */
-export function assertWikiWindowAccess(store: KnowledgeStore, input: WikiPageListQuery, canProduct: boolean, items: WikiPageSummary[], hadDraftAccess: boolean) {
-  const { actorId, projectId, environment, isAdmin } = input;
+export function assertWikiWindowAccess(store: KnowledgeStore, input: WikiPageListQuery, canProduct: boolean, items: WikiPageSummary[], snapshot: WikiAccessSnapshot) {
+  const { projectId, environment } = input;
   store.db.transaction(() => {
-    const grants = store.db.prepare("SELECT project_id,can_review FROM knowledge_acl WHERE user_id=? AND can_read=1")
-      .all(actorId) as Array<{ project_id: string; can_review: number }>;
-    const projectGrant = grants.find(row => row.project_id === projectId);
-    if (projectId && !projectGrant) throw new Error("Project access denied");
-    const drafts = isAdmin || grants.length > 0;
-    if (hadDraftAccess && !drafts) throw new Error("Wiki draft access changed");
+    const current = wikiAccessSnapshot(store, input, canProduct);
+    if ((snapshot.drafts && !current.drafts) || (snapshot.globalReview && !current.globalReview) ||
+        (snapshot.projectReview && !current.projectReview)) throw new Error("Wiki draft access changed");
+    if (snapshot.epoch !== current.epoch)
+      throw new WikiReadConflict("Wiki visibility changed. Refresh the page.");
     if (!items.length) return;
     const rows = store.db.prepare(`SELECT id,project_id,environment,status,current_revision,source_refs_json
       FROM knowledge_wiki_pages WHERE id IN (SELECT value FROM json_each(?))`)
@@ -90,14 +109,14 @@ export function assertWikiWindowAccess(store: KnowledgeStore, input: WikiPageLis
     for (const item of items) {
       const row = byId.get(item.id);
       if (!row || (row.project_id ?? undefined) !== item.projectId || (row.environment ?? undefined) !== item.environment ||
-          item.environment !== (item.projectId ? environment : undefined) || !visible(row)) {
+          item.environment !== (item.projectId ? environment?.trim() : undefined) || !visible(row)) {
         throw new Error("Wiki page is unavailable in this scope");
       }
       if (item.id.startsWith("engine-wiki:")) {
-        const reviewer = item.projectId ? projectGrant?.can_review : isAdmin || grants.some(row => row.can_review);
+        const reviewer = item.projectId ? current.projectReview : current.globalReview;
         if (!reviewer && (row.status !== "published" || item.status !== "published" || row.current_revision !== item.currentRevision))
           throw new Error("Wiki page is not published");
-      } else if ((!item.projectId && !drafts && row.status !== "published") ||
+      } else if ((!item.projectId && !current.drafts && row.status !== "published") ||
           row.status !== item.status || row.current_revision !== item.currentRevision) {
         throw new WikiReadConflict("Wiki publication changed during the request");
       }

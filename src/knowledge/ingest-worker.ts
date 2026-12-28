@@ -127,7 +127,8 @@ function wikiJobScopeMatches(payload: Record<string, unknown>, input: { projectI
 export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { topicGroupIds?: string[]; projectId?: string; environment?: string; triggerId?: string; triggerKind?: "manual" | "automatic" }): WikiGenerationEnqueueResult {
   const catalog = wikiCatalog(store, input);
   const work = pendingWikiWork(catalog,{topicGroupIds:input.topicGroupIds ??
-    [...new Set(catalog.plans.map(plan => plan.apiParent ?? plan.topicGroupId))]});
+    [...new Set(catalog.plans.map(plan => plan.apiParent && plan.topicGroupId.startsWith(plan.apiParent + ":")
+      ? plan.apiParent : plan.topicGroupId))]});
   const requested = work.topicGroupIds.sort();
   if (!requested.length) return { queuedTopicGroupIds: [], skippedTopicGroupIds: [] };
   const triggerId = input.triggerId ?? randomUUID();
@@ -409,11 +410,16 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
           Object.defineProperty(payload.chapterVersions ??= {},topicGroupId,{value:inBatchVersions[topicGroupId],
             writable:true,enumerable:true,configurable:true});
         }
-        if (latest.key !== catalog.key && whole) {
-          // Even an unchanged last chapter may have acquired new siblings.
-          // Resolve the parent with this edition already marked complete.
+        // An import can create siblings. Image analysis and reparsing can
+        // also invalidate an earlier chapter without a catalog epoch change.
+        const siblings = whole ? latest.resolveIds(plan.apiParent!) : [];
+        const changed = whole && (latest.key !== catalog.key ||
+          (siblings.every(id=>Object.hasOwn(payload.chapterVersions!,id)) &&
+            siblings.some(id=>payload.chapterVersions![id] !== latest.chapterVersion(latest.byId.get(id)!))));
+        if (changed) {
           payload.topicGroupIds.splice(nextCursor,0,topicGroupId);
           reconcile(latest);
+          catalogKey = undefined;
           continue;
         }
         delete payload.chapterSources?.[topicGroupId];

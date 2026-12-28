@@ -21,6 +21,7 @@ export interface ArticlePlan {
 interface Catalog {
   key: string; plans: ArticlePlan[]; byId: Map<string, ArticlePlan>;
   guideOwners: Map<string,string>;
+  legacySources: Map<string,Set<string>>;
   chapterVersion: (plan: ArticlePlan) => string;
   resolveIds: (id: string) => string[];
 }
@@ -139,6 +140,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
   }
   const plans: ArticlePlan[] = [], byId = new Map<string, ArticlePlan>();
   const guideOwners = new Map<string,string>();
+  const legacySources = new Map<string,Set<string>>();
   const split = new Map<string, Set<string>>();
   const alias = (from: string, to: string) => {
     if (!split.has(from)) split.set(from,new Set());
@@ -180,7 +182,12 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
       const member = part.sources[0].member;
       // Pre-upgrade queues may already have coalesced several raw IDs into
       // the previous subject digest. Each old digest can span several types.
-      if (moved.has(part.previousKey)) alias("synthesis:" + part.previousKey.slice(0,32), topicGroupId);
+      if (moved.has(part.previousKey)) {
+        const previous = "synthesis:" + part.previousKey.slice(0,32);
+        alias(previous,topicGroupId);
+        if (!legacySources.has(previous)) legacySources.set(previous,new Set());
+        for (const source of part.sources) legacySources.get(previous)!.add(source.id);
+      }
       if (contexts.get(member)!.size === 1 && !part.divided) byId.set(member, plan);
       // A queued pre-upgrade family can contain different declaring types.
       // Expand it only within its original, unambiguous access boundary.
@@ -210,7 +217,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
   // Read their live fingerprint only when revisiting completed chapters.
   let manifest: ReturnType<typeof articleManifest> | undefined;
   const chapterVersion = (plan:ArticlePlan) => (manifest ??= articleManifest(store))(plan).fingerprint;
-  const catalog = { key, plans, byId, resolveIds, guideOwners, chapterVersion };
+  const catalog = { key, plans, byId, resolveIds, guideOwners, chapterVersion, legacySources };
   // A transaction can roll back the epoch along with its source changes.
   if (!store.db.inTransaction) catalogs.set(store, catalog);
   return catalog;
@@ -344,11 +351,21 @@ export function pendingWikiWork(catalog: Catalog, payload: {
     // Expand it once per catalog pass, including newly introduced kinds.
     if (retained && resolvedParents.has(retained)) continue;
     if (retained) resolvedParents.add(retained);
+    const legacy = catalog.legacySources.get(requested);
     for (const target of catalog.resolveIds(requested)) {
       const plan = catalog.byId.get(target);
       // The absence of an explicitly scoped owner means its last source was
       // withdrawn. Unknown legacy job IDs still use normal failure handling.
       if ((!plan && (guide || retained)) || (guide && !plan?.guideKey)) continue;
+      if (legacy && plan) {
+        // The previous subject can span multiple types. Follow only its
+        // contributing families, never every sibling of their new owners.
+        const contributing = plan.sources.filter(source=>legacy.has(source.id));
+        if (plan.apiType) {
+          for (const source of contributing) add(target,source.id,plan.apiParent);
+        } else addGuide(plan,contributing.map(guideMemberKey));
+        continue;
+      }
       if (!plan?.apiType) {
         // A guide-only job must never expand into API siblings if its
         // canonical ID temporarily reverts to the old shared digest.

@@ -145,6 +145,20 @@ test("new guide jobs cannot acquire an API owner introduced after enqueue", t =>
   assert.deepEqual(enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-api"]}).queuedTopicGroupIds,["topic-api"]);
 });
 
+test("an old synthesis alias can follow only the API sources that contributed to it", t => {
+  const {store,add}=fixture(t);
+  add("a","Name Property"); add("b","Name Property");
+  const old = wikiCatalog(store,{}).plans[0].topicGroupId;
+  add("c","Value Property");
+  store.db.exec(`UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.'||
+    CASE WHEN id='b' THEN 'Jar' ELSE 'Box' END || '~' || CASE WHEN id='c' THEN 'Value' ELSE 'Name' END`);
+  const catalog = wikiCatalog(store,{});
+  const work = pendingWikiWork(catalog,{topicGroupIds:[old]});
+  assert.deepEqual(Object.values(work.chapterSources).flat().sort(),["a","b"]);
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='a'");
+  assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),work).topicGroupIds,["topic-b"]);
+});
+
 test("a queued singleton guide stays separate if its raw topic later gains an API family", t => {
   const {store,add} = fixture(t);
   add("a","Name Property");
@@ -498,6 +512,31 @@ test("whole-type jobs revisit changed chapters, discover new kinds on the last c
   assert.deepEqual(partial,[first]);
   assert.deepEqual(repeated,[]);
   assert.deepEqual(calls,[first,second,first,second,parent+":Properties:1"]);
+});
+
+test("reparsing a completed chapter during the final call is reconciled without a catalog change", async t => {
+  const {store,add}=fixture(t);
+  for (let i=10;i<=50;i++) add("item"+i,"Run Method");
+  store.db.exec("UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.Box~Run('||id||')'");
+  const catalog = wikiCatalog(store,{});
+  const whole = enqueueWikiGenerationDetailed(store,{topicGroupIds:[catalog.plans[0].apiParent!]});
+  const job = whole.job!.id, [first,second] = whole.queuedTopicGroupIds;
+  const calls:string[] = [];
+  let coveredBy:string | undefined;
+  t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
+    calls.push(topicGroupId);
+    if (calls.length===2) {
+      store.db.prepare("UPDATE knowledge_chunks SET content_sha256='new' WHERE document_id='item10'").run();
+      coveredBy = enqueueWikiGenerationDetailed(store,{topicGroupIds:[first]}).coveredByJobId;
+    }
+    return {topicGroupId};
+  });
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET status='running',control_state='active',owner_token='test',owner_pid=? WHERE id=?")
+    .run(process.ppid,job);
+  assert.equal((await executeIngestJob(store,job,{ownerToken:"test"})).status,"succeeded");
+  assert.equal(coveredBy,job);
+  assert.equal(wikiCatalog(store,{}).key,catalog.key);
+  assert.deepEqual(calls,[first,second,first]);
 });
 
 test("queued chapters collapse into the same reference when editions are withdrawn", t => {

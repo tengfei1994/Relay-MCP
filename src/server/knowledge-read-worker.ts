@@ -15,6 +15,9 @@ const resolve = createRequire(import.meta.url).resolve;
 const sqliteModule = resolve("better-sqlite3");
 const source = import.meta.url.endsWith(".ts");
 const wikiModule = new URL(source ? "./wiki-read.ts" : "./wiki-read.js", import.meta.url).href;
+// The last reader can terminate a planner up to the atomic handoff to
+// persistence. Once writing, let the worker roll the transaction back.
+const planning = 0, writing = 1, cancelled = 2;
 const workerSource = `
   const { parentPort, workerData } = require('node:worker_threads');
   const Database = require(workerData.sqliteModule);
@@ -27,9 +30,9 @@ const workerSource = `
       wiki = await import(workerData.wikiModule);
     }
     let results;
-    if (wiki && workerData.statements.kind === 'directoryRepair' && workerData.cancelled) {
+    if (wiki && workerData.statements.kind === 'directoryRepair' && workerData.phase) {
       const check = () => {
-        if (Atomics.load(workerData.cancelled, 0)) throw new Error('Directory repair cancelled');
+        if (Atomics.load(workerData.phase, 0) === ${cancelled}) throw new Error('Directory repair cancelled');
       };
       check();
       // Keep the five-second contention budget but let an abandoned repair
@@ -44,7 +47,11 @@ const workerSource = `
         try {
           // Reuse the same plan while waiting for SQLite's writer lock.
           // apply() checks the epoch again under the lock.
-          apply ??= wiki.prepareWikiDirectoryRepair(db, workerData.statements, check);
+          if (!apply) {
+            apply = wiki.prepareWikiDirectoryRepair(db, workerData.statements, check);
+            Atomics.compareExchange(workerData.phase, 0, ${planning}, ${writing});
+            check();
+          }
           results = [apply()];
           break;
         } catch (error) {
@@ -101,17 +108,17 @@ function startNext(): void {
     job.signal?.removeEventListener("abort", job.abort!);
     active++;
     let worker: Worker;
-    const cancelled = isRepair(job)
+    const phase = isRepair(job)
       ? new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)) : undefined;
     // The worker uses plain CommonJS and needs no loader flags. Inheriting
     // --input-type=module breaks require on Node 20; some parent flags are not
     // even permitted in worker execArgv.
     try {
       const tsx = source && !Array.isArray(job.statements) ? resolve("tsx/esm/api") : undefined;
-      worker = new Worker(workerSource, { eval: true, execArgv: [], workerData: { sqliteModule, wikiModule, tsx, cancelled, path: job.path, statements: job.statements } });
+      worker = new Worker(workerSource, { eval: true, execArgv: [], workerData: { sqliteModule, wikiModule, tsx, phase, path: job.path, statements: job.statements } });
     }
     catch (error) { active--; job.reject(error instanceof Error ? error : new Error("Knowledge read worker could not start")); continue; }
-    if (cancelled) repairing = true;
+    if (phase) repairing = true;
     let settled = false;
     const finish = (error?: Error, value?: unknown[]) => {
       if (settled) return;
@@ -121,8 +128,7 @@ function startNext(): void {
     };
     job.abort = () => {
       // Let a writer unwind and roll back instead of terminating inside SQLite.
-      if (cancelled) Atomics.store(cancelled, 0, 1);
-      else void worker.terminate();
+      if (!phase || Atomics.exchange(phase, 0, cancelled) === planning) void worker.terminate();
       finish(aborted());
     };
     job.signal?.addEventListener("abort", job.abort, { once: true });
@@ -134,7 +140,7 @@ function startNext(): void {
     worker.once("exit", code => {
       if (!settled) finish(new Error(`Knowledge read worker exited (${code})`));
       active--;
-      if (cancelled) repairing = false;
+      if (phase) repairing = false;
       startNext();
     });
   }

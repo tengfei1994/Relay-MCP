@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
+import { Worker } from "node:worker_threads";
 import Database from "better-sqlite3";
 import { readKnowledgeInWorker, repairWikiDirectoryInWorker } from "../src/server/knowledge-read-worker.js";
 import { createKnowledgeStore } from "../src/knowledge/store.js";
@@ -41,6 +42,27 @@ test("directory repair shares a single writer but cancellation is per reader", {
     first.abort();
     second.abort();
     if (db.inTransaction) db.exec("ROLLBACK");
+    store.close();
+    await rm(root, { recursive:true, force:true, maxRetries:10, retryDelay:100 });
+  }
+});
+
+test("disconnecting the last reader terminates a planner before it takes the write lock", { timeout:15000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "knowledge-cancel-plan-"));
+  const store = createKnowledgeStore({ dbPath: join(root, "knowledge.db") });
+  const controller = new AbortController();
+  try {
+    const terminate = t.mock.method(Worker.prototype, "terminate");
+    const started = new Promise<void>(resolve => process.once("worker", () => resolve()));
+    const repair = {kind:"directoryRepair" as const, scope:{}, directoryEpoch:wikiReadEpoch(store,{},true)};
+    const left = assert.rejects(repairWikiDirectoryInWorker(store.db, repair, controller.signal), {name:"AbortError"});
+    await started;
+    controller.abort();
+    await left;
+    assert.equal(terminate.mock.callCount(), 1);
+    await terminate.mock.calls[0].result;
+  } finally {
+    controller.abort();
     store.close();
     await rm(root, { recursive:true, force:true, maxRetries:10, retryDelay:100 });
   }

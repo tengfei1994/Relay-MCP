@@ -59,8 +59,15 @@ function pageVisibility(store: KnowledgeStore, canReadProduct: boolean, projectI
     let refs: unknown;
     try { refs = JSON.parse(String(row.source_refs_json ?? "[]")); } catch { return false; }
     if (!Array.isArray(refs) || refs.some(ref => typeof ref !== "string")) return false;
+    // Legacy pages may store padded IDs. Authorize both the exact mapping
+    // and the trimmed ID returned by pageFromRow before computing totals.
+    const normalized: string[] = [];
+    for (const ref of refs) {
+      const id = ref.trim();
+      if (id && id !== ref) normalized.push(id);
+    }
     const cited = citations.all(row.id) as Array<{document_id:string}>;
-    return sourcesVisible(lookup, [...refs, ...cited.map(item => item.document_id)], sourceProject, canReadProduct);
+    return sourcesVisible(lookup, [...refs, ...normalized, ...cited.map(item => item.document_id)], sourceProject, canReadProduct);
   };
 }
 

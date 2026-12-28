@@ -57,10 +57,17 @@ function watch(table: string, columns: string[], invalidate: (rows: string[]) =>
     BEGIN ${invalidate(rows)} END;`).join("\n");
 }
 
-const sourceRefs = (row: string) => `
-  SELECT DISTINCT ${row}.id,j.value FROM json_each(
-    CASE WHEN json_valid(${row}.source_refs_json) THEN ${row}.source_refs_json ELSE '[]' END
-  ) j WHERE j.type='text'`;
+// SQLite's default TRIM only removes spaces. Match JS String.trim() for
+// the ID serialized by pageFromRow while retaining the original dependency.
+const whitespace = "char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
+const sourceRefs = (row: "p" | "NEW") => `
+  WITH refs(page_id,ref) AS (
+    SELECT ${row}.id,j.value FROM ${row === "p" ? "knowledge_wiki_pages p," : ""} json_each(
+      CASE WHEN json_valid(${row}.source_refs_json) THEN ${row}.source_refs_json ELSE '[]' END
+    ) j WHERE j.type='text'
+  )
+  SELECT page_id,ref FROM refs
+  UNION SELECT page_id,trim(ref,${whitespace}) FROM refs WHERE trim(ref,${whitespace})<>''`;
 
 export const WIKI_READ_VISIBILITY_MIGRATION = {
   version: "064-wiki-read-visibility",
@@ -78,10 +85,7 @@ CREATE TABLE knowledge_wiki_engine_source_epochs (
 CREATE INDEX idx_wiki_read_refs_document ON knowledge_wiki_read_refs(document_id);
 CREATE INDEX idx_wiki_read_mapped_document ON knowledge_migration_documents(local_document_id,document_id);
 CREATE INDEX idx_wiki_engine_slug ON knowledge_wiki_pages(external_slug) WHERE external_slug IS NOT NULL;
-INSERT INTO knowledge_wiki_read_refs(page_id,document_id)
-  SELECT DISTINCT p.id,j.value FROM knowledge_wiki_pages p,
-    json_each(CASE WHEN json_valid(p.source_refs_json) THEN p.source_refs_json ELSE '[]' END) j
-  WHERE j.type='text';
+INSERT INTO knowledge_wiki_read_refs(page_id,document_id) ${sourceRefs("p")};
 CREATE TRIGGER wiki_read_refs_insert AFTER INSERT ON knowledge_wiki_pages BEGIN
   DELETE FROM knowledge_wiki_read_refs WHERE page_id=NEW.id;
   INSERT INTO knowledge_wiki_read_refs ${sourceRefs("NEW")};

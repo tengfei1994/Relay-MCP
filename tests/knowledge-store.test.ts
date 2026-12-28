@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { createKnowledgeStore } from "../src/knowledge/store.ts";
-import { wikiEngineSourceEpoch, wikiReadEpoch } from "../src/knowledge/wiki-access.ts";
+import { visibleWikiPageIds, wikiEngineSourceEpoch, wikiReadEpoch } from "../src/knowledge/wiki-access.ts";
 import { removeWikiReadMigration } from "./fixtures/wiki-visibility.ts";
 import { INITIAL_KNOWLEDGE_SCHEMA } from "../src/knowledge/migrations/001-initial.ts";
 import { KNOWLEDGE_DOMAIN_SCHEMA } from "../src/knowledge/migrations/002-domain.ts";
@@ -31,7 +31,7 @@ test("Wiki visibility upgrade follows existing references, engine aliases and ex
   store.db.exec(`
     INSERT INTO knowledge_wiki_pages(id,page_key,title,body,project_id,environment,source_refs_json,created_by,created_at,updated_at) VALUES
       ('one','one','One','Body','1','dev','["external","external"]',0,'now','now'),
-      ('two','two','Two','Body','2',NULL,'["local"]',0,'now','now'),
+      ('two','two','Two','Body','2',NULL,'[" local "]',0,'now','now'),
       ('bad','bad','Bad','Body',NULL,NULL,'invalid json',0,'now','now');
     INSERT INTO knowledge_weknora_documents(id,external_document_id,title,normalized_content_sha256,parser_version,status,idempotency_key,created_at,updated_at,upstream_verified_at)
       VALUES ('engine','external','Guide','hash','v1','published','key','now','now','now');
@@ -73,6 +73,28 @@ test("Wiki visibility upgrade follows existing references, engine aliases and ex
   assert.ok(epoch("1","dev") > beforeReplace);
   assert.ok(engineEpoch() > oldEngine);
   assert.equal(epoch("2"), removed);
+});
+
+test("both stored and serialized Wiki IDs must remain authorized", t => {
+  const root = mkdtempSync(join(tmpdir(), "relay-padded-source-"));
+  const store = createKnowledgeStore({ dbPath:join(root,"knowledge.db") });
+  t.after(() => { store.close(); cleanup(root); });
+  const padded = "\t\u3000doc\u00a0";
+  store.db.prepare(`INSERT INTO knowledge_wiki_pages(id,page_key,title,body,source_refs_json,created_by,created_at,updated_at)
+    VALUES('page','page','Test','Example',?,0,'now','now')`).run(JSON.stringify([padded]));
+  for (const id of [padded,"doc"]) {
+    store.db.prepare(`INSERT INTO knowledge_documents(id,kind,title,body,lifecycle,source_locator,created_at,updated_at)
+      VALUES(?,'product_document','Guide','Body','approved','fixture','now','now')`).run(id);
+    store.db.prepare("INSERT INTO knowledge_product_classifications(document_id,classification,updated_at) VALUES (?,'product','now')").run(id);
+    assert.deepEqual(visibleWikiPageIds(store,true),id === padded ? [] : ["page"]);
+  }
+  for (const id of ["doc",padded]) {
+    const epoch = wikiReadEpoch(store,{},true);
+    store.db.prepare("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id=?").run(id);
+    assert.ok(wikiReadEpoch(store,{},true) > epoch);
+    assert.deepEqual(visibleWikiPageIds(store,true),[]);
+    store.db.prepare("UPDATE knowledge_documents SET lifecycle='approved' WHERE id=?").run(id);
+  }
 });
 
 test("repairs legacy double-quoted document checks before reopening", (t) => {

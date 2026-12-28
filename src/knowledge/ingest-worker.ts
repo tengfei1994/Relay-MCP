@@ -182,7 +182,9 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
       .filter(id=>remaining.has(id) && Object.hasOwn(work.guideMembers,id) === guides)
       .map(id=>[id,[...remaining.get(id)!].sort()]));
     const chapterSources = outstanding(false), guideMembers = outstanding(true);
+    const chapterParents = Object.fromEntries(pending.filter(id=>Object.hasOwn(work.chapterParents,id)).map(id=>[id,work.chapterParents[id]]));
     const identity = { topicGroupIds: pending, projectId: input.projectId ?? "", environment: input.environment ?? "", triggerId,
+      ...(Object.keys(chapterParents).length ? {chapterParents} : {}),
       ...(Object.keys(guideMembers).length ? {guideMembers} : {}),
       ...(Object.keys(chapterSources).length ? {chapterSources} : {}) };
     const id = `wiki-generation-${createHash("sha256").update(JSON.stringify(identity)).digest("hex")}`;
@@ -197,7 +199,6 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
     }
     const plan = pending.length === 1 ? catalog.byId.get(pending[0]) : undefined;
     const article = plan && { title: articleLabel(plan), sourceRefs: plan.sources.map(source => source.id) };
-    const chapterParents = Object.fromEntries(Object.entries(work.chapterParents).filter(([id])=>!covered.has(id)));
     const guideKeys = Object.fromEntries(Object.entries(work.guideKeys).filter(([id])=>!covered.has(id)));
     const payload = { topicGroupIds: pending, chapterSources, chapterParents, guideKeys, guideMembers, article, projectId: input.projectId, environment: input.environment, triggerId, cursor: 0 };
     store.db.prepare("INSERT INTO knowledge_ingest_jobs(id,kind,payload_json,status,trigger_kind,control_state,available_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)").run(id, "wiki_generation", JSON.stringify(payload), "queued", triggerKind, "active", now, now, now);

@@ -7,22 +7,39 @@ export interface ApiTopic {
   kind: "Overview" | "Properties" | "Methods" | "Events" | "Fields";
 }
 
+const chineseKinds: Record<string,string> = {
+  "类":"Class","接口":"Interface","结构":"Structure","结构体":"Structure","枚举":"Enumeration",
+  "构造函数":"Constructor","构造方法":"Constructor","方法":"Method","属性":"Property","事件":"Event","字段":"Field",
+};
+const chineseIndexes: Record<string,string> = {
+  "成员":"members","方法":"methods","属性":"properties","事件":"events","字段":"fields",
+};
+
 export function apiTopic(family: string, title: string): ApiTopic | undefined {
   const match = /^help:([\w.]+)~([\w.+`]+)(?:~(.+))?$/.exec(family);
   if (!match) return;
   const [, assembly, symbol, member] = match;
+  // Chinese Help titles can omit the space before the member kind and
+  // use full-width parentheses. Keep the exact symbol from the Help ID.
+  const localized = title.normalize("NFKC").trim();
+  const index = !member && localized.match(/(成员|方法|属性|事件|字段)$/u);
+  const chineseIndex = index && chineseIndexes[index[1]];
+  if (!member && /(?:命名空间|层次结构|继承层次)$/u.test(localized)) return;
+  title = localized.replace(/(类|接口|结构体?|枚举|构造函数|构造方法|方法|属性|事件|字段)(?=\s*(?:\([^)]*\))?$)/u,
+    kind => " " + chineseKinds[kind]);
   // Namespace hierarchies, web-service schemas and opaque Help GUIDs are
   // separate documents. Strip only the suffix of a typed member index.
-  const group = title.match(/\b(?:class|interface|structure) (members|methods|properties|fields|events)$/i)?.[1];
+  const group = title.match(/\b(?:class|interface|structure) (members|methods|properties|fields|events)$/i)?.[1] ??
+    (chineseIndex && symbol.toLowerCase().endsWith("_" + chineseIndex) ? chineseIndex : undefined);
   const type = !member && group && symbol.toLowerCase().endsWith("_" + group.toLowerCase())
     ? symbol.slice(0, -group.length - 1) : symbol;
   if (!member && /\b(?:namespace|hierarchy)\s*$/i.test(title)) return;
-  if (!type.includes(".") || !/(?:^|\s)(?:class|interface|structure|enumeration|constructor|method|property|event|field)\b/i.test(title)) return;
+  if (!type.includes(".") || (!group && !/(?:^|\s)(?:class|interface|structure|enumeration|constructor|method|property|event|field)\b/i.test(title))) return;
   const name = type.split(".").pop()!;
   if (!name || !/^[a-z_]/i.test(name)) return;
   // The marker follows the signature and can precede a parenthesized
   // declaring type. Words inside the signature are identifiers, not kinds.
-  const marker = group ?? title.trim().match(/\b(property|method|event|field)(?:\s+\([^)]*\))?$/i)?.[1] ?? "";
+  const marker = group ?? title.trim().match(/\b(property|method|event|field)(?:\s*\([^)]*\))?$/i)?.[1] ?? "";
   const kind = /^propert/i.test(marker) ? "Properties" : /^method/i.test(marker) ? "Methods"
     : /^event/i.test(marker) ? "Events" : /^field/i.test(marker) ? "Fields" : "Overview";
   return { assembly, type, name, kind };

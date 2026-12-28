@@ -1,3 +1,5 @@
+import { sourceHierarchyPrefix } from "./wiki-directory.js";
+
 // Source paths retain the help system, headings and API member names. Only a
 // product, area and shared subject belong in the reading outline.
 const wrappers = /^(?:dev|user|admin|ds[ _-]html5|content|topic families|other topics|unassigned|properties|methods|events|members|constructors|overview|reference|属性|方法|事件|概述)$/i;
@@ -32,6 +34,15 @@ export function titleSubject(title: string): string {
 
 export function sourceArea(parts: string[]): string[] {
   return parts.filter(part => !wrappers.test(part) && !/^sm$/i.test(part)).map(subject).filter(Boolean);
+}
+
+export function wikiSourceContext(path:string, solution?:string) {
+  const hierarchy = sourceHierarchyPrefix(path,solution);
+  const [product,...areas] = hierarchy ??
+    ["",...path.split(/[\\/]+/).slice(0,-1).filter(area => !/^v?\d+(?:\.\d+)+(?:[-_ ]+docs?)?$/i.test(area))];
+  const labels = sourceArea(areas);
+  // Unrecognized paths can be local file names. Use them only for grouping.
+  return {product,labels,areaLabel:hierarchy ? labels.join(" › ") : ""};
 }
 
 interface Branch {

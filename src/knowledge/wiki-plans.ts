@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import type { KnowledgeStore } from "./store.js";
 import { IMAGE_DESCRIPTION_VERSION } from "./product-images.js";
-import { sourceHierarchyPrefix } from "./wiki-directory.js";
-import { readingOrder, sourceArea, titleSubject, topicKey } from "./wiki-topics.js";
+import { readingOrder, titleSubject, topicKey, wikiSourceContext } from "./wiki-topics.js";
 import { apiTopic, type ApiTopic } from "./wiki-api-topic.js";
 
 export interface WikiScope { projectId?: string; environment?: string; includePublic?: boolean }
@@ -29,9 +28,7 @@ const guideMemberKey = (row: ArticleSource) => digest([row.member,row.publicSour
   row.language,row.product,row.solution,row.module]).slice(0,32);
 
 function subjectContext(row: ArticleSource, api?: ApiTopic) {
-  const [product, ...areas] = sourceHierarchyPrefix(row.sourcePath, row.solution ?? undefined) ??
-    ["", ...row.sourcePath.split(/[\\/]+/).slice(0,-1).filter(area => !/^v?\d+(?:\.\d+)+(?:[-_ ]+docs?)?$/i.test(area))];
-  const labels = sourceArea(areas);
+  const {product,labels} = wikiSourceContext(row.sourcePath,row.solution ?? undefined);
   const owner = labels.at(-1);
   const title = titleSubject(row.title);
   // "Adding attachments to a Batch" belongs with "Batch overview" when

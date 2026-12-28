@@ -1,8 +1,8 @@
 import type { KnowledgeStore } from "./store.js";
 import { canonicalWikiRows } from "./wiki-identity.js";
-import { buildWikiDirectoryPaths, sourceHierarchyPrefix } from "./wiki-directory.js";
+import { buildWikiDirectoryPaths } from "./wiki-directory.js";
 import { apiTopic, apiTopicPath, guidePath, referencePath } from "./wiki-api-topic.js";
-import { readingPaths } from "./wiki-topics.js";
+import { readingPaths, topicKey, wikiSourceContext } from "./wiki-topics.js";
 import { WikiReadConflict, wikiReadEpoch } from "./wiki-access.js";
 
 export const WIKI_DIRECTORY_TAXONOMY_VERSION = 4;
@@ -151,12 +151,14 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     for (const doc of documents) {
       const owner = apiTopic(doc.family, doc.title);
       if (!owner) continue;
-      const product = sourceHierarchyPrefix(doc.path, doc.solution)?.[0] || doc.product || doc.solution || "";
+      const area = wikiSourceContext(doc.path,doc.solution);
+      const product = area.product || doc.product || doc.solution || "";
       const path = apiTopicPath(owner, doc.language, product);
       if (path.some(label => /[\\/]/.test(label))) continue;
       const key = path.join("/");
       const labels = [doc.product,doc.solution,doc.module].map(value => normalized(value ?? ""));
-      const boundary = JSON.stringify(labels);
+      const boundary = JSON.stringify([...labels,area.labels.map(topicKey)]);
+      labels.push(area.areaLabel);
       if (!owners.has(key)) owners.set(key,new Map());
       const variants = owners.get(key)!;
       if (!variants.has(boundary)) variants.set(boundary,{labels,paths:[]});
@@ -166,7 +168,8 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     for (const variants of owners.values()) {
       if (variants.size < 2) continue;
       const groups = [...variants.keys()].sort().map(key => variants.get(key)!);
-      const differing = [0,1,2].filter(i => groups.some(group => group.labels[i] !== groups[0].labels[i]));
+      const differing = [0,1,2,3].filter(i => groups.some(group => group.labels[i] !== groups[0].labels[i]));
+      if (!differing.length) differing.push(3);
       const names = groups.map(group => differing.map(i => cleanLabel(group.labels[i]) ?? "–").join(" · "));
       const ambiguous = new Set(names).size !== groups.length;
       groups.forEach((group,i) => {

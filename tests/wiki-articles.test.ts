@@ -240,6 +240,23 @@ test("an assembly-relative namespace never aliases an external namespace", () =>
   assert.equal(apiTopic("help:Lib~Lib.Tools.Property","Property Class")?.kind,"Overview");
   assert.equal(apiTopic("help:Lib~Lib.Event","Lib.Event Namespace"),undefined);
   assert.equal(apiTopic("help:Lib~Lib.Property","Lib.Property Class Hierarchy"),undefined);
+  assert.equal(apiTopic("help:Lib~Lib.Box~Name","名称 属性 (Box)")?.kind,"Properties");
+  assert.equal(apiTopic("help:Lib~Lib.Box~Run()","运行方法（Box）")?.kind,"Methods");
+  assert.equal(apiTopic("help:Lib~Lib.Box_properties","Box 类属性")?.type,"Lib.Box");
+  assert.equal(apiTopic("help:Lib~Lib.Box","Box 命名空间"),undefined);
+});
+
+test("reusing an import trigger cannot redirect a singleton API request to a different owner", t => {
+  const {store,add} = fixture(t);
+  add("name","Name Property");
+  const owner = store.db.prepare("UPDATE knowledge_product_documents SET document_family_id=? WHERE id='name'");
+  const enqueue = () => enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-name"],triggerId:"same-import"});
+  owner.run("help:Lib~Lib.Box~Name");
+  const first = enqueue();
+  owner.run("help:Lib~Lib.Item~Name");
+  const second = enqueue();
+  assert.notEqual(first.job!.id,second.job!.id);
+  assert.equal(enqueue().coveredByJobId,second.job!.id);
 });
 
 test("an unambiguous shared topic supports direct lookup across overloads", t => {
@@ -585,12 +602,22 @@ test("matching API owners in different product modules have separate readers", t
   assert.equal(mixed.readingCount,2);
   assert.deepEqual(mixed.pages,[]);
   assert.deepEqual(mixed.nodes.map(n=>n.label),["Company · qa / Box","Company · qc / Box"]);
+  store.db.exec(`UPDATE knowledge_documents SET module='samplemanager', title='名称 属性 (Box)';
+    UPDATE knowledge_product_documents SET language='zh',document_family_id='help:Company~Company.Box~'||id,
+      source_path='SampleManagerDevDocs/Content/SampleManager'||substr(id,1,2)||'/'||id||'.html';
+    UPDATE knowledge_wiki_directory_assignments SET taxonomy_version=3`);
+  ensureWikiDirectoryAssignments(store);
+  const areas = wiki.listNavigation(admin);
+  assert.equal(wikiCatalog(store,{}).plans.length,2);
+  assert.equal(areas.readingCount,2);
+  assert.deepEqual(areas.nodes.map(n=>n.label.toLowerCase()),["box (qa)","box (qc)"]);
+  for (const node of areas.nodes) assert.ok(node.path.includes("API reference (zh)"));
 });
 
 test("large API references preserve every member and keep language, module, assembly and scope separate", t=>{
   const {store,add}=fixture(t);
   const put=(id:string,assembly:string,area="FormDesigner",lang="en",project?:string)=>{
-    add(id,"Run Method",area,lang,project);
+    add(id,lang==="zh" ? "运行方法（Box）" : "Run Method",area,lang,project);
     store.db.prepare("UPDATE knowledge_product_documents SET document_family_id=? WHERE id=?")
       .run("help:"+assembly+"~Company.Tools.Box~Run("+id+")",id);
   };
@@ -605,6 +632,7 @@ test("large API references preserve every member and keep language, module, asse
   assert.ok(plans.every(p=>p.sources.length<=40));
   assert.equal(wikiCatalog(store,{projectId:"p1"}).plans.length,7);
   for(let i=0;i<85;i++)assert.equal(byId.get("topic-item"+i)?.apiType,"Company.Tools.Box");
+  assert.equal(byId.get("topic-cn")?.apiType,"Company.Tools.Box");
   assert.notEqual(byId.get("topic-alternate"),byId.get("topic-item1"));
   assert.equal(byId.has("topic-private"),false);
 });

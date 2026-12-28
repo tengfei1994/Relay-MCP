@@ -362,6 +362,17 @@ test("a legacy synthesis alias of one remaining guide does not select the entire
   assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),pending).topicGroupIds,["topic-a"]);
 });
 
+test("raw aliases do not pin other API members when a related guide is regrouped",t=>{
+  const {store,add,write,chapter}=fixture(t);
+  add("guide",{member:"shared"});add("other");
+  add("First",{member:"shared",owner:"Example",title:"First Method"});add("Second",{owner:"Example",title:"Second Method"});
+  write("guide",chapter);write("other",chapter);
+  const catalog=wikiCatalog(store,{});
+  const work=pendingWikiWork(catalog,{topicGroupIds:["topic-shared"]});
+  assert.deepEqual(Object.values(work.chapterSources).flat(),["First"]);
+  assert.equal(Object.values(work.guideMembers).flat().length,1);
+});
+
 test("an outline article keeps its current location when only the older edition of a moved family is cited",async t=>{
   const {store,add,chapter,write}=fixture(t);
   add("a");add("old",{member:"a",version:"21.1"});add("b");
@@ -394,7 +405,7 @@ test("a standalone guide citing only the previous edition follows the current of
     INSERT INTO knowledge_product_document_bindings(id,topic_id,document_id,product_version,source_path,created_at,updated_at)
       VALUES ('old','topic-a','old','21.1','old.htm','now','now');`);
   new WikiService(store).upsertGenerated({topicGroupId:plan.topicGroupId,pageKey:"a",title:"Guide",body:"Body",fingerprint:"a",
-    sourceRefs:["old"],supportedVersions:["21.1","21.3"],sections:[{key:"main",kind:"common",title:"Overview",body:"Body",
+    sourceRefs:["old"],supportedVersions:["21.1"],sections:[{key:"main",kind:"common",title:"Overview",body:"Body",
       citations:[{documentId:"old",chunkIds:["old:chunk:0"]}],sortOrder:0}]});
   ensureWikiDirectoryAssignments(store);
   assert.deepEqual(listWikiDirectoryAssignments(store)[0].displayPath,["SampleManager",...chapter.path]);
@@ -733,6 +744,8 @@ test("a missing child chunk never turns an index page into a leaf and localized 
   assert.equal(parseHelpOutlines([missing,script("VGL/_toc/c3.js",scriptBody("c0").replace(/\[.*\]/,"[]"))],undefined,scanned).size,0);
   assert.equal(scanned.size,0);
   assert.equal(parseHelpOutlines([script(outline+"toc.js",tree),script(outline+"toc_Chunk1.js",chunk)]).size,0);
+  const partial=tree.replace("numchunks:1","numchunks:2");
+  assert.equal(parseHelpOutlines([script(outline+"toc.js",partial),script(outline+"toc_Chunk0.js",chunk)],undefined,scanned).size,0);
   const shortTree=tree.replace(",{i:2,c:0}","");
   assert.equal(parseHelpOutlines([script(outline+"toc.js",shortTree),script(outline+"toc_Chunk0.js",chunk)],undefined,scanned).size,0);
   assert.equal(scanned.size,0);

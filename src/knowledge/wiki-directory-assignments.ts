@@ -227,10 +227,9 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     if (docs.some(d=>!d || d.boundary!==docs[0].boundary)) return;
     let section=sharedSection(docs,d=>d.entry);
     // A chapter can cite the earlier edition of a family that later moved.
-    // Only consult its own live, scoped plan if the citations are incomplete.
-    const hasMissingEdition=()=>item.versions.some(version=>docs.some(family=>
-      !docs.some(d=>d.version===version && d.member===family.member)));
-    if (item.topicGroupId && (hasMissingEdition() || (!section && item.topicGroupId.startsWith("outline:")))) {
+    // A newer edition can arrive after generation. Consult the current
+    // scoped plan even if every version saved on the old page is cited.
+    if (item.topicGroupId && !sharedApiPath(ids)) {
       const scope={projectId:text(row.project_id),environment:text(row.environment)};
       const key=JSON.stringify(scope);
       if (!scopedCatalogs.has(key)) scopedCatalogs.set(key,wikiCatalog(store,scope));

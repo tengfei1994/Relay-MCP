@@ -214,7 +214,9 @@ export function groupOutlinePlans(
   // including the synthesis parent of a formerly single-family guide.
   for (const [id,targets] of aliases) {
     if (legacy.has(id) || ![...targets].some(target=>replacement.has(target))) continue;
-    legacy.set(id,new Set([...targets].flatMap(target=>byId.get(target)?.sources.map(source=>source.id) ?? [])));
+    const sources=[...targets].flatMap(target=>byId.get(target)?.sources ?? []);
+    const member=sources.filter(source=>source.member===id);
+    legacy.set(id,new Set((member.length ? member : sources).map(source=>source.id)));
   }
   for(const [key,plan] of byId) {
     const next=replacement.get(plan.topicGroupId);

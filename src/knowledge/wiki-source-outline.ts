@@ -43,6 +43,9 @@ function madcap(files:OutlineScript[]) {
   const main = files.find(file=>/toc\.js$/i.test(file.path));
   if (!main) throw Error("Missing MadCap tree");
   const text = main.read().trim();
+  const count=Number(/\bnumchunks\s*:\s*(\d+)\s*,/.exec(text)?.[1]);
+  if (!Number.isSafeInteger(count) || count<1 || count!==files.length-1) throw Error("Incomplete MadCap inventory");
+  const chunks=new Set<number>();
   const start = text.indexOf("tree:");
   if (start === -1 || !text.endsWith("});")) throw Error("Invalid MadCap tree");
   const tree = JSON.parse(text.slice(start+5,-3).replace(/([{,])\s*([inc])\s*:/g,'$1"$2":'));
@@ -50,9 +53,12 @@ function madcap(files:OutlineScript[]) {
   for (const file of files) {
     if (file === main) continue;
     const chunkId=Number(file.path.match(/_Chunk(\d+)\.js$/i)?.[1]);
+    if (!Number.isInteger(chunkId) || chunkId>=count || chunks.has(chunkId)) throw Error("Invalid MadCap chunk ID");
+    chunks.add(chunkId);
     const chunk = file.read().trim();
     if (!chunk.startsWith("define({") || !chunk.endsWith("});")) throw Error("Incomplete MadCap chunk");
     const rows=chunk.slice(8,-3).trim();
+    if (!rows) throw Error("Empty MadCap chunk");
     const record=/'((?:\\.|[^'\\\r\n])+)':\{i:\[(\d+(?:,\s*\d+)*)\],t:\[((?:'(?:\\.|[^'\\])*'[,]?\s*)+)\],b:\[(?:'(?:\\.|[^'\\])*'[,]?\s*)*\]\}(?:,\s*|$)/y;
     while (record.lastIndex<rows.length) {
       const match=record.exec(rows);

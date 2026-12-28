@@ -26,6 +26,7 @@ export interface WikiDirectoryCandidate {
   officialPath?: string[];
   officialBoundary?: string;
   officialLibrary?: string;
+  officialParent?: string;
   officialOrder?: number;
 }
 
@@ -217,7 +218,8 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     const {language,product}=docs[0];
     if (language && language!=="en") path[0]+=" ("+language+")";
     return {officialPath:[cleanLabel(product),...path].filter((value):value is string=>!!value),officialOrder:section.order,
-      officialLibrary:section.library,officialBoundary:JSON.stringify([project,docs[0].boundary,section.archive,outlineVolume(section.book),section.library])};
+      officialParent:section.parent,officialLibrary:section.library,
+      officialBoundary:JSON.stringify([project,docs[0].boundary,section.archive,outlineVolume(section.book),section.library])};
   }
   const candidates = base.map((item,i) => ({
     identityKey: item.identityKey,
@@ -294,9 +296,16 @@ export function classifyWikiDirectory(candidates: WikiDirectoryCandidate[], taxo
   // Small subsections are chapters of the parent in the reading view.
   // Keep their exact official locations in the generation plan and context.
   const sizes=new Map<string,number>();
+  const parents=new Map<string,Set<string>>();
+  const originalSection=(item:WikiDirectoryCandidate)=>JSON.stringify([item.officialBoundary,item.officialPath]);
   for (const item of candidates) {
     if (item.apiPath || !item.officialPath) continue;
     const path=manualPath(item.officialPath,true);
+    if (item.officialParent) {
+      const original=originalSection(item);
+      if (!parents.has(original)) parents.set(original,new Set());
+      parents.get(original)!.add(item.officialParent);
+    }
     const key=path.slice(0,3).join("/");
     sizes.set(key,(sizes.get(key) ?? 0)+1);
   }
@@ -333,9 +342,13 @@ export function classifyWikiDirectory(candidates: WikiDirectoryCandidate[], taxo
     if (candidate.officialBoundary && !candidate.apiPath) {
       const key=displayPath.join("/");
       const group=volumes.get(key) ?? new Map<string,WikiDirectoryAssignment[]>();
-      const members=group.get(candidate.officialBoundary) ?? [];
+      // Preserve genuinely different parents with identical breadcrumbs.
+      // Different small subsections still fold under their common heading.
+      const original=originalSection(candidate);
+      const boundary=(parents.get(original)?.size ?? 0)>1 ? JSON.stringify([original,candidate.officialParent]) : candidate.officialBoundary;
+      const members=group.get(boundary) ?? [];
       members.push(assignment);
-      group.set(candidate.officialBoundary,members);
+      group.set(boundary,members);
       volumes.set(key,group);
     }
   });

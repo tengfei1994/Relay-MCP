@@ -147,6 +147,8 @@ test("nested ZIP import attaches indexes to HTML only, backfill requires matchin
   const copy=join(root,"another.zip");
   store.db.prepare("UPDATE knowledge_ingest_runs SET source_root=? WHERE id=?").run(copy,report.runId);
   assert.equal(backfillWikiOutline(store,file,"21.3",true).matched,0);
+  store.db.prepare("UPDATE knowledge_ingest_runs SET source_root=NULL WHERE id=?").run(report.runId);
+  assert.equal(backfillWikiOutline(store,file,"21.3",true).matched,0);
   store.db.prepare("UPDATE knowledge_ingest_runs SET source_root=? WHERE id=?").run(file,report.runId);
   assert.equal(store.db.prepare("select count(*) from knowledge_wiki_source_outline").pluck().get(),0);
   pack(true);
@@ -267,6 +269,10 @@ test("same-named reader chapters stay separate across books and modules",t=>{
   for (const path of paths.values()) assert.match(path,/^SampleManager\/Workflows\/Reporting nodes \(Volume [123]\)$/);
   const read=wiki.listNavigation({actorId:0,isAdmin:true,readTopic:true,path:paths.get("topic-a")!});
   assert.deepEqual(read.articles?.map(a=>a.title),["Read a","Read d"]);
+  write("d",{...chapter,parent:"another-parent"});
+  ensureWikiDirectoryAssignments(store);
+  const distinct=listWikiDirectoryAssignments(store).map(a=>a.displayPath.join("/"));
+  assert.equal(new Set(distinct).size,4);
 });
 
 test("12-topic chapters preserve scoped owners, edition pairs, source coverage and paused member selections",t=>{
@@ -329,6 +335,9 @@ test("reviewed chapters do not mark newly inserted members as generated",async t
   const state=listWikiTopicGenerationStatuses(store);
   assert.equal(state.find(s=>s.topicGroupId==="topic-new")?.generationStatus,"not_started");
   assert.equal(wiki.get(actor).body,"Reviewed version");
+  add("tail");write("tail",{...chapter,order:15});
+  const separated=wikiCatalog(store,{});
+  assert.notEqual(separated.byId.get("topic-new")!.topicGroupId,separated.byId.get("topic-tail")!.topicGroupId);
 });
 
 test("a previous edition's independent family has to agree with the chapter of the current family",t=>{

@@ -392,7 +392,7 @@ export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, versi
       const candidates=new Map<string,string>();
       for (const doc of docs) {
         const owners=history.get(doc.id);
-        if (owners && (owners.size!==1 || !owners.has(archive))) continue;
+        if (!owners || owners.size!==1 || !owners.has(archive)) continue;
         const key=doc.source_sha256+"|"+outlineSourcePath(doc.source_path);
         if (candidates.has(key)) duplicates.add(key);
         candidates.set(key,doc.id);

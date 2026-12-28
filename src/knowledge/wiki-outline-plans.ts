@@ -104,6 +104,8 @@ export function groupOutlinePlans(
       // last member into an automatically generated article.
       const locked=reserved.find(([,members])=>plan.memberTopics.every(id=>members.has(id)));
       if (locked) {
+        // The next unreviewed subject belongs after this chapter.
+        active=[];
         const id=locked[0];
         if (!batches.has(id)) batches.set(id,[]);
         batches.get(id)!.push(plan);

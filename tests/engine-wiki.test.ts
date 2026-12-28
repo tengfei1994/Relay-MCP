@@ -410,6 +410,47 @@ function generated(remote: ReturnType<typeof upstream>, slug: string, ids: strin
     source_refs: ids.map(id => 'external-' + id + '|Source'), chunk_refs: ids.map(id => 'chunk-' + id), created_at: NOW, updated_at: NOW });
 }
 
+test("an engine merge traverses the upstream catalog once across the public 200-page limit", () => fixture(async ({ store, wiki, remote }) => {
+  document(store);
+  const first = await create(wiki);
+  const ids = [first.id];
+  const add = store.db.prepare(`INSERT INTO knowledge_wiki_pages(id,page_key,external_slug,title,body,status,project_id,source_refs_json,created_by,created_at,updated_at)
+    VALUES (?,?,?,'Guide','','draft','p1','["doc-1"]',7,'now','now')`);
+  store.db.transaction(() => {
+    for (let i=0; i<200; i++) {
+      const slug = "entry-" + i, id = first.id + "-" + i;
+      ids.push(id);
+      generated(remote, slug, ["doc-1"]);
+      add.run(id,slug,slug);
+    }
+  })();
+  const engine = new EngineWikiService(store, {knowledgeBaseId:KB, request:remote.request, canProduct:true, assertCurrent:()=>{}});
+  const service = new ActiveWikiService(store,new WikiService(store),engine);
+  const result = await service.list({actorId:7,projectId:"p1",offset:200,limit:1},async () => ({
+    local:{items:[],total:0,limit:0,offset:0},visiblePageIds:ids,
+  }));
+  assert.equal(result.total,201);
+  assert.equal(result.items.length,1);
+  assert.deepEqual(remote.calls.filter(c=>c.path.includes("/pages?")).map(c=>new URL(c.path,"http://fixture").searchParams.get("page")),["1","2","3"]);
+  const direct = await engine.list({actorId:7,projectId:"p1",visiblePageIds:ids,limit:500});
+  assert.equal(direct.items.length,200);
+  assert.equal(direct.total,201);
+}));
+
+test("duplicate discovery uses the committed time when the upstream page omits it", () => fixture(async ({ store, wiki, remote }) => {
+  document(store);
+  store.db.exec("UPDATE knowledge_weknora_documents SET topic_id='shared'");
+  generated(remote,"first",["doc-1"]);
+  generated(remote,"second",["doc-1"]);
+  delete remote.pages.get("first")!.updated_at;
+  const canonical = await wiki.adopt({actorId:7,projectId:"p1",slug:"first",reason:"First"});
+  const later = new Date(Date.parse(NOW)+60000);
+  const service = new EngineWikiService(store,{knowledgeBaseId:KB,request:remote.request},()=>later);
+  const duplicate = await service.adopt({actorId:7,projectId:"p1",slug:"second",reason:"Second"});
+  assert.equal(duplicate.updatedAt,later.toISOString());
+  assert.equal((await service.get({actorId:7,id:canonical.id})).updatedAt,duplicate.updatedAt);
+}));
+
 test("generated Wiki slugs converge to one canonical topic while retaining duplicate drafts and citations", t => fixture(async ({ store, wiki, remote }) => {
   document(store);
   store.db.prepare("UPDATE knowledge_weknora_documents SET topic_id='topic-shared' WHERE id='doc-1'").run();

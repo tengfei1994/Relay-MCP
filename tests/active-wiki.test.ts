@@ -26,6 +26,10 @@ function page(id: string, overrides: Record<string, unknown> = {}): WikiPageSumm
 
 function provider(items: WikiPageSummary[], failure?: Error) {
   return {
+    listForMerge(): WikiPageListResult {
+      if (failure) throw failure;
+      return { items, total: items.length, limit: items.length, offset: 0 };
+    },
     list(input: WikiPageListQuery): WikiPageListResult {
       if (failure) throw failure;
       const limit = Math.max(1, Math.min(200, Math.trunc(input.limit ?? 50)));
@@ -58,7 +62,7 @@ test("HTTP merge uses one scoped local snapshot even when the engine is unavaila
     assert.equal(merge, true);
     return { local: { items, total: items.length, limit: items.length, offset: 0 }, visiblePageIds: ["engine-wiki:allowed"] };
   };
-  const engine = { list: async (input: WikiPageListQuery) => {
+  const engine = { listForMerge: async (input: WikiPageListQuery) => {
     assert.deepEqual(input.visiblePageIds, ["engine-wiki:allowed"]);
     throw new EngineWikiError("unavailable", "fixture");
   }};

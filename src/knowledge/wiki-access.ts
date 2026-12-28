@@ -121,19 +121,22 @@ export function assertWikiWindowAccess(store: KnowledgeStore, input: WikiPageLis
     if (engine && engine.epoch !== wikiEngineSourceEpoch(store, engine.ids))
       throw new WikiReadConflict("Wiki citations changed. Refresh the page.");
     if (!items.length) return;
-    const rows = store.db.prepare(`SELECT id,project_id,environment,status,current_revision,source_refs_json
+    // The local worker checked every page and section source. The engine
+    // worker checked all retained upstream citations. The two version checks
+    // above keep those authorizations valid without per-page queries here.
+    const rows = store.db.prepare(`SELECT id,project_id,environment,status,current_revision
       FROM knowledge_wiki_pages WHERE id IN (SELECT value FROM json_each(?))`)
       .all(JSON.stringify(items.map(item => item.id))) as Row[];
     const byId = new Map(rows.map(row => [row.id, row]));
-    const lookup = sourceLookup(store);
-    const visible = pageVisibility(store, canProduct, projectId, lookup);
     for (const item of items) {
       const row = byId.get(item.id);
       if (!row || (row.project_id ?? undefined) !== item.projectId || (row.environment ?? undefined) !== item.environment ||
-          item.environment !== (item.projectId ? environment?.trim() : undefined) || !visible(row)) {
+          item.environment !== (item.projectId ? environment?.trim() : undefined) ||
+          (item.projectId ? item.projectId !== projectId : !canProduct)) {
         throw new Error("Wiki page is unavailable in this scope");
       }
       if (item.id.startsWith("engine-wiki:")) {
+        if (!engine) throw new Error("Missing Wiki source validation");
         const reviewer = item.projectId ? current.projectReview : current.globalReview;
         if (!reviewer && (row.status !== "published" || item.status !== "published" || row.current_revision !== item.currentRevision))
           throw new Error("Wiki page is not published");
@@ -141,8 +144,6 @@ export function assertWikiWindowAccess(store: KnowledgeStore, input: WikiPageLis
           row.status !== item.status || row.current_revision !== item.currentRevision) {
         throw new WikiReadConflict("Wiki publication changed during the request");
       }
-      const refs = [...item.sourceRefs, ...(item.citations ?? []).map(c => c.documentId)];
-      if (!sourcesVisible(lookup, refs, item.projectId, canProduct)) throw new Error("Wiki source access changed");
     }
   })();
 }

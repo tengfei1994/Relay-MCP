@@ -413,7 +413,7 @@ export class EngineWikiService {
         duplicateOf ? { canonicalId: duplicateOf } : {});
       if (duplicateOf) this.store.db.prepare("UPDATE knowledge_wiki_pages SET source_refs_json=?,updated_at=? WHERE id=?")
         .run(JSON.stringify(combinedRefs), now, duplicateOf);
-      return retained;
+      return canonicalRemote && !optional(canonicalRemote.updated_at) ? { ...retained, updatedAt: now } : retained;
     }).immediate();
   }
 
@@ -545,7 +545,14 @@ export class EngineWikiService {
     this.recordChange(input, row, changed, "wiki.rollback", changeReason, { rolledBackTo: input.revision });
     return changed;
   }
-  async list(input: WikiPageListQuery & { signal?: AbortSignal }): Promise<{ items: EngineWikiPageSummary[]; total: number; limit: number; offset: number }> {
+  list(input: WikiPageListQuery & { signal?: AbortSignal }) {
+    return this.selectPages(input, false);
+  }
+  /** Internal merge result, bounded by the same upstream page and size caps. */
+  listForMerge(input: WikiPageListQuery & { signal?: AbortSignal }) {
+    return this.selectPages(input, true);
+  }
+  private async selectPages(input: WikiPageListQuery & { signal?: AbortSignal }, merge: boolean): Promise<{ items: EngineWikiPageSummary[]; total: number; limit: number; offset: number }> {
     input.signal?.throwIfAborted();
     const limit = Math.max(1, Math.min(200, Math.trunc(input.limit ?? 50))), offset = Math.max(0, Math.min(1_000_000, Math.trunc(input.offset ?? 0)));
     const candidates = this.store.db.prepare("SELECT rowid AS __wiki_rowid,* FROM knowledge_wiki_pages WHERE id LIKE ?").all(this.prefix + "%") as Row[];
@@ -567,7 +574,7 @@ export class EngineWikiService {
       const result = await this.request("GET", "/pages?" + params, undefined, input.signal);
       input.signal?.throwIfAborted();
       if (!this.canRead(input.actorId, input.projectId)) throw new Error("Knowledge access denied");
-      if (!Array.isArray(result.pages) || !Number.isSafeInteger(result.total_pages) || Number(result.total_pages) < 0) throw new EngineWikiError("invalid_response", "Knowledge engine returned invalid Wiki pagination");
+      if (!Array.isArray(result.pages) || result.pages.length > 100 || !Number.isSafeInteger(result.total_pages) || Number(result.total_pages) < 0) throw new EngineWikiError("invalid_response", "Knowledge engine returned invalid Wiki pagination");
       const allowed = visible && this.options.canProduct !== undefined ? wikiSourceFilter(this.store, this.options.canProduct) : undefined;
       for (const value of result.pages) {
         const remote = object(value);
@@ -602,11 +609,11 @@ export class EngineWikiService {
         if (input.status && hydrated.status !== input.status) continue;
         seenCanonical.add(String(row.id));
         const { body: _body, ...summary } = hydrated;
-        if (total >= offset && items.length < limit) items.push(summary);
+        if (merge || (total >= offset && items.length < limit)) items.push(summary);
         total++;
       }
       input.signal?.throwIfAborted();
-      if (page >= Number(result.total_pages)) return { items, total, limit, offset };
+      if (page >= Number(result.total_pages)) return { items, total, limit: merge ? total : limit, offset: merge ? 0 : offset };
     }
     throw new EngineWikiError("unavailable", "Wiki result set exceeds the safe pagination limit; narrow the search");
   }

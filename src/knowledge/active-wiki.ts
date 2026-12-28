@@ -83,37 +83,12 @@ export class ActiveWikiService {
     if (!this.engine) return snapshot?.local ?? this.local.list({ ...localInput, limit, offset });
     if (snapshot) input = { ...input, visiblePageIds: snapshot.visiblePageIds };
 
-    // Each provider owns its own filtering and canonicalization. Fetching only
-    // the requested window from each provider is not sufficient: duplicates
-    // can occur at different offsets, and the merged total would then be
-    // based on truncated provider arrays. Both providers have bounded windows
-    // (the engine also enforces its safe remote page cap), so enumerate those
-    // windows before applying the merged page. This can make several bounded
-    // upstream requests, but keeps the merged total exact.
-    const window = 200;
-    const collect = async <T extends WikiPageListResult["items"][number]>(
-      load: (offset: number) => Promise<WikiPageListResult & { items: T[] }>,
-    ): Promise<T[]> => {
-      const first = await load(0);
-      signal?.throwIfAborted();
-      const items: T[] = [...first.items];
-      let cursor = items.length;
-      while (cursor < first.total) {
-        const page = await load(cursor);
-        signal?.throwIfAborted();
-        items.push(...page.items);
-        if (!page.items.length) break;
-        const nextCursor = cursor + page.items.length;
-        if (nextCursor <= cursor) break;
-        cursor = nextCursor;
-      }
-      return items;
-    };
-
-    const local = snapshot?.local.items ?? await collect(offsetValue => Promise.resolve(this.local.list({ ...localInput, limit: window, offset: offsetValue })));
+    // Both providers return one filtered catalog for the merge. Replaying the
+    // engine listing with offsets would shift page boundaries as grants change.
+    const local = snapshot?.local.items ?? this.local.listForMerge(localInput).items;
     let engine: WikiPageListResult["items"];
     try {
-      engine = await collect(offsetValue => this.engine!.list({ ...input, limit: window, offset: offsetValue, signal }));
+      engine = (await this.engine.listForMerge({ ...input, signal })).items;
     } catch (error) {
       signal?.throwIfAborted();
       if (!(error instanceof EngineWikiError) || error.code !== "unavailable") throw error;

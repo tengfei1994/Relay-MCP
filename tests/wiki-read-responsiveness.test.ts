@@ -117,6 +117,8 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
     const found = await (await fetch(outline + "?search=Page&limit=100")).json() as any;
     assert.equal(found.pages.length, 100);
     assert.ok(spy.mock.callCount() < 15, "do not prepare grants or source queries per page");
+    assert.ok(!spy.mock.calls.some(call => /knowledge_wiki_section_citations|FROM knowledge_documents d/.test(String(call.arguments[0]))),
+      "source and citation statements must also execute outside Web");
   });
 
   // Inject changes after the worker's read transaction and before HTTP serialization.

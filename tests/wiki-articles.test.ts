@@ -249,6 +249,25 @@ test("an unambiguous shared topic supports direct lookup across overloads", t =>
   assert.equal(catalog.plans.length,1);
 });
 
+test("only a whole type request follows a replacement for its sole API member", t => {
+  const {store,add} = fixture(t);
+  const put = (id:string) => {
+    add(id,id+" Property");
+    store.db.prepare("UPDATE knowledge_product_documents SET document_family_id=? WHERE id=?")
+      .run("help:Company~Company.Box~"+id,id);
+  };
+  put("Name");
+  const catalog = wikiCatalog(store,{});
+  const parent = pendingWikiWork(catalog,{topicGroupIds:[catalog.plans[0].apiParent!]});
+  const queued = enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-Name"]});
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(queued.job!.id);
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='Name'");
+  put("Value");
+  assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),parent).topicGroupIds,["topic-Value"]);
+  assert.equal(statuses(store).filter(plan=>plan.generationStatus==="paused").length,0);
+  assert.deepEqual(enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-Value"]}).queuedTopicGroupIds,["topic-Value"]);
+});
+
 test("a paused member request follows its source when an import shifts chapter boundaries", async t => {
   const {store,add} = fixture(t);
   const put = (id:string) => {
@@ -320,7 +339,8 @@ test("an import during the first generation reassigns pending members before the
   assert.deepEqual(calls,["a-guide",current]);
 });
 
-test("the last in-flight member follows its new chapter after a concurrent import", async t => {
+for (const failed of [true,false]) test("an in-flight member follows its new chapter after superseded "
+  + (failed ? "failure" : "success"), async t => {
   const {store,add} = fixture(t);
   const put = (id:string) => {
     add(id,"Run Method");
@@ -338,7 +358,7 @@ test("the last in-flight member follows its new chapter after a concurrent impor
     if (calls.length===1) {
       put("item00");
       coveredBy = enqueueWikiGenerationDetailed(store,{topicGroupIds:[member]}).coveredByJobId;
-      throw new Error("Wiki sources changed during generation");
+      if (failed) throw new Error("Wiki sources changed during generation");
     }
     return {topicGroupId};
   });
@@ -349,6 +369,9 @@ test("the last in-flight member follows its new chapter after a concurrent impor
   assert.equal(coveredBy,job);
   assert.notEqual(current,queued.queuedTopicGroupIds[0]);
   assert.deepEqual(calls,[queued.queuedTopicGroupIds[0],current]);
+  const result = JSON.parse(store.db.prepare("SELECT result_json FROM knowledge_ingest_jobs WHERE id=?").pluck().get(job) as string);
+  assert.equal(result.generatedTotal,1);
+  assert.deepEqual(result.generated,[{topicGroupId:current}]);
 });
 
 test("a single API member with over 40 editions splits without losing or duplicating a source", t => {
@@ -511,6 +534,13 @@ test("matching API owners in different product modules have separate readers", t
   assert.equal(singletons.readingCount,2);
   assert.deepEqual(singletons.pages,[]);
   assert.deepEqual(singletons.nodes.map(n=>n.label),["Company · qa / Box","Company · qc / Box"]);
+  const mixed = wiki.listNavigation({...admin,visiblePageIds:[
+    ...visiblePageIds,...wiki.listNavigation({...admin,path:nodes[0].key}).pages.map(page=>page.id),
+  ]});
+  assert.equal(mixed.descendantTotal,3);
+  assert.equal(mixed.readingCount,2);
+  assert.deepEqual(mixed.pages,[]);
+  assert.deepEqual(mixed.nodes.map(n=>n.label),["Company · qa / Box","Company · qc / Box"]);
 });
 
 test("large API references preserve every member and keep language, module, assembly and scope separate", t=>{

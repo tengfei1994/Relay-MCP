@@ -663,17 +663,20 @@ export class WikiService {
       const keepChildren = path.length > 0 && direct.length > 1 && direct.every(({row}) =>
         isReadingTopic(row) && row.project_id === direct[0].row.project_id);
       const apiTitles = new Map<string,number>();
-      for (const branch of branches.values()) {
-        if (branch.length !== 1 || branch[0].row.classification_source !== "api_topic") continue;
-        const title = String(branch[0].row.title);
-        apiTitles.set(title,(apiTitles.get(title) ?? 0)+1);
-      }
-      for (const branch of branches.values()) {
-        const ambiguous = (apiTitles.get(String(branch[0].row.title)) ?? 0) > 1;
-        if (branch.length === 1 && !keepChildren && !ambiguous) { direct.push(branch[0]); continue; }
+      const compacted = [...branches.values()].map(branch => {
         const head = branch[0].path;
         let end = depth + 1;
         while (end < head.length && branch.every(item => item.path[end] === head[end])) end++;
+        // A singleton would display its page title, whereas a larger
+        // branch displays the final segment of its compacted path.
+        const label = branch.length === 1 ? String(branch[0].row.title) : head[end-1];
+        if (branch.some(item=>item.row.classification_source === "api_topic"))
+          apiTitles.set(label,(apiTitles.get(label) ?? 0)+1);
+        return {branch,head,end,label};
+      });
+      for (const {branch,head,end,label} of compacted) {
+        const ambiguous = (apiTitles.get(label) ?? 0) > 1;
+        if (branch.length === 1 && !keepChildren && !ambiguous) { direct.push(branch[0]); continue; }
         const child = head.slice(0, end);
         const pageCount = branch.filter(item => item.path.length === end).length;
         nodes.push({ key: child.join("/"), path: child, label: child[end-1], count: branch.length,

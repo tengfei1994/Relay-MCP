@@ -7,7 +7,7 @@ import { readEngineControl, readEngineRuntime } from "./engine-config.js";
 import type { EngineModelBinding } from "./engine-model-gateway.js";
 import { importKnowledgeProductsAsync, type ProductDocumentImportOptions, type ProductDocumentImportReport } from "./knowledge-products.js";
 import { articleLabel, articleTarget, pendingWikiWork, recordWikiAttempt, restoreWikiProgress, wikiCatalog } from "./wiki-plans.js";
-import { listWikiTopicGenerationStatuses, WikiGenerationService } from "./wiki-generation.js";
+import { listWikiTopicGenerationStatuses, WikiGenerationService, type WikiGenerationResult } from "./wiki-generation.js";
 import { ingestArtifactSet, type ArtifactIngestReport } from "./artifact-ingest.js";
 import { BackfillUnavailable, executeImageBackfill, IMAGE_BACKFILL_KIND } from "./product-image-backfill.js";
 
@@ -126,7 +126,8 @@ function wikiJobScopeMatches(payload: Record<string, unknown>, input: { projectI
  */
 export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { topicGroupIds?: string[]; projectId?: string; environment?: string; triggerId?: string; triggerKind?: "manual" | "automatic" }): WikiGenerationEnqueueResult {
   const catalog = wikiCatalog(store, input);
-  const work = pendingWikiWork(catalog,{topicGroupIds:input.topicGroupIds ?? catalog.plans.map(plan => plan.topicGroupId)});
+  const work = pendingWikiWork(catalog,{topicGroupIds:input.topicGroupIds ??
+    [...new Set(catalog.plans.map(plan => plan.apiParent ?? plan.topicGroupId))]});
   const requested = work.topicGroupIds.sort();
   if (!requested.length) return { queuedTopicGroupIds: [], skippedTopicGroupIds: [] };
   const triggerId = input.triggerId ?? randomUUID();
@@ -374,9 +375,9 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
           ? payload.guideMembers![topicGroupId] : Object.hasOwn(payload.chapterSources ?? {},topicGroupId)
             ? plan?.sources.map(source=>source.id) : undefined;
         let failure: string | undefined;
+        let result: WikiGenerationResult | undefined;
         try {
-          const result = await new WikiGenerationService(store).generate({ topicGroupId, projectId: payload.projectId, environment: payload.environment, assertOwner });
-          if (!result.skipped) generated.push(result);
+          result = await new WikiGenerationService(store).generate({ topicGroupId, projectId: payload.projectId, environment: payload.environment, assertOwner });
         } catch (error) {
           failure = error instanceof Error ? error.message : String(error);
         }
@@ -387,6 +388,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         const latest = wikiCatalog(store,payload);
         if (plan && latest.key !== catalog.key &&
             JSON.stringify(latest.byId.get(topicGroupId)) !== JSON.stringify(plan)) continue;
+        if (result && !result.skipped) generated.push(result);
         if (failure !== undefined) failures.push({topicGroupId,error:failure});
         if (attempted) recordWikiAttempt(payload.completedChapters ??= {},topicGroupId,failure === undefined ? attempted : []);
         delete payload.chapterSources?.[topicGroupId];

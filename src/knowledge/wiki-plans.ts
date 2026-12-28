@@ -344,7 +344,9 @@ export function pendingWikiWork(catalog: Catalog, payload: {
         continue;
       }
       const member = plan.memberTopics.includes(requested);
-      if (!chapterId.test(target) && (!member || requested === target)) {
+      // A raw ID may be the canonical ID while the type has just one
+      // member. Only an explicit parent may follow future replacements.
+      if (!chapterId.test(target) && !member) {
         add(target,undefined,plan.apiParent);
         continue;
       }

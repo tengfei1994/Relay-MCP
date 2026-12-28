@@ -98,7 +98,7 @@ function localPath(book:string,url:string) {
 
 /** Resolve once per import. Duplicate targets under different branches are
  * deliberately left unassigned. Corrupt books never affect other books. */
-export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>void=()=>{}) {
+export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>void=()=>{}, scannedBooks=new Set<string>()) {
   const books=new Map<string,OutlineScript[]>(), targets=new Map<string,SourceOutline | null>();
   for(const file of files) {
     if (!isOutlineScript(file.path)) continue;
@@ -110,9 +110,13 @@ export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>
     try {
       const guide=/Data\/Tocs$/i.test(folder);
       const book=guide ? posix.dirname(posix.dirname(folder)) : posix.dirname(folder);
-      const library=guide ? "" : posix.basename(book).replace(/^SampleManager/i,"")
-        .replace(/RESTAPI/i,"REST API").replace(/([a-z])([A-Z])/g,"$1 $2");
       const {roots,nodes}=guide ? madcap(scripts) : innovasys(scripts);
+      if (!roots.length) throw Error("Empty book");
+      const heading=nodes.get(roots[0])?.title ?? "";
+      const named=heading.match(/^(?:Thermo Scientific )?(?:SampleManager (?:LIMS )?)?(Form Designer|REST API|VGL) Documentation$/i)?.[1];
+      const library=guide ? "" : book==="." ? named || "Reference" :
+        label(posix.basename(book).replace(/^SampleManager/i,"")
+          .replace(/RESTAPI/i,"REST API").replace(/([a-z])([A-Z])/g,"$1 $2")) || "Reference";
       const seen=new Set<string>();
       const found:[string,SourceOutline][]=[];
       function walk(id:string,path:string[],parent?:string) {
@@ -131,6 +135,7 @@ export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>
       }
       roots.forEach(root=>walk(root,[]));
       if (seen.size!==nodes.size) throw Error("Unreachable TOC nodes");
+      scannedBooks.add(book);
       for(const [key,item] of found) {
         const old=targets.get(key);
         if (old===undefined) targets.set(key,item);

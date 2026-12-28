@@ -12,7 +12,7 @@ import {readingSection} from "../src/knowledge/wiki-outline-plans.js";
 import {WikiGenerationService} from "../src/knowledge/wiki-generation.js";
 import {WikiService} from "../src/knowledge/wiki.js";
 import {wikiReadEpoch} from "../src/knowledge/wiki-access.js";
-import {classifyWikiDirectory,ensureWikiDirectoryAssignments,wikiDirectoryNeedsRepair} from "../src/knowledge/wiki-directory-assignments.js";
+import {classifyWikiDirectory,ensureWikiDirectoryAssignments,listWikiDirectoryAssignments,wikiDirectoryNeedsRepair} from "../src/knowledge/wiki-directory-assignments.js";
 import type {ManagedProviderHandle} from "../src/knowledge/provider-registry.js";
 
 function fixture(t:TestContext) {
@@ -51,6 +51,21 @@ test("original directory indexes are data, preserve vendor ordering and disambig
   const add=entries.get("Docs/Manual.zip/DS_HTML5/Content/SM/Add.htm")!;
   assert.deepEqual(add.path,["Batch Management"]);assert.equal(add.order,2);
   assert.deepEqual(entries.get("SampleManagerDevDocs/Content/VGL/Data Types.html")?.path,["Lists & Sets"]);
+});
+
+test("a root-level developer manual uses its official library title and never a dot",()=>{
+  for (const [heading,expected] of [
+    ["Thermo Scientific SampleManager LIMS Form Designer Documentation","Form Designer"],
+    ["SampleManager REST API Documentation","REST API"],
+    ["VGL Documentation","VGL"],
+    ["Unrecognized manual","Reference"],
+  ]) {
+    const index=script("_toc/c0.js",`(function () { Innovasys.DynamicToc.injectNodeInfo("n0", null, [{"id":"n1","t":"${heading}","u":"start.html"}])})();`);
+    const item=parseHelpOutlines([index]).get("start.html")!;
+    assert.equal(item.book,".");
+    assert.equal(item.library,expected);
+    assert.equal(readingSection(item)[1],expected);
+  }
 });
 
 test("corrupt or cyclic indexes fall back independently and ambiguous links stay out of the catalog",()=>{
@@ -102,6 +117,48 @@ test("nested ZIP import attaches indexes to HTML only, backfill requires matchin
   assert.equal(store.db.prepare("select count(*) from knowledge_wiki_source_outline").pluck().get(),0);
   assert.equal(wikiCatalog(store,{}).plans.length,3);
   assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_ingest_jobs WHERE kind='wiki_generation'").pluck().get(),0);
+});
+
+test("a partial archive removes obsolete links only from the book with an updated outline",t=>{
+  const {store,root}=fixture(t);
+  const file=join(root,"books.zip");
+  const pack=(partial:boolean)=>writeFileSync(file,zipSync({
+    ["A/"+outline+"toc.js"]:strToU8(tree),
+    ["A/"+outline+"toc_Chunk0.js"]:strToU8(partial ? chunk.replace("/Add.htm","/Removed.htm") : chunk),
+    ...(!partial ? {["B/"+outline+"toc.js"]:strToU8(tree),["B/"+outline+"toc_Chunk0.js"]:strToU8(chunk)} : {}),
+    "A/DS_HTML5/Content/SM/Add.htm":strToU8("<h1>Plan a batch</h1>"),
+    "B/DS_HTML5/Content/SM/Add.htm":strToU8("<h1>Plan an experiment</h1>"),
+  }));
+  pack(false);
+  const report=importKnowledgeProducts(store,{root:file,sampleManagerVersion:"21.3",solution:"SampleManager",module:"Lab",classification:"product"});
+  assert.equal(report.imported,2,JSON.stringify(report.errors));
+  for(const id of report.documents)store.db.prepare("INSERT OR REPLACE INTO knowledge_product_classifications(document_id,classification,updated_at) VALUES (?,'product','now')").run(id);
+  const books=store.db.prepare("SELECT json_extract(entry_json,'$.book') FROM knowledge_wiki_source_outline ORDER BY 1").pluck();
+  assert.deepEqual(books.all(),["A/DS_HTML5","B/DS_HTML5"]);
+  pack(true);
+  assert.equal(backfillWikiOutline(store,file,"21.3",true).changed,1);
+  assert.deepEqual(books.all(),["B/DS_HTML5"]);
+  assert.equal(backfillWikiOutline(store,file,"21.3",true).changed,0);
+});
+
+test("same-named reader chapters stay separate across books and modules",t=>{
+  const {store,add,chapter,write}=fixture(t);
+  const wiki=new WikiService(store);
+  for (const id of ["a","b","c","d"]) {
+    add(id,{module:id==="b" ? "B" : "A"});
+    write(id,id==="c" ? {...chapter,book:"21.3 Docs/Private/DS_HTML5"} : chapter);
+    wiki.upsertGenerated({topicGroupId:"topic-"+id,pageKey:"old/"+id,title:"Read "+id,body:"Body",fingerprint:id,
+      sourceRefs:[id],supportedVersions:["21.3"],sections:[{key:"main",kind:"common",title:"Overview",body:"Body",
+        citations:[{documentId:id,chunkIds:[id+":chunk:0"]}],sortOrder:0}]});
+  }
+  ensureWikiDirectoryAssignments(store);
+  const paths=new Map(listWikiDirectoryAssignments(store).map(a=>[a.topicGroupId,a.displayPath.join("/")]));
+  assert.equal(paths.size,4);
+  assert.equal(new Set(paths.values()).size,3);
+  assert.equal(paths.get("topic-a"),paths.get("topic-d"));
+  for (const path of paths.values()) assert.match(path,/^SampleManager\/Workflows\/Reporting nodes \(Volume [123]\)$/);
+  const read=wiki.listNavigation({actorId:0,isAdmin:true,readTopic:true,path:paths.get("topic-a")!});
+  assert.deepEqual(read.articles?.map(a=>a.title),["Read a","Read d"]);
 });
 
 test("12-topic chapters preserve scoped owners, edition pairs, source coverage and paused member selections",t=>{

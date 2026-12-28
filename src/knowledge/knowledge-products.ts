@@ -331,7 +331,7 @@ export async function importKnowledgeProductsAsync(store: KnowledgeStore, option
   });
 }
 
-function sourceOutlines(root:string, paths:string[], warn:(message:string)=>void) {
+function sourceOutlines(root:string, paths:string[], warn:(message:string)=>void, scannedBooks?:Set<string>) {
   let bytes=0;
   return parseHelpOutlines(paths.filter(isOutlineScript).map(file=>({
     path:relative(root,file),
@@ -341,7 +341,7 @@ function sourceOutlines(root:string, paths:string[], warn:(message:string)=>void
       if (size>8*1024*1024 || bytes>64*1024*1024) throw Error("TOC size limit exceeded");
       return readFileSync(file,"utf8");
     },
-  })),warn);
+  })),warn,scannedBooks);
 }
 
 /** Source archives for pre-outline imports. Do not re-import documents,
@@ -352,7 +352,8 @@ export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, versi
     const {root,budget}=openProductSource(rootPath,expanded);
     expandNestedZips(root,expanded,0,budget);
     const paths=files(root), warnings:string[]=[];
-    const entries=sourceOutlines(root,paths,message=>warnings.push(message));
+    const scannedBooks=new Set<string>();
+    const entries=sourceOutlines(root,paths,message=>warnings.push(message),scannedBooks);
     if (!paths.some(isOutlineScript) || warnings.length) throw Error(warnings.join("; ") || "No official outline found");
     // An HTML page may have been removed from a current book's menu or
     // listed under multiple parents. Match its bytes before dropping its link.
@@ -372,6 +373,7 @@ export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, versi
         "WHERE d.kind='product_document' AND d.lifecycle IN ('approved','verified') AND c.classification='product' "+
         "AND d.source_sha256=p.source_sha256 AND p.version=?").all(version) as {id:string;source_path:string;source_sha256:string}[];
       const write=apply ? outlineWriter(store.db) : undefined;
+      const previous=apply ? store.db.prepare("SELECT json_extract(entry_json,'$.book') FROM knowledge_wiki_source_outline WHERE document_id=?").pluck() : undefined;
       let matched=0,changed=0,unlisted=0;
       for(const doc of docs) {
         const key=doc.source_sha256+"|"+outlineSourcePath(doc.source_path);
@@ -379,7 +381,8 @@ export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, versi
         const entry=verified.get(key);
         if (entry) matched++;
         else unlisted++;
-        if (write) changed+=write(doc.id,entry);
+        const previousBook=entry ? undefined : previous?.get(doc.id);
+        if (write && (entry || (typeof previousBook==="string" && scannedBooks.has(previousBook)))) changed+=write(doc.id,entry);
       }
       return {version,applied:apply,matched,changed,unlisted,unmatched:docs.length-matched-unlisted};
     });

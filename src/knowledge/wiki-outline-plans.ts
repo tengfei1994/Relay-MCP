@@ -6,6 +6,10 @@ const versions = new Intl.Collator("en", {numeric:true});
 type Positioned = {plan:ArticlePlan; entry:SourceOutline};
 const maxPlans=12, maxDocuments=40;
 
+export function outlineVolume(book:string) {
+  return book.replace(/(?:^|\/)v?\d+(?:\.\d+)+(?:[-_ ]+docs?)?\//ig,"/");
+}
+
 /** Use the latest edition's entire set of links. A guide covering several
  * branches, an unlinked document or an ambiguous link keeps its own plan. */
 export function sharedSection<T extends {version:string}>(sources:T[], lookup:(source:T)=>SourceOutline|undefined) {
@@ -20,11 +24,10 @@ export function sharedSection<T extends {version:string}>(sources:T[], lookup:(s
   if (!entry) return;
   // A reused title in another volume is insufficient evidence. Older
   // editions may have moved the chapter within the same volume.
-  const volume=(book:string)=>book.replace(/(?:^|\/)v?\d+(?:\.\d+)+(?:[-_ ]+docs?)?\//ig,"/");
   for(const source of sources) {
     if (source.version===version) continue;
     const older=lookup(source);
-    if (!older || older.library!==entry.library || volume(older.book)!==volume(entry.book)) return;
+    if (!older || older.library!==entry.library || outlineVolume(older.book)!==outlineVolume(entry.book)) return;
   }
   return entry;
 }

@@ -69,6 +69,7 @@ export class ActiveWikiService {
   async list(input: ScopedListInput, readLocal?: (merge: boolean) => Promise<{
     local: WikiPageListResult;
     visiblePageIds: string[];
+    beforeMerge?: (items: WikiPageListResult["items"]) => void;
     onEngineRead?: (check: EngineListCheck) => Promise<void>;
   }>, signal?: AbortSignal): Promise<WikiPageListResult> {
     signal?.throwIfAborted();
@@ -122,6 +123,9 @@ export class ActiveWikiService {
     }
 
     signal?.throwIfAborted();
+    // A mapping change may hide a retained page or unhide a suppressed one.
+    // Capture both sides before applying the first suppression rule.
+    if (engine.length) snapshot?.beforeMerge?.(engine);
     const merged = [...local, ...engine.filter(item => !this.enginePageShadowed(item, local))];
     const identity = (item: WikiPageListResult["items"][number]) => {
       const raw = item as unknown as Record<string, unknown>;

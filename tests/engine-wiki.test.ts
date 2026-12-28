@@ -410,13 +410,21 @@ function generated(remote: ReturnType<typeof upstream>, slug: string, ids: strin
     source_refs: ids.map(id => 'external-' + id + '|Source'), chunk_refs: ids.map(id => 'chunk-' + id), created_at: NOW, updated_at: NOW });
 }
 
-test("generated Wiki slugs converge to one canonical topic while retaining duplicate drafts and citations", () => fixture(async ({ store, wiki, remote }) => {
+test("generated Wiki slugs converge to one canonical topic while retaining duplicate drafts and citations", t => fixture(async ({ store, wiki, remote }) => {
   document(store);
   store.db.prepare("UPDATE knowledge_weknora_documents SET topic_id='topic-shared' WHERE id='doc-1'").run();
   generated(remote, "generated/one", ["doc-1"]);
   generated(remote, "generated/two", ["doc-1"]);
   const first = await wiki.adopt({ actorId: 7, slug: "generated/one", projectId: "p1", reason: "Review source" });
+  const prepare = store.db.prepare.bind(store.db);
+  const scans: boolean[] = [];
+  const spy = t.mock.method(store.db, "prepare", (sql: string) => {
+    if (sql.includes("FROM knowledge_wiki_pages WHERE id LIKE")) scans.push(store.db.inTransaction);
+    return prepare(sql);
+  });
   const second = await wiki.adopt({ actorId: 7, slug: "generated/two", projectId: "p1", reason: "Review duplicate source" });
+  spy.mock.restore();
+  assert.deepEqual(scans,[false],"classify once outside the write transaction");
   assert.equal(second.id, first.id);
   const rows = store.db.prepare("SELECT id,status,source_refs_json FROM knowledge_wiki_pages ORDER BY created_at,id").all() as Array<{ id: string; status: string; source_refs_json: string }>;
   assert.equal(rows.length, 2);

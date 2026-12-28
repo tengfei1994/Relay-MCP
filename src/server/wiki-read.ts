@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import type { KnowledgeStore } from "../knowledge/store.js";
-import { visibleWikiPageIds, wikiAccessSnapshot, wikiReadEpoch, wikiEngineSourceEpoch, type WikiAccessSnapshot, type WikiEngineSnapshot } from "../knowledge/wiki-access.js";
+import { visibleWikiPageIds, wikiAccessSnapshot, wikiReadEpoch, type WikiAccessSnapshot } from "../knowledge/wiki-access.js";
 import { assertEngineListSources, type EngineListCheck } from "../knowledge/engine-wiki.js";
 import { planWikiDirectoryAssignments, type WikiDirectoryPlan } from "../knowledge/wiki-directory-assignments.js";
 import { WikiService, type WikiNavigationQuery, type WikiNavigationResult, type WikiPageListQuery, type WikiPageListResult } from "../knowledge/wiki.js";
@@ -12,7 +12,7 @@ export type WikiRead =
 
 export type WikiSnapshot = { access: WikiAccessSnapshot } &
   ({ navigation: WikiNavigationResult } | { plan: WikiDirectoryPlan; directoryEpoch: number }
-    | { engine: WikiEngineSnapshot } | { local: WikiPageListResult; visiblePageIds: string[] });
+    | { engineValidated: true } | { local: WikiPageListResult; visiblePageIds: string[] });
 
 /** Called inside one read transaction. Never construct a migrating store on a reader. */
 export function readWikiSnapshot(db: Database.Database, job: WikiRead): WikiSnapshot {
@@ -20,8 +20,8 @@ export function readWikiSnapshot(db: Database.Database, job: WikiRead): WikiSnap
   const wiki = new WikiService(store);
   const access = wikiAccessSnapshot(store, job.input, job.canProduct);
   if (job.kind === "engine") {
-    const ids = JSON.stringify(assertEngineListSources(store, job.check, job.canProduct, job.initial));
-    return { access, engine: { ids, epoch: wikiEngineSourceEpoch(store, ids) } };
+    assertEngineListSources(store, job.check, job.canProduct, job.initial);
+    return { access, engineValidated: true };
   }
   if (job.kind === "navigation") {
     const { plan } = planWikiDirectoryAssignments(store, job.input);

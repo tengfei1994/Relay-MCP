@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { createKnowledgeStore } from "../src/knowledge/store.ts";
-import { wikiReadEpoch } from "../src/knowledge/wiki-access.ts";
+import { wikiEngineSourceEpoch, wikiReadEpoch } from "../src/knowledge/wiki-access.ts";
 import { removeWikiReadMigration } from "./fixtures/wiki-visibility.ts";
 import { INITIAL_KNOWLEDGE_SCHEMA } from "../src/knowledge/migrations/001-initial.ts";
 import { KNOWLEDGE_DOMAIN_SCHEMA } from "../src/knowledge/migrations/002-domain.ts";
@@ -53,6 +53,24 @@ test("Wiki visibility upgrade follows existing references, engine aliases and ex
   store.db.exec("UPDATE knowledge_wiki_pages SET source_refs_json='[]' WHERE id='two'");
   const removed = epoch("2");
   store.db.exec("UPDATE knowledge_documents SET lifecycle='approved' WHERE id='local'");
+  assert.equal(epoch("2"), removed);
+  const engineEpoch = () => wikiEngineSourceEpoch(store, '["engine"]');
+  store.db.exec(`INSERT INTO knowledge_product_documents(id,document_family_id,document_type,source_path,version,
+    topic_group_id,engine_external_document_id,created_at,updated_at)
+    VALUES('product','family','reference','fixture','1','old','external','now','now')`);
+  const mapped = engineEpoch();
+  store.db.exec("UPDATE knowledge_product_documents SET topic_group_id='new' WHERE id='product'");
+  assert.ok(engineEpoch() > mapped);
+  const linked = engineEpoch();
+  store.db.exec("UPDATE knowledge_product_documents SET engine_external_document_id=NULL WHERE id='product'");
+  assert.ok(engineEpoch() > linked);
+  store.db.exec(`UPDATE knowledge_wiki_pages SET source_refs_json='["engine"]' WHERE id='one'`);
+  const beforeReplace = epoch("1","dev"), oldEngine = engineEpoch();
+  store.db.exec(`INSERT OR REPLACE INTO knowledge_weknora_documents(id,external_document_id,title,
+    normalized_content_sha256,parser_version,status,idempotency_key,created_at,updated_at,upstream_verified_at)
+    VALUES ('replacement','external','Other','newhash','v1','published','key2','now','now','now')`);
+  assert.ok(epoch("1","dev") > beforeReplace);
+  assert.ok(engineEpoch() > oldEngine);
   assert.equal(epoch("2"), removed);
 });
 

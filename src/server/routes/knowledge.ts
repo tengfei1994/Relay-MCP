@@ -60,7 +60,7 @@ import { matchesCatalogText, publicSourceLocation } from "../../knowledge/source
 import { enqueueCandidateInsight, getCandidateInsightJob } from "../../knowledge/candidate-worker.js";
 import { WIKI_PAGE_STATUSES } from "../../knowledge/wiki.js";
 import type { WikiRead, WikiSnapshot } from "../wiki-read.js";
-import { assertWikiWindowAccess, type WikiEngineSnapshot, type WikiAccessSnapshot, WikiReadConflict, wikiReadEpoch, wikiPageVisible, wikiRevisionVisible, wikiSourcesVisible } from "../../knowledge/wiki-access.js";
+import { assertWikiWindowAccess, type WikiEngineSnapshot, type WikiAccessSnapshot, WikiReadConflict, wikiReadEpoch, wikiEngineSourceEpoch, wikiPageVisible, wikiRevisionVisible, wikiSourcesVisible } from "../../knowledge/wiki-access.js";
 import { WeKnoraError } from "../../knowledge/weknora.js";
 import { WeKnoraIngestor } from "../../knowledge/weknora-ingest.js";
 import {
@@ -2273,11 +2273,17 @@ export async function knowledgeRoutes(app: FastifyInstance) {
         provider.assertCurrent();
         if (!("local" in snapshot)) throw new Error("Invalid Wiki list result");
         access = snapshot.access;
-        return { ...snapshot, onEngineRead: async check => {
-          const validation = await wikiRead(read.signal, store, { kind: "engine", input, canProduct, check, initial: snapshot.access });
-          if (!("engine" in validation)) throw new Error("Missing Wiki citation snapshot");
-          engine = validation.engine;
-        } };
+        return {
+          ...snapshot,
+          beforeMerge: items => {
+            const ids = JSON.stringify([...new Set(items.flatMap(item => item.sourceRefs))]);
+            engine = { ids, epoch: wikiEngineSourceEpoch(store, ids) };
+          },
+          onEngineRead: async check => {
+            const validation = await wikiRead(read.signal, store, { kind: "engine", input, canProduct, check, initial: snapshot.access });
+            if (!("engineValidated" in validation)) throw new Error("Missing Wiki citation snapshot");
+          },
+        };
       }, read.signal);
       read.signal.throwIfAborted();
       assertWikiActor(input, canProduct);

@@ -30,9 +30,11 @@ function bumpSource(refs: string) {
 // A remote citation need not be present on any local Wiki page. Track the
 // engine record separately so unrelated document writes cannot invalidate it.
 function bumpEngineSources(table: string, refs: string) {
-  if (!["weknora_documents","migration_documents","documents","scope_bindings","product_classifications"].includes(table)) return "";
+  if (!["weknora_documents","migration_documents","documents","scope_bindings","product_classifications","product_documents"].includes(table)) return "";
   const ids = table === "weknora_documents" || table === "migration_documents"
     ? "SELECT ref FROM changed"
+    : table === "product_documents"
+    ? "SELECT id AS ref FROM knowledge_weknora_documents WHERE id IN changed OR external_document_id IN changed"
     : `SELECT id AS ref FROM knowledge_weknora_documents WHERE id IN changed UNION
        SELECT document_id FROM knowledge_migration_documents WHERE local_document_id IN changed`;
   return `
@@ -75,6 +77,7 @@ CREATE TABLE knowledge_wiki_engine_source_epochs (
 ) WITHOUT ROWID;
 CREATE INDEX idx_wiki_read_refs_document ON knowledge_wiki_read_refs(document_id);
 CREATE INDEX idx_wiki_read_mapped_document ON knowledge_migration_documents(local_document_id,document_id);
+CREATE INDEX idx_wiki_engine_slug ON knowledge_wiki_pages(external_slug) WHERE external_slug IS NOT NULL;
 INSERT INTO knowledge_wiki_read_refs(page_id,document_id)
   SELECT DISTINCT p.id,j.value FROM knowledge_wiki_pages p,
     json_each(CASE WHEN json_valid(p.source_refs_json) THEN p.source_refs_json ELSE '[]' END) j
@@ -123,8 +126,9 @@ ${Object.entries({
     "product_version","topic_id","solution","module","title","source_path","raw_sha256","normalized_content_sha256"],
 }).map(([table, columns]) => watch(table, columns, rows => {
   const ids = table === "weknora_documents" ? ["id","external_document_id"] : [columns[0]];
+  const engineIds = table === "product_documents" ? ["id","engine_external_document_id"] : [columns[0]];
   return bumpSource(rows.flatMap(row => ids.map(id => `SELECT ${row}.${id}`)).join(" UNION ")) +
-    bumpEngineSources(table, rows.map(row => `SELECT ${row}.${columns[0]}`).join(" UNION "));
+    bumpEngineSources(table, rows.flatMap(row => engineIds.map(id => `SELECT ${row}.${id}`)).join(" UNION "));
 })).join("\n")}
 `,
 };

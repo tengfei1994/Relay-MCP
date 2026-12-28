@@ -158,14 +158,16 @@ test('Wiki key resolution and ID deep links enforce exact current project/enviro
   // Interleave a source change after bulk worker validation. Only the
   // lightweight source epoch query should be prepared on the HTTP thread.
   const prepare = store.db.prepare.bind(store.db);
+  let checks = 0;
   const main = t.mock.method(store.db,"prepare",(sql:string)=>{
-    if (sql.includes("FROM knowledge_wiki_engine_source_epochs"))
+    if (sql.includes("FROM knowledge_wiki_engine_source_epochs") && ++checks === 2)
       store.db.exec("UPDATE knowledge_weknora_documents SET external_document_id='other-ref' WHERE id='remote-doc'");
     return prepare(sql);
   });
   try {
     const lateChange=await app.inject(emptyWindow);
     assert.equal(lateChange.statusCode,409,lateChange.body);
+    assert.equal(checks,2);
     assert.equal(lateChange.json().total,undefined);
     assert.ok(!main.mock.calls.some(call=>String(call.arguments[0]).includes("w.external_chunk_ids_json")));
   } finally {

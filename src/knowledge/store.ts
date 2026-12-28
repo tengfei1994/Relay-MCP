@@ -283,6 +283,9 @@ export class KnowledgeStore {
       opened.pragma(`busy_timeout = ${KNOWLEDGE_BUSY_TIMEOUT_MS}`);
       this.db = opened;
       this.db.pragma("foreign_keys = ON");
+      // SQLite otherwise skips DELETE triggers for rows displaced by REPLACE.
+      // Wiki snapshots must also invalidate the displaced identity and scope.
+      this.db.pragma("recursive_triggers = ON");
       this.casebookRoot = options.casebookRoot;
       this.evidenceRoot = options.evidenceRoot;
       this.now = options.clock ?? (() => new Date());

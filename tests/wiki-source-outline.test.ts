@@ -159,8 +159,8 @@ test("corrupt or cyclic indexes fall back independently and ambiguous links stay
 test("nested ZIP import attaches indexes to HTML only, backfill requires matching path, version, hash and public status",t=>{
   const {store,root}=fixture(t);
   const file=join(root,"manual 21.3.zip");
-  const pack=(change=false,toc:string|undefined=chunk)=>writeFileSync(file,zipSync({"21.3 Docs/Manual.zip":zipSync({
-    ...(toc ? {[outline+"toc.js"]:strToU8(tree),[outline+"toc_Chunk0.js"]:strToU8(toc)} : {}),
+  const pack=(change=false,toc:string|Uint8Array=chunk)=>writeFileSync(file,zipSync({"21.3 Docs/Manual.zip":zipSync({
+    ...(toc ? {[outline+"toc.js"]:strToU8(tree),[outline+"toc_Chunk0.js"]:typeof toc==="string"?strToU8(toc):toc} : {}),
     "DS_HTML5/Content/SM/Main.htm":strToU8("<h1>Batch Management</h1>"),
     "DS_HTML5/Content/SM/Edit.htm":strToU8("<h1>Set a status</h1>"),
     "DS_HTML5/Content/SM/Add.htm":strToU8(change?"<h1>Different</h1>":"<h1>Plan a new batch</h1>"),
@@ -192,6 +192,12 @@ test("nested ZIP import attaches indexes to HTML only, backfill requires matchin
   store.db.exec("UPDATE knowledge_product_classifications SET classification='product'");
   assert.equal(importKnowledgeProducts(store,options).unchanged,3);
   assert.equal(wikiCatalog(store,{}).plans.length,1);
+  const damaged=strToU8(chunk);
+  damaged[chunk.indexOf("Add.htm")]=0xff;
+  pack(false,damaged);
+  assert.throws(()=>backfillWikiOutline(store,file,"21.3",true),/incomplete help outline/);
+  assert.equal(importKnowledgeProducts(store,options).unchanged,3);
+  assert.equal(store.db.prepare("select count(*) from knowledge_wiki_source_outline").pluck().get(),3);
   pack(false,chunk.replace("/Add.htm","/100%.htm"));
   const badLink=backfillWikiOutline(store,file,"21.3",true);
   assert.equal(badLink.warnings.length,1);

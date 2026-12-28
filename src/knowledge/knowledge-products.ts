@@ -338,7 +338,7 @@ function sourceOutlines(root:string, source:string, paths:string[], warn:(messag
     read() {
       const size=statSync(file).size;
       if (size>8*1024*1024 || bytes+size>64*1024*1024) throw Error("TOC size limit exceeded");
-      const data=readFileSync(file,"utf8");
+      const data=new TextDecoder("utf-8",{fatal:true}).decode(readFileSync(file));
       bytes+=size;
       return data;
     },

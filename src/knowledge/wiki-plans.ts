@@ -265,7 +265,7 @@ export function restoreWikiProgress(payload: Record<string,unknown>, value: unkn
 export function pendingWikiWork(catalog: Catalog, payload: {
   topicGroupIds?: unknown; cursor?: unknown; chapterSources?: unknown; completedChapters?: unknown; chapterParents?: unknown;
   guideKeys?: unknown; guideMembers?: unknown; chapterVersions?: unknown;
-}) {
+}, requestedIds?: ReadonlySet<string>) {
   const ids = Array.isArray(payload.topicGroupIds) ? payload.topicGroupIds.map(String) : [];
   const cursor = Math.max(0,Number(payload.cursor) || 0);
   const completed = new Set(ids.slice(0,cursor));
@@ -284,7 +284,9 @@ export function pendingWikiWork(catalog: Catalog, payload: {
   const covered = payload.completedChapters as Record<string,unknown> | undefined;
   const versions = payload.chapterVersions as Record<string,string> | undefined;
   function add(id: string, source?: string, parent?: string) {
-    if (!id) return;
+    // Enqueue checks run under the jobs write lock. Never read the chunks
+    // and images of an unrelated completed chapter merely to test overlap.
+    if (!id || (requestedIds && !requestedIds.has(id))) return;
     if (completed.has(id)) {
       // Ordinals alone are insufficient after repartitioning. An outstanding
       // source may now belong to a chapter already visited in this job.

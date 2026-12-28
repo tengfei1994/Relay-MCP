@@ -519,6 +519,8 @@ test("reparsing a completed chapter during the final call is reconciled without 
   for (let i=10;i<=50;i++) add("item"+i,"Run Method");
   store.db.exec("UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.Box~Run('||id||')'");
   const catalog = wikiCatalog(store,{});
+  const versions = t.mock.method(catalog,"chapterVersion");
+  let unrelatedReads: number | undefined;
   const whole = enqueueWikiGenerationDetailed(store,{topicGroupIds:[catalog.plans[0].apiParent!]});
   const job = whole.job!.id, [first,second] = whole.queuedTopicGroupIds;
   const calls:string[] = [];
@@ -526,6 +528,9 @@ test("reparsing a completed chapter during the final call is reconciled without 
   t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
     calls.push(topicGroupId);
     if (calls.length===2) {
+      const count = versions.mock.callCount();
+      enqueueWikiGenerationDetailed(store,{topicGroupIds:["unrelated"]});
+      unrelatedReads = versions.mock.callCount()-count;
       store.db.prepare("UPDATE knowledge_chunks SET content_sha256='new' WHERE document_id='item10'").run();
       coveredBy = enqueueWikiGenerationDetailed(store,{topicGroupIds:[first]}).coveredByJobId;
     }
@@ -535,8 +540,29 @@ test("reparsing a completed chapter during the final call is reconciled without 
     .run(process.ppid,job);
   assert.equal((await executeIngestJob(store,job,{ownerToken:"test"})).status,"succeeded");
   assert.equal(coveredBy,job);
+  assert.equal(unrelatedReads,0);
   assert.equal(wikiCatalog(store,{}).key,catalog.key);
   assert.deepEqual(calls,[first,second,first]);
+});
+
+test("an in-flight reparse retries the changed input before counting a generation failure", async t => {
+  const {store,add}=fixture(t);
+  add("run","Run Method");
+  store.db.exec("UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.Box~Run()'");
+  const parent = wikiCatalog(store,{}).plans[0].apiParent!;
+  const job = enqueueWikiGenerationDetailed(store,{topicGroupIds:[parent]}).job!.id;
+  let calls = 0;
+  t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
+    if (++calls===1) {
+      store.db.prepare("UPDATE knowledge_chunks SET content_sha256='new' WHERE document_id='run'").run();
+      throw new Error("Wiki sources changed during generation");
+    }
+    return {topicGroupId};
+  });
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET status='running',control_state='active',owner_token='test',owner_pid=? WHERE id=?")
+    .run(process.ppid,job);
+  assert.equal((await executeIngestJob(store,job,{ownerToken:"test"})).status,"succeeded");
+  assert.equal(calls,2);
 });
 
 test("queued chapters collapse into the same reference when editions are withdrawn", t => {

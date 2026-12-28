@@ -147,7 +147,7 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
       const payload = parseJobJson(row.payload_json);
       if (!wikiJobScopeMatches(payload, input)) continue;
       restoreWikiProgress(payload,row.result_json);
-      const active = pendingWikiWork(catalog,payload);
+      const active = pendingWikiWork(catalog,payload,requestedIds);
       for (const id of active.topicGroupIds) {
         if (!requestedIds.has(id) || covered.has(id)) continue;
         const refs = Object.hasOwn(active.guideMembers,id) ? active.guideMembers[id] : active.chapterSources[id];
@@ -388,6 +388,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
             ? plan?.sources.map(source=>source.id) : undefined;
         let failure: string | undefined;
         let result: WikiGenerationResult | undefined;
+        const dispatchedVersion = plan && catalog.chapterVersion(plan);
         try {
           result = await new WikiGenerationService(store).generate({ topicGroupId, projectId: payload.projectId, environment: payload.environment, assertOwner });
         } catch (error) {
@@ -398,15 +399,15 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         // this cursor and its pins until the next pass resolves the new plan.
         // Count superseded calls toward the same five-call worker budget.
         const latest = wikiCatalog(store,payload);
-        if (plan && latest.key !== catalog.key &&
-            JSON.stringify(latest.byId.get(topicGroupId)) !== JSON.stringify(plan)) continue;
+        const live = latest.byId.get(topicGroupId);
+        if (plan && (!live || latest.chapterVersion(live) !== dispatchedVersion)) continue;
         if (result && !result.skipped) generated.push(result);
         if (failure !== undefined) failures.push({topicGroupId,error:failure});
         if (attempted) recordWikiAttempt(payload.completedChapters ??= {},topicGroupId,failure === undefined ? attempted : []);
         nextCursor++;
         const whole = plan && !attempted && Object.hasOwn(payload.chapterParents ?? {},topicGroupId);
         if (whole) {
-          inBatchVersions[topicGroupId] = result?.fingerprint ?? catalog.chapterVersion(plan);
+          inBatchVersions[topicGroupId] = dispatchedVersion!;
           Object.defineProperty(payload.chapterVersions ??= {},topicGroupId,{value:inBatchVersions[topicGroupId],
             writable:true,enumerable:true,configurable:true});
         }
@@ -415,7 +416,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         const siblings = whole ? latest.resolveIds(plan.apiParent!) : [];
         const changed = whole && (latest.key !== catalog.key ||
           (siblings.every(id=>Object.hasOwn(payload.chapterVersions!,id)) &&
-            siblings.some(id=>payload.chapterVersions![id] !== latest.chapterVersion(latest.byId.get(id)!))));
+            siblings.some(id=>id !== topicGroupId && payload.chapterVersions![id] !== latest.chapterVersion(latest.byId.get(id)!))));
         if (changed) {
           payload.topicGroupIds.splice(nextCursor,0,topicGroupId);
           reconcile(latest);

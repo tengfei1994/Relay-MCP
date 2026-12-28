@@ -115,6 +115,9 @@ test("paused synthesis IDs expand to new API types and any remaining guides only
   assert.equal(statuses(store).filter(topic=>topic.generationStatus==="paused").length,3);
   assert.equal(enqueueWikiGenerationDetailed(store,{}).coveredByJobId,queued.job!.id);
   const guide = plans.find(p=>!p.apiType)!;
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='guide2'");
+  assert.deepEqual(wikiCatalog(store,{}).resolveIds(guide.topicGroupId),["topic-guide1"]);
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='approved' WHERE id='guide2'");
   store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id IN ('a','b')");
   const onlyGuides = wikiCatalog(store,{});
   assert.deepEqual(onlyGuides.resolveIds(guide.topicGroupId),[onlyGuides.plans[0].topicGroupId]);
@@ -147,6 +150,13 @@ test("a paused member request follows its source when an import shifts chapter b
   };
   for(let i=10;i<=50;i++) put("item"+i);
   const member = "topic-item49";
+  const pinned = pendingWikiWork(wikiCatalog(store,{}),{topicGroupIds:[member]});
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='item50'");
+  const collapsed = pendingWikiWork(wikiCatalog(store,{}),pinned);
+  assert.equal(collapsed.topicGroupIds.length,1);
+  assert.deepEqual(collapsed.chapterSources[collapsed.topicGroupIds[0]],["item49"]);
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='approved' WHERE id='item50'");
+  assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),collapsed),pinned);
   const queued = enqueueWikiGenerationDetailed(store,{topicGroupIds:[member]});
   const job = queued.job!.id;
   store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(job);
@@ -167,6 +177,33 @@ test("a paused member request follows its source when an import shifts chapter b
     .run(process.ppid,job);
   await executeIngestJob(store,job,{ownerToken:"test"});
   assert.deepEqual(calls,[current]);
+});
+
+test("an import during the first generation reassigns pending members before the next generation", async t => {
+  const {store,add} = fixture(t);
+  add("first","Guide");
+  store.db.exec("UPDATE knowledge_product_documents SET topic_group_id='a-guide'");
+  const put = (id:string) => {
+    add(id,"Run Method");
+    store.db.prepare("UPDATE knowledge_product_documents SET document_family_id=? WHERE id=?")
+      .run("help:Company~Company.Box~Run("+id+")",id);
+  };
+  for(let i=10;i<=50;i++) put("item"+i);
+  const member = "topic-item49";
+  const queued = enqueueWikiGenerationDetailed(store,{topicGroupIds:["a-guide",member]});
+  const calls:string[] = [];
+  t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
+    calls.push(topicGroupId);
+    if (calls.length===1) put("item00");
+    return {topicGroupId};
+  });
+  const job = queued.job!.id;
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET status='running',control_state='active',owner_token='test',owner_pid=? WHERE id=?")
+    .run(process.ppid,job);
+  assert.equal((await executeIngestJob(store,job,{ownerToken:"test"})).status,"succeeded");
+  const current = wikiCatalog(store,{}).byId.get(member)!.topicGroupId;
+  assert.notEqual(current,queued.queuedTopicGroupIds[1]);
+  assert.deepEqual(calls,["a-guide",current]);
 });
 
 test("a single API member with over 40 editions splits without losing or duplicating a source", t => {

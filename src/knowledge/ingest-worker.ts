@@ -297,7 +297,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
     if (row.kind === "wiki_generation") {
       const payload = JSON.parse(String(row.payload_json)) as {
         topicGroupIds: string[]; projectId?: string; environment?: string; cursor?: number; article?: unknown;
-        chapterSources?:Record<string,string[]>; completedChapters?:Record<string,string[]>;
+        chapterSources?:Record<string,string[]>; completedChapters?:Record<string,string[]>; chapterParents?:Record<string,string>;
       };
       const cursor = Math.max(0, Number(payload.cursor ?? 0));
       const control = store.db.prepare("SELECT control_state,result_json FROM knowledge_ingest_jobs WHERE id=? AND status='running' AND owner_token=?").get(id, ownerToken) as { control_state?: string; result_json?: string } | undefined;
@@ -308,33 +308,40 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         return ingestJobSnapshot(store, id);
       }
       const generated: unknown[] = [], failures: Array<{ topicGroupId: string; error: string }> = [];
-      const catalog = wikiCatalog(store,payload);
-      // Persist resolved work with its cursor so a split can pause after
-      // five articles and resume without replaying completed chapters.
-      const outstanding = pendingWikiWork(catalog,payload);
-      payload.topicGroupIds = [...payload.topicGroupIds.slice(0,cursor), ...outstanding.topicGroupIds];
-      payload.chapterSources = outstanding.chapterSources;
-      const single = payload.topicGroupIds.length === 1 && catalog.byId.get(payload.topicGroupIds[0]);
-      if (single) payload.article = { title:articleLabel(single), sourceRefs:single.sources.map(source=>source.id) };
-      else if (payload.topicGroupIds.length !== 1) delete payload.article;
-      const batch = outstanding.topicGroupIds.slice(0,5);
-      for (const topicGroupId of batch) {
+      let nextCursor = cursor, catalogKey: string | undefined;
+      while (nextCursor < payload.topicGroupIds.length && nextCursor < cursor + 5) {
         assertOwner();
-        if (Object.hasOwn(payload.chapterSources,topicGroupId)) {
-          const completed = payload.completedChapters ??= {};
-          const sources = catalog.byId.get(topicGroupId)!.sources.map(source=>source.id);
-          completed[topicGroupId] = [...new Set([...(completed[topicGroupId] ?? []), ...sources])];
-          delete payload.chapterSources[topicGroupId];
+        // Inference yields to concurrent imports. Resolve unfinished work
+        // again if the catalog changed before selecting the next chapter.
+        const catalog = wikiCatalog(store,payload);
+        if (catalog.key !== catalogKey) {
+          const outstanding = pendingWikiWork(catalog,{...payload,cursor:nextCursor});
+          payload.topicGroupIds = [...payload.topicGroupIds.slice(0,nextCursor), ...outstanding.topicGroupIds];
+          payload.chapterSources = outstanding.chapterSources;
+          payload.chapterParents = outstanding.chapterParents;
+          const single = payload.topicGroupIds.length === 1 && catalog.byId.get(payload.topicGroupIds[0]);
+          if (single) payload.article = { title:articleLabel(single), sourceRefs:single.sources.map(source=>source.id) };
+          else if (payload.topicGroupIds.length !== 1) delete payload.article;
+          catalogKey = catalog.key;
         }
+        const topicGroupId = payload.topicGroupIds[nextCursor];
+        if (!topicGroupId) break;
         try {
           const result = await new WikiGenerationService(store).generate({ topicGroupId, projectId: payload.projectId, environment: payload.environment, assertOwner });
           if (!result.skipped) generated.push(result);
+          if (payload.chapterSources && Object.hasOwn(payload.chapterSources,topicGroupId)) {
+            const completed = payload.completedChapters ??= {};
+            const sources = catalog.byId.get(topicGroupId)!.sources.map(source=>source.id);
+            completed[topicGroupId] = [...new Set([...(completed[topicGroupId] ?? []), ...sources])];
+          }
         } catch (error) {
           failures.push({ topicGroupId, error: error instanceof Error ? error.message : String(error) });
         }
+        delete payload.chapterSources?.[topicGroupId];
+        delete payload.chapterParents?.[topicGroupId];
+        nextCursor++;
       }
       assertOwner();
-      const nextCursor = cursor + batch.length;
       const previousResult = control.result_json ? JSON.parse(control.result_json) as { generatedTotal?: unknown; failureTotal?: unknown; generated?: unknown; failures?: unknown } : {};
       const generatedTotal = (Number(previousResult.generatedTotal ?? (Array.isArray(previousResult.generated) ? previousResult.generated.length : 0)) || 0) + generated.length;
       const failureTotal = (Number(previousResult.failureTotal ?? (Array.isArray(previousResult.failures) ? previousResult.failures.length : 0)) || 0) + failures.length;

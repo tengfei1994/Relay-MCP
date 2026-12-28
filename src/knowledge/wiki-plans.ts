@@ -157,11 +157,12 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
     // Include the scoped parent ID in every chapter ID, so queued work can
     // follow a type both growing into chapters and collapsing back to one.
     if (api && parent !== topicGroupId) alias(parent,topicGroupId);
-    if (!api && !moved.has(key)) {
+    if (!api) {
       // A previously separated guide may outlive all API siblings that
       // originally occupied its pre-upgrade synthesis ID.
-      alias("synthesis:" + digest(["guides",key]).slice(0,32),topicGroupId);
-      if (single) alias(parent,topicGroupId);
+      const separated = "synthesis:" + digest(["guides",key]).slice(0,32);
+      if (separated !== topicGroupId) alias(separated,topicGroupId);
+      if (single && !moved.has(key)) alias(parent,topicGroupId);
     }
     for (const part of parts) {
       const member = part.sources[0].member;
@@ -203,7 +204,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
  * Retain the requested sources while queued and remap them only within the
  * same scoped declaring type. A withdrawn source cannot select a new owner. */
 export function pendingWikiWork(catalog: Catalog, payload: {
-  topicGroupIds?: unknown; cursor?: unknown; chapterSources?: unknown; completedChapters?: unknown;
+  topicGroupIds?: unknown; cursor?: unknown; chapterSources?: unknown; completedChapters?: unknown; chapterParents?: unknown;
 }) {
   const ids = Array.isArray(payload.topicGroupIds) ? payload.topicGroupIds.map(String) : [];
   const cursor = Math.max(0,Number(payload.cursor) || 0);
@@ -211,9 +212,11 @@ export function pendingWikiWork(catalog: Catalog, payload: {
   const pending = new Set<string>();
   const chapters = new Map<string, Set<string>>();
   const owners = new Map<string, Map<string,string>>();
+  const parents = payload.chapterParents as Record<string,string> | undefined;
+  const collapsed = new Map<string,string>();
   const saved = payload.chapterSources as Record<string,unknown> | undefined;
   const covered = payload.completedChapters as Record<string,unknown> | undefined;
-  function add(id: string, source?: string) {
+  function add(id: string, source?: string, parent?: string) {
     if (!id) return;
     if (completed.has(id)) {
       // Ordinals alone are insufficient after repartitioning. An outstanding
@@ -222,13 +225,16 @@ export function pendingWikiWork(catalog: Catalog, payload: {
       if (!source || !Array.isArray(processed) || processed.includes(source)) return;
     }
     pending.add(id);
-    if (source && chapterId.test(id)) {
+    if (source && (parent || chapterId.test(id))) {
+      // Keep the scoped type even if a chapter temporarily becomes a
+      // singleton or an unchaptered article between worker batches.
+      if (parent && !chapterId.test(id)) collapsed.set(id,parent);
       if (!chapters.has(id)) chapters.set(id,new Set());
       chapters.get(id)!.add(source);
     }
   }
   for (const id of ids.slice(cursor)) {
-    const parent = chapterId.exec(id)?.[1];
+    const parent = chapterId.exec(id)?.[1] ?? (parents && Object.hasOwn(parents,id) ? parents[id] : undefined);
     const refs = saved?.[id];
     if (parent && Array.isArray(refs)) {
       if (!owners.has(parent)) {
@@ -240,7 +246,7 @@ export function pendingWikiWork(catalog: Catalog, payload: {
       }
       for (const ref of refs) {
         const target = owners.get(parent)!.get(ref);
-        if (target) add(target,ref);
+        if (target) add(target,ref,parent);
       }
     } else for (const target of catalog.resolveIds(id)) {
       const plan = chapterId.test(target) && catalog.byId.get(target);
@@ -250,7 +256,7 @@ export function pendingWikiWork(catalog: Catalog, payload: {
     }
   }
   const chapterSources = Object.fromEntries([...chapters].map(([id,refs])=>[id,[...refs]]));
-  return { topicGroupIds:[...pending], chapterSources };
+  return { topicGroupIds:[...pending], chapterSources, chapterParents:Object.fromEntries(collapsed) };
 }
 
 export function articleLabel(plan: ArticlePlan): string {

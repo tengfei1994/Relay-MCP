@@ -248,7 +248,8 @@ export function pendingWikiWork(catalog: Catalog, payload: {
     const retained = parents && Object.hasOwn(parents,id) ? parents[id] : undefined;
     const parent = chapterId.exec(id)?.[1] ?? retained;
     const refs = saved?.[id];
-    const requested = guides && Object.hasOwn(guides,id) ? guides[id] : retained ?? id;
+    const guide = guides && Object.hasOwn(guides,id) ? guides[id] : undefined;
+    const requested = guide ?? retained ?? id;
     if (parent && Array.isArray(refs)) {
       if (!owners.has(parent)) {
         const bySource = new Map<string,string>();
@@ -263,10 +264,13 @@ export function pendingWikiWork(catalog: Catalog, payload: {
       }
     } else for (const target of catalog.resolveIds(requested)) {
       const plan = catalog.byId.get(target);
+      // The absence of an explicitly scoped owner means its last source was
+      // withdrawn. Unknown legacy job IDs still use normal failure handling.
+      if (!plan && (guide || retained)) continue;
       if (!plan?.apiType) {
         // A guide-only job must never expand into API siblings if its
         // canonical ID temporarily reverts to the old shared digest.
-        if (plan?.guideKey && (plan.guideKey === id || (guides && Object.hasOwn(guides,id)))) {
+        if (plan?.guideKey && (target.startsWith("synthesis:") || guide || plan.guideKey === id)) {
           guideKeys.set(target,plan.guideKey);
         }
         add(target);

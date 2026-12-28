@@ -105,7 +105,8 @@ test("paused synthesis IDs expand to new API types and any remaining guides only
   const queued = enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-a","topic-b"]});
   const [old] = queued.queuedTopicGroupIds;
   assert.match(old,/^synthesis:/);
-  store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(queued.job!.id);
+  // Model the payload actually written before guide-only keys existed.
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused',payload_json=json_remove(payload_json,'$.guideKeys') WHERE id=?").run(queued.job!.id);
   store.db.exec(`UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.'||id||'~Name'
     WHERE id IN ('a','b')`);
   const {plans,resolveIds} = wikiCatalog(store,{});
@@ -128,11 +129,26 @@ test("paused synthesis IDs expand to new API types and any remaining guides only
   assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),remapped).topicGroupIds,[guide.topicGroupId]);
 });
 
+test("new guide jobs cannot acquire an API owner introduced after enqueue", t => {
+  const {store,add} = fixture(t);
+  add("a","Name Property"); add("b","Name Property");
+  const queued = enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-a"]});
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(queued.job!.id);
+  add("api","Name Property");
+  store.db.exec("UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.Box~Name' WHERE id='api'");
+  const active = statuses(store).filter(plan=>plan.generationStatus==="paused");
+  assert.equal(active.length,1);
+  assert.equal(active[0].memberCount,2);
+  assert.deepEqual(enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-api"]}).queuedTopicGroupIds,["topic-api"]);
+});
+
 test("an assembly-relative namespace never aliases an external namespace", () => {
   const path = (name:string) => apiTopicPath(apiTopic("help:Lib~"+name+"~Name","Name Property")!,"en","Lab");
   assert.notDeepEqual(path("Lib.Tools.Box"),path("Tools.Box"));
   assert.equal(apiTopic("help:Lib~Lib.Tools.Box~Get(Property)","Get(Property) Method")?.kind,"Methods");
   assert.equal(apiTopic("help:Lib~Lib.Tools.Property","Property Class")?.kind,"Overview");
+  assert.equal(apiTopic("help:Lib~Lib.Event","Lib.Event Namespace"),undefined);
+  assert.equal(apiTopic("help:Lib~Lib.Property","Lib.Property Class Hierarchy"),undefined);
 });
 
 test("an unambiguous shared topic supports direct lookup across overloads", t => {
@@ -249,6 +265,9 @@ test("a paused API plan follows a growing type across the chapter threshold", t 
   store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id<>'item0'");
   const singleton = pendingWikiWork(wikiCatalog(store,{}),whole);
   assert.deepEqual(singleton.topicGroupIds,["topic-item0"]);
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated'");
+  assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),whole).topicGroupIds,[]);
+  assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),singleton).topicGroupIds,[]);
   store.db.exec("UPDATE knowledge_documents SET lifecycle='approved'");
   put(40);
   const {plans,resolveIds} = wikiCatalog(store,{});
@@ -311,6 +330,7 @@ test("a large legacy alias pauses after five resolved plans and resumes without 
   const queued = enqueueWikiGenerationDetailed(store,{});
   assert.equal(queued.queuedTopicGroupIds.length,1);
   const job = queued.job!.id;
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET payload_json=json_remove(payload_json,'$.guideKeys') WHERE id=?").run(job);
   store.db.exec(`UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.'||id||'~Name'`);
   const calls:string[] = [];
   const checkpoints:number[] = [];

@@ -16,7 +16,8 @@ export function apiTopic(family: string, title: string): ApiTopic | undefined {
   const group = title.match(/\b(?:class|interface|structure) (members|methods|properties|fields|events)$/i)?.[1];
   const type = !member && group && symbol.toLowerCase().endsWith("_" + group.toLowerCase())
     ? symbol.slice(0, -group.length - 1) : symbol;
-  if (!type.includes(".") || !/\b(?:class|interface|structure|enumeration|constructor|method|property|event|field)\b/i.test(title)) return;
+  if (!member && /\b(?:namespace|hierarchy)\s*$/i.test(title)) return;
+  if (!type.includes(".") || !/(?:^|\s)(?:class|interface|structure|enumeration|constructor|method|property|event|field)\b/i.test(title)) return;
   const name = type.split(".").pop()!;
   if (!name || !/^[a-z_]/i.test(name)) return;
   // The marker follows the signature and can precede a parenthesized

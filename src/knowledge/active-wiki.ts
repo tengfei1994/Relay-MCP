@@ -70,7 +70,7 @@ export class ActiveWikiService {
     local: WikiPageListResult;
     visiblePageIds: string[];
     beforeMerge?: (items: WikiPageListResult["items"]) => void;
-    onEngineRead?: (check: EngineListCheck) => Promise<void>;
+    onEngineRead?: (check: EngineListCheck) => Promise<number[]>;
   }>, signal?: AbortSignal): Promise<WikiPageListResult> {
     signal?.throwIfAborted();
     const localInput = this.localListInput(input);
@@ -100,7 +100,12 @@ export class ActiveWikiService {
     signal?.throwIfAborted();
     // A mapping change may hide a retained page or unhide a suppressed one.
     // Capture both sides before applying the first suppression rule.
-    if (engine.length) snapshot?.beforeMerge?.(engine);
+    if (engine.length && snapshot?.onEngineRead) {
+      snapshot.beforeMerge?.(engine);
+      const allowed = await snapshot.onEngineRead(this.engine.listSourceCheck(engine));
+      signal?.throwIfAborted();
+      engine = allowed.map(index => engine[index]);
+    }
     const merged = [...local, ...engine.filter(item => !this.enginePageShadowed(item, local))];
     const identity = (item: WikiPageListResult["items"][number]) => {
       const raw = item as unknown as Record<string, unknown>;
@@ -134,11 +139,6 @@ export class ActiveWikiService {
       if (String(canonicalWikiRow([existingRow, itemRow], itemRow).id) === item.id) byIdentity.set(key, item);
     }
     const canonical = [...byIdentity.values()].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || right.id.localeCompare(left.id));
-    if (snapshot?.onEngineRead) {
-      const retained = canonical.filter(item => this.isEngineId(item.id));
-      if (retained.length) await snapshot.onEngineRead(this.engine.listSourceCheck(retained));
-      signal?.throwIfAborted();
-    }
     return { items: canonical.slice(offset, offset + limit), total: canonical.length, limit, offset };
   }
   async get(input: PageInput): Promise<WikiPage | EngineWikiPage> {

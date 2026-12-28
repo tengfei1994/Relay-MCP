@@ -268,13 +268,19 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
     try {
       const cancelled = assert.rejects(fetch(outline, {headers:{"x-blocked-repair":"1"}, signal:blocked.signal}), {name:"AbortError"});
       await online;
+      // A second outline should queue behind this writer without occupying
+      // the remaining read slot.
+      const second = assert.rejects(fetch(outline, {signal:blocked.signal}), {name:"AbortError"});
       // Let the worker enter SQLite lock contention and keep the writer
       // locked until after its slot is released.
       await new Promise(resolve => setTimeout(resolve, 400));
       const ping = await fetch(base + "/api/health", {signal:AbortSignal.timeout(2000)});
       assert.equal(ping.status, 200);
+      const read = await fetch(base + "/api/knowledge/operations/index", {signal:AbortSignal.timeout(2000)});
+      assert.equal(read.status,200);
+      assert.equal(((await read.json()) as any).index.lastRebuild.occurred_at,"2026-01-02");
       blocked.abort();
-      await Promise.all([cancelled, disconnected]);
+      await Promise.all([cancelled, second, disconnected]);
       await Promise.race([exited, new Promise((_, reject) =>
         setTimeout(() => reject(new Error("abandoned writer still waiting for the lock")), 2000).unref())]);
     } finally {

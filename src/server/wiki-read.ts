@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import type { KnowledgeStore } from "../knowledge/store.js";
 import { visibleWikiPageIds, wikiAccessSnapshot, wikiReadEpoch, type WikiAccessSnapshot } from "../knowledge/wiki-access.js";
-import { assertEngineListSources, type EngineListCheck } from "../knowledge/engine-wiki.js";
+import { authorizedEngineEntries, type EngineListCheck } from "../knowledge/engine-wiki.js";
 import { applyWikiDirectoryPlan, planWikiDirectoryAssignments, type WikiDirectoryPlan } from "../knowledge/wiki-directory-assignments.js";
 import { WikiService, type WikiNavigationQuery, type WikiNavigationResult, type WikiPageListQuery, type WikiPageListResult } from "../knowledge/wiki.js";
 
@@ -12,7 +12,7 @@ export type WikiRead =
 
 export type WikiSnapshot = { access: WikiAccessSnapshot } &
   ({ navigation: WikiNavigationResult } | { plan: WikiDirectoryPlan; directoryEpoch: number }
-    | { engineValidated: true } | { local: WikiPageListResult; visiblePageIds: string[] });
+    | { allowed: number[] } | { local: WikiPageListResult; visiblePageIds: string[] });
 
 export type WikiRepair = { kind: "directoryRepair"; input: WikiNavigationQuery; canProduct: boolean;
   plan: WikiDirectoryPlan; directoryEpoch: number };
@@ -34,8 +34,7 @@ export function readWikiSnapshot(db: Database.Database, job: WikiRead): WikiSnap
   const wiki = new WikiService(store);
   const access = wikiAccessSnapshot(store, job.input, job.canProduct);
   if (job.kind === "engine") {
-    assertEngineListSources(store, job.check, job.canProduct, job.initial);
-    return { access, engineValidated: true };
+    return { access, allowed: authorizedEngineEntries(store, job.check, job.canProduct, job.initial) };
   }
   if (job.kind === "navigation") {
     const { plan } = planWikiDirectoryAssignments(store, job.input);

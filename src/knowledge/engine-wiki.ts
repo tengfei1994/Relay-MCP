@@ -2,13 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { createTwoFilesPatch } from "diff";
 import { scanCandidateContent } from "./candidate-insight.js";
 import type { KnowledgeStore } from "./store.js";
-import { wikiEngineSourceEpoch, wikiReadEpoch, wikiSourceFilter, wikiSourceVisible, type WikiAccessSnapshot } from "./wiki-access.js";
+import { wikiEngineSourceEpoch, wikiReadEpoch, wikiSourceVisible, type WikiAccessSnapshot } from "./wiki-access.js";
 import type { WikiCitation, WikiPage, WikiPageListQuery, WikiPageRevision, WikiPageStatus } from "./wiki.js";
 import { canonicalWikiRow, canonicalWikiRows } from "./wiki-identity.js";
 
 /** Auth is owned by the managed engine; this callback must return the raw parsed JSON. */
 export type EngineWikiTransport = (method: "GET" | "POST" | "PUT", path: string, body?: unknown, signal?: AbortSignal) => Promise<unknown>;
-export interface EngineWikiOptions { knowledgeBaseId: string; request: EngineWikiTransport; maxListPages?: number; assertCurrent?: () => void; canProduct?: boolean; }
+export interface EngineWikiOptions { knowledgeBaseId: string; request: EngineWikiTransport; maxListPages?: number; assertCurrent?: () => void; }
 export interface EngineWikiCitation {
   documentId: string; title: string; sourceLocator?: string; sourceSha256?: string;
   productVersion?: string; topicId?: string; chunkIds: string[];
@@ -39,7 +39,7 @@ function storedStrings(value: unknown): string[] {
 }
 function citationOrigin(row: Row): string {
   return JSON.stringify([row.external_document_id, row.title, row.source_path, row.raw_sha256,
-    row.normalized_content_sha256, row.product_version, row.topic_id]);
+    row.normalized_content_sha256, row.product_version, row.topic_id, row.__wiki_epoch]);
 }
 function version(value: unknown): number {
   if (!Number.isSafeInteger(value) || Number(value) < 1) throw new EngineWikiError("invalid_response", "Knowledge engine returned an invalid Wiki revision");
@@ -81,12 +81,14 @@ function checkSourceScope(sourceScope: Scope, scope: Scope): void {
     throw new WikiSourceError("Wiki source citation is outside the authorized scope");
   }
 }
-/** Remote pages can add citations absent from the local Wiki mapping.
- * Revalidate even off-window sources that contributed to a merged total. */
-export function assertEngineListSources(store: KnowledgeStore, { knowledgeBaseId, items }: EngineListCheck, canProduct: boolean, access: WikiAccessSnapshot): void {
+/** Check all upstream candidates together, including those ultimately hidden.
+ * A changed source invalidates the earlier hydration, while a stable restriction
+ * only removes that page from the merged list. */
+export function authorizedEngineEntries(store: KnowledgeStore, { knowledgeBaseId, items }: EngineListCheck, canProduct: boolean, access: WikiAccessSnapshot): number[] {
   // Keep references to existing citations. Never retain the entire chunk
   // catalog for every document contributing to a merged total.
   const used = new Map<string, { scopes: Scope[]; citations: CheckedCitation[] }>();
+  const denied = new Set<Scope>();
   for (const item of items) {
     if (item.status !== "published" && !(item.projectId ? access.projectReview : access.globalReview))
       throw new Error("Wiki page is not published");
@@ -100,9 +102,9 @@ export function assertEngineListSources(store: KnowledgeStore, { knowledgeBaseId
       used.get(citation.documentId)!.citations.push(citation);
     }
   }
-  if (!used.size) return;
+  if (!used.size) return items.map((_, index) => index);
   const query = store.db.prepare(`SELECT w.id,w.status,w.upstream_verified_at,w.external_knowledge_base_id,
-    w.external_document_id,w.title,w.source_path,w.raw_sha256,w.normalized_content_sha256,
+    w.external_document_id,w.title,w.source_path,w.raw_sha256,w.normalized_content_sha256,e.epoch AS __wiki_epoch,
     w.project_id,w.environment,w.product_version,w.topic_id,w.solution,w.module,c.classification,
     CASE WHEN w.id IN (SELECT value FROM json_each(?)) THEN w.external_chunk_ids_json END AS chunks,
     CASE WHEN d.id IS NULL THEN 'approved' ELSE d.lifecycle END AS lifecycle,
@@ -110,6 +112,7 @@ export function assertEngineListSources(store: KnowledgeStore, { knowledgeBaseId
       (SELECT s.source_project_id FROM knowledge_scope_bindings s WHERE s.document_id=d.id
         AND s.source_project_id IS NOT NULL ORDER BY s.updated_at DESC LIMIT 1)) END AS source_project_id
     FROM knowledge_weknora_documents w
+    LEFT JOIN knowledge_wiki_engine_source_epochs e ON e.document_id=w.id
     LEFT JOIN knowledge_documents d ON d.id=COALESCE(
       (SELECT id FROM knowledge_documents WHERE id=w.id AND kind='product_document'),
       (SELECT m.local_document_id FROM knowledge_migration_documents m
@@ -131,7 +134,7 @@ export function assertEngineListSources(store: KnowledgeStore, { knowledgeBaseId
       const visible = { project_id: row.source_project_id, lifecycle: row.lifecycle, classification: row.classification };
       for (const scope of scopes) {
         checkSourceScope(sourceScope, scope);
-        if (!wikiSourceVisible(visible, scope.projectId, canProduct)) throw new WikiSourceError("Wiki source access changed");
+        if (!wikiSourceVisible(visible, scope.projectId, canProduct)) denied.add(scope);
       }
       const origin = citationOrigin(row);
       const required = new Set<string>();
@@ -147,6 +150,7 @@ export function assertEngineListSources(store: KnowledgeStore, { knowledgeBaseId
     }
     if (count !== batch.length) throw new WikiSourceError("Wiki source citation changed");
   }
+  return items.flatMap((item, index) => denied.has(item) ? [] : [index]);
 }
 
 /**
@@ -225,7 +229,8 @@ export class EngineWikiService {
     return [...new Set(refs)].map(ref => {
       const identity = external ? ref.split("|", 1)[0] : ref;
       const column = external ? "external_document_id" : "id";
-      const row = checkSource(this.store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE " + column + "=?").get(identity) as Row | undefined, this.options.knowledgeBaseId);
+      const row = checkSource(this.store.db.prepare(`SELECT w.*,e.epoch AS __wiki_epoch FROM knowledge_weknora_documents w
+        LEFT JOIN knowledge_wiki_engine_source_epochs e ON e.document_id=w.id WHERE w.${column}=?`).get(identity) as Row | undefined, this.options.knowledgeBaseId);
       return { row, chunks: storedStrings(row.external_chunk_ids_json) };
     });
   }
@@ -575,7 +580,6 @@ export class EngineWikiService {
       input.signal?.throwIfAborted();
       if (!this.canRead(input.actorId, input.projectId)) throw new Error("Knowledge access denied");
       if (!Array.isArray(result.pages) || result.pages.length > 100 || !Number.isSafeInteger(result.total_pages) || Number(result.total_pages) < 0) throw new EngineWikiError("invalid_response", "Knowledge engine returned invalid Wiki pagination");
-      const allowed = visible && this.options.canProduct !== undefined ? wikiSourceFilter(this.store, this.options.canProduct) : undefined;
       for (const value of result.pages) {
         const remote = object(value);
         let row = bySlug.get(String(remote.slug));
@@ -599,13 +603,9 @@ export class EngineWikiService {
         try {
           hydrated = discovered ?? this.hydrate(row, this.slug(row) === String(remote.slug) ? remote : await this.readRemote(row, input.signal), input.actorId, input.isAdmin, identity);
         } catch (error) {
-          if (allowed && error instanceof WikiSourceError) continue;
+          if (identity && error instanceof WikiSourceError) continue;
           throw error;
         }
-        // A provider can add sources absent from the local allow-list. Exclude
-        // inaccessible entries before pagination, then recheck retained sources
-        // in the worker to catch access changes during later upstream reads.
-        if (allowed && !allowed(hydrated.sourceRefs, hydrated.projectId)) continue;
         if (input.status && hydrated.status !== input.status) continue;
         seenCanonical.add(String(row.id));
         const { body: _body, ...summary } = hydrated;

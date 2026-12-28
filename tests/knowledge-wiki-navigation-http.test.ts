@@ -211,6 +211,17 @@ test('Wiki key resolution and ID deep links enforce exact current project/enviro
   assert.equal(filtered.json().items[0].id,unrelated.id);
   assert.doesNotMatch(filtered.body,/Example|remote-doc|remote-ref/);
   store.db.prepare("UPDATE knowledge_wiki_pages SET status='draft' WHERE id=?").run(unrelated.id);
+  const oldRequest = manager.request;
+  manager.request=async(_method,path)=>{
+    if(new URL(path,"http://fixture").searchParams.get("page")==="1")
+      return {pages:[{slug:"entity/samplemanager-pims",title:"Hidden",content:"Text",version:1,source_refs:["remote-ref"]}],total_pages:2};
+    store.db.exec("UPDATE knowledge_product_classifications SET classification='product' WHERE document_id='remote-doc'");
+    return {pages:[],total_pages:2};
+  };
+  const admitted=await app.inject(emptyWindow);
+  assert.equal(admitted.statusCode,403,admitted.body);
+  assert.equal(admitted.json().total,undefined);
+  manager.request=oldRequest;
   store.db.exec("UPDATE knowledge_product_classifications SET classification='product' WHERE document_id='remote-doc'");
   reclassify=false;
   reprocess=true;

@@ -78,17 +78,26 @@ interface Job {
 const maxWorkers = 2;
 const queue: Job[] = [];
 let active = 0;
+let repairing = false;
+
+function isRepair(job: Job): boolean {
+  return !Array.isArray(job.statements) && job.statements.kind === "directoryRepair";
+}
 
 function aborted(): Error { return Object.assign(new Error("Knowledge read cancelled"), { name: "AbortError" }); }
 
 function startNext(): void {
   while (active < maxWorkers && queue.length) {
-    const job = queue.shift()!;
+    // SQLite has one writer. Let reads pass a waiting repair while another
+    // writer owns a slot. A disconnected writer keeps it until rollback.
+    const index = repairing ? queue.findIndex(candidate => !isRepair(candidate)) : 0;
+    if (index < 0) return;
+    const [job] = queue.splice(index, 1);
     if (job.signal?.aborted) { job.signal.removeEventListener("abort", job.abort!); job.reject(aborted()); continue; }
     job.signal?.removeEventListener("abort", job.abort!);
     active++;
     let worker: Worker;
-    const cancelled = !Array.isArray(job.statements) && job.statements.kind === "directoryRepair"
+    const cancelled = isRepair(job)
       ? new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)) : undefined;
     // The worker uses plain CommonJS and needs no loader flags. Inheriting
     // --input-type=module breaks require on Node 20; some parent flags are not
@@ -98,6 +107,7 @@ function startNext(): void {
       worker = new Worker(workerSource, { eval: true, execArgv: [], workerData: { sqliteModule, wikiModule, tsx, cancelled, path: job.path, statements: job.statements } });
     }
     catch (error) { active--; job.reject(error instanceof Error ? error : new Error("Knowledge read worker could not start")); continue; }
+    if (cancelled) repairing = true;
     let settled = false;
     const finish = (error?: Error, value?: unknown[]) => {
       if (settled) return;
@@ -120,6 +130,7 @@ function startNext(): void {
     worker.once("exit", code => {
       if (!settled) finish(new Error(`Knowledge read worker exited (${code})`));
       active--;
+      if (cancelled) repairing = false;
       startNext();
     });
   }

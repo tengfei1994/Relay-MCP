@@ -50,12 +50,6 @@ export function wikiSourcesVisible(store: KnowledgeStore, refs: string[], pagePr
   return sourcesVisible(sourceLookup(store), refs, pageProjectId, canReadProduct);
 }
 
-/** Reuse lookups only within one synchronous upstream result window. */
-export function wikiSourceFilter(store: KnowledgeStore, canReadProduct: boolean) {
-  const lookup = sourceLookup(store);
-  return (refs: string[], projectId?: string) => sourcesVisible(lookup, refs, projectId, canReadProduct);
-}
-
 function pageVisibility(store: KnowledgeStore, canReadProduct: boolean, projectId?: string, lookup = sourceLookup(store)) {
   const citations = store.db.prepare(`SELECT DISTINCT c.document_id FROM knowledge_wiki_section_citations c
     JOIN knowledge_wiki_sections s ON s.id=c.section_id WHERE s.page_id=?`);

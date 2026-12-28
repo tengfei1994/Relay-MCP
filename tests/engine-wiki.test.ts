@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createKnowledgeStore, type KnowledgeStore } from "../src/knowledge/store.ts";
 import { ActiveWikiService } from "../src/knowledge/active-wiki.ts";
-import { assertEngineListSources, EngineWikiService, type EngineWikiTransport } from "../src/knowledge/engine-wiki.ts";
+import { authorizedEngineEntries, EngineWikiService, type EngineWikiTransport } from "../src/knowledge/engine-wiki.ts";
 import { WikiService } from "../src/knowledge/wiki.ts";
 
 const NOW = "2026-10-25T00:00:00.000Z";
@@ -350,17 +350,18 @@ test("source-verified generated Wiki pages are discovered as drafts for reviewer
 test("final validation reads a shared chunk catalog once and checks every page scope", t => fixture(async ({ store, wiki }) => {
   document(store);
   const page = await create(wiki);
-  const pages = Array.from({length:250}, (_, i) => ({ ...page, id: "engine-wiki:" + i }));
   const access = {epoch:1, drafts:true, globalReview:false, projectReview:true};
   const chunks = JSON.stringify(["chunk-doc-1", ...Array.from({length:1000}, (_, i) => "other-" + i)]);
   store.db.prepare("UPDATE knowledge_weknora_documents SET external_chunk_ids_json=? WHERE id='doc-1'").run(chunks);
+  const current = await wiki.get({actorId:7,id:page.id,projectId:"p1"});
+  const pages = Array.from({length:250}, (_, i) => ({ ...current, id: "engine-wiki:" + i }));
   const parse = t.mock.method(JSON, "parse");
   try {
-    assertEngineListSources(store, wiki.listSourceCheck(pages), true, access);
+    assert.equal(authorizedEngineEntries(store, wiki.listSourceCheck(pages), true, access).length,250);
     assert.equal(parse.mock.calls.filter(call => call.arguments[0] === chunks).length, 1);
   } finally { parse.mock.restore(); }
   pages[249].environment = "foreign";
-  assert.throws(() => assertEngineListSources(store, wiki.listSourceCheck(pages), true, access), /authorized scope/);
+  assert.throws(() => authorizedEngineEntries(store, wiki.listSourceCheck(pages), true, access), /authorized scope/);
 }));
 
 test("cancelling a reviewer list during discovery stops the upstream read and leaves no draft", () => fixture(async ({ store, remote }) => {
@@ -424,7 +425,7 @@ test("an engine merge traverses the upstream catalog once across the public 200-
       add.run(id,slug,slug);
     }
   })();
-  const engine = new EngineWikiService(store, {knowledgeBaseId:KB, request:remote.request, canProduct:true, assertCurrent:()=>{}});
+  const engine = new EngineWikiService(store, {knowledgeBaseId:KB, request:remote.request, assertCurrent:()=>{}});
   const service = new ActiveWikiService(store,new WikiService(store),engine);
   const result = await service.list({actorId:7,projectId:"p1",offset:200,limit:1},async () => ({
     local:{items:[],total:0,limit:0,offset:0},visiblePageIds:ids,

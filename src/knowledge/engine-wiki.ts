@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createTwoFilesPatch } from "diff";
 import { scanCandidateContent } from "./candidate-insight.js";
 import type { KnowledgeStore } from "./store.js";
-import { wikiEngineSourceEpoch, wikiReadEpoch, wikiSourceVisible, type WikiAccessSnapshot, type WikiEngineSnapshot } from "./wiki-access.js";
+import { wikiEngineSourceEpoch, wikiSourceVisible, type WikiAccessSnapshot, type WikiEngineSnapshot } from "./wiki-access.js";
 import type { WikiCitation, WikiPage, WikiPageListQuery, WikiPageRevision, WikiPageStatus } from "./wiki.js";
 import { canonicalWikiRow, canonicalWikiRows } from "./wiki-identity.js";
 
@@ -376,7 +376,10 @@ export class EngineWikiService {
       current_revision: remote.version, created_by: input.actorId, created_at: now, updated_at: now };
     // Classify outside the writer lock. Verify the scope version under the
     // lock before reusing that identity for the two hydrated pages.
-    const scopeVersion = () => wikiReadEpoch(this.store, binding, !binding.projectId);
+    // A canonical identity belongs to exactly one scope. Its discovery
+    // doesn't depend on display assignments or on other scopes' pages.
+    const version = this.store.db.prepare("SELECT epoch FROM knowledge_wiki_read_epochs WHERE project_id=? AND environment=?").pluck();
+    const scopeVersion = () => version.get(binding.projectId ?? "", binding.environment ?? "") ?? 0;
     const epoch = scopeVersion();
     const canonical = canonicalWikiRow(this.engineRows(), row);
     const duplicateOf = String(canonical.id) === id ? undefined : String(canonical.id);
@@ -384,16 +387,32 @@ export class EngineWikiService {
     // or adding its references to a canonical page.
     const canonicalRemote = duplicateOf ? await this.readRemote(canonical, input.signal) : undefined;
     input.signal?.throwIfAborted();
+    // Another reviewer can finish the same discovery during either remote
+    // read. Reuse an identical draft only after releasing our transaction.
+    const loadWinner = async () => {
+      input.signal?.throwIfAborted();
+      this.assertReviewer(input.actorId, input.projectId, input.isAdmin);
+      this.assertReviewer(input.actorId, binding.projectId, input.isAdmin);
+      const winner = this.store.db.prepare("SELECT * FROM knowledge_wiki_pages WHERE id=?").get(id) as Row | undefined;
+      const keys = ["external_slug","page_key","project_id","environment","product_version","topic_id","solution","module",
+        "status","source_refs_json","current_revision"];
+      if (!winner || keys.some(key => winner[key] !== row[key]))
+        throw new EngineWikiError("conflict", "Wiki discovery changed concurrently; reload and retry");
+      const context = {actorId:input.actorId, isAdmin:input.isAdmin, projectId:input.projectId, environment:input.environment, signal:input.signal};
+      const saved = await this.get({...context, id});
+      return saved.duplicateOf ? this.get({...context, id:saved.duplicateOf}) : saved;
+    };
     // Hydrate against a single read snapshot. Content scanning and chunk
     // parsing must finish before taking the SQLite writer lock.
-    const { page, retained, combinedRefs, ids, sourceEpoch } = this.store.db.transaction(() => {
+    const snapshot = this.store.db.transaction(() => {
       const resolved = this.sources(refs, binding, true);
-      if (epoch !== scopeVersion() || resolved.some(({ row: live }, i) =>
+      if (resolved.some(({ row: live }, i) =>
             live.id !== sources[i].row.id || citationOrigin(live) !== citationOrigin(sources[i].row) ||
             live.project_id !== sources[i].row.project_id || live.environment !== sources[i].row.environment ||
             live.solution !== sources[i].row.solution || live.module !== sources[i].row.module)) {
         throw new EngineWikiError("conflict", "Wiki discovery changed concurrently; reload and retry");
       }
+      if (epoch !== scopeVersion()) return;
       const page = this.hydrate(row, remote, input.actorId, input.isAdmin, { duplicateOf });
       const combinedRefs = [...new Set([...storedStrings(canonical.source_refs_json), ...page.sourceRefs])];
       const retained = canonicalRemote
@@ -402,14 +421,17 @@ export class EngineWikiService {
       const ids = JSON.stringify([...new Set([...page.sourceRefs, ...retained.sourceRefs])]);
       return { page, retained, combinedRefs, ids, sourceEpoch: wikiEngineSourceEpoch(this.store, ids) };
     })();
+    if (!snapshot) return loadWinner();
+    const { page, retained, combinedRefs, ids, sourceEpoch } = snapshot;
     input.signal?.throwIfAborted();
-    return this.store.db.transaction(() => {
+    const saved = this.store.db.transaction(() => {
       input.signal?.throwIfAborted();
       this.assertReviewer(input.actorId, input.projectId, input.isAdmin);
       this.assertReviewer(input.actorId, binding.projectId, input.isAdmin);
       const present = this.store.db.prepare("SELECT id FROM knowledge_wiki_pages WHERE id=? OR (external_slug=? AND id LIKE ?)").get(id, slug, this.prefix + "%");
-      if (present || epoch !== scopeVersion() || sourceEpoch !== wikiEngineSourceEpoch(this.store, ids))
+      if (sourceEpoch !== wikiEngineSourceEpoch(this.store, ids))
         throw new EngineWikiError("conflict", "Wiki discovery changed concurrently; reload and retry");
+      if (present || epoch !== scopeVersion()) return;
       this.store.db.prepare("INSERT INTO knowledge_wiki_pages(id,page_key,title,body,status,project_id,environment,product_version,topic_id,solution,module,source_refs_json,current_revision,created_by,created_at,updated_at,external_slug) VALUES (?,?,?,'','draft',?,?,?,?,?,?,?,?,?,?,?,?)")
         .run(id, row.page_key, page.title, row.project_id, row.environment, row.product_version, row.topic_id, row.solution, row.module,
           JSON.stringify(page.sourceRefs), page.currentRevision, input.actorId, now, now, slug);
@@ -420,6 +442,7 @@ export class EngineWikiService {
         .run(JSON.stringify(combinedRefs), now, duplicateOf);
       return canonicalRemote && !optional(canonicalRemote.updated_at) ? { ...retained, updatedAt: now } : retained;
     }).immediate();
+    return saved ?? loadWinner();
   }
 
   async edit(input: ChangeInput & { title?: string; body?: string }): Promise<EngineWikiPage> {

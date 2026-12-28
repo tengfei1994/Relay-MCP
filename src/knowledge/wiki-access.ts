@@ -76,7 +76,7 @@ export function wikiPageVisible(store: KnowledgeStore, row: Row, canReadProduct:
 }
 
 export function visibleWikiPageIds(store: KnowledgeStore, canReadProduct: boolean, projectId?: string): string[] {
-  const rows = store.db.prepare("SELECT id,project_id,source_refs_json FROM knowledge_wiki_pages WHERE project_id IS NULL OR project_id=?").all(projectId ?? null) as Row[];
+  const rows = store.db.prepare("SELECT id,project_id,source_refs_json FROM knowledge_wiki_pages WHERE project_id IS NULL OR project_id='' OR project_id=?").all(projectId ?? null) as Row[];
   return rows.filter(pageVisibility(store, canReadProduct, projectId)).map(row => String(row.id));
 }
 

@@ -5,7 +5,10 @@ const bump = (selection: string) => `
   INSERT INTO knowledge_wiki_read_epochs(project_id,environment,epoch)
     ${selection}
     ON CONFLICT(project_id,environment) DO UPDATE SET epoch=epoch+1;`;
-const scope = (row: string) => `COALESCE(${row}.project_id,''),COALESCE(${row}.environment,'')`;
+// SQLite's default TRIM only removes spaces. Match JS String.trim() for
+// legacy scope strings and serialized source IDs.
+const whitespace = "char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
+const scope = (row: string) => `COALESCE(trim(${row}.project_id,${whitespace}),''),COALESCE(trim(${row}.environment,${whitespace}),'')`;
 const bumpPages = (ids: string) => bump(`SELECT DISTINCT ${scope("p")},1 FROM knowledge_wiki_pages p WHERE p.id IN (${ids})`);
 
 function bumpSource(refs: string) {
@@ -57,9 +60,7 @@ function watch(table: string, columns: string[], invalidate: (rows: string[]) =>
     BEGIN ${invalidate(rows)} END;`).join("\n");
 }
 
-// SQLite's default TRIM only removes spaces. Match JS String.trim() for
-// the ID serialized by pageFromRow while retaining the original dependency.
-const whitespace = "char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
+// Track both the stored and serialized ID.
 const sourceRefs = (row: "p" | "NEW") => `
   WITH refs(page_id,ref) AS (
     SELECT ${row}.id,j.value FROM ${row === "p" ? "knowledge_wiki_pages p," : ""} json_each(

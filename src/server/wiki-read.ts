@@ -42,8 +42,12 @@ export function readWikiSnapshot(db: Database.Database, job: WikiRead): WikiSnap
       for (const id of JSON.parse(window.ids)) refs.add(id);
     }
     const ids = JSON.stringify([...refs]);
-    return { access, allowed: authorizedEngineEntries(store, job.check, job.canProduct, job.initial),
-      engine: { ids, epoch: wikiEngineSourceEpoch(store, ids) } };
+    const allowed = authorizedEngineEntries(store, job.check, job.canProduct, job.initial);
+    // Check only reviewer grants that contributed to the merged catalog,
+    // including drafts outside this page of results.
+    const drafts = allowed.map(index => job.check.items[index]).filter(item => item.status !== "published");
+    return { access, allowed, engine: { ids, epoch: wikiEngineSourceEpoch(store, ids),
+      globalDrafts: drafts.some(item => !item.projectId), projectDrafts: drafts.some(item => !!item.projectId) } };
   }
   if (job.kind === "navigation" && wikiDirectoryNeedsRepair(store, job.input)) {
     // Reconciliation includes global entries even for project-only readers.

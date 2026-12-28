@@ -155,6 +155,12 @@ test('Wiki key resolution and ID deep links enforce exact current project/enviro
   assert.equal(allowed.statusCode,200,allowed.body);
   assert.equal(allowed.json().total,1);
   assert.deepEqual(allowed.json().items,[]);
+  store.db.prepare("UPDATE knowledge_wiki_pages SET environment='' WHERE id=?").run(managedId);
+  const unscoped=await app.inject({url:"/api/knowledge/wiki",headers:emptyWindow.headers});
+  assert.equal(unscoped.statusCode,200,unscoped.body);
+  assert.equal(unscoped.json().items[0].id,managedId);
+  assert.equal(unscoped.json().items[0].environment,undefined);
+  store.db.prepare("UPDATE knowledge_wiki_pages SET environment=NULL WHERE id=?").run(managedId);
   // Interleave a source change after bulk worker validation. Only the
   // lightweight source epoch query should be prepared on the HTTP thread.
   const prepare = store.db.prepare.bind(store.db);

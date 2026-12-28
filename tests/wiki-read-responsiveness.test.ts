@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import Fastify from "fastify";
+import Database from "better-sqlite3";
 import { visibleWikiPageIds, wikiPageVisible } from "../src/knowledge/wiki-access.js";
 
 test("leaving Wiki mid-load cancels work without blocking a concurrent health check or later reads", async t => {
@@ -55,6 +56,22 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
       ('last','knowledge.operations.index_rebuild','index','two','{}','2026-01-02'),
       ('unrelated','other','index','three','{}','2026-01-03');
   `);
+  await t.test("Web commits do not wait for a worker's open read snapshot", () => {
+    assert.equal(store.db.pragma("journal_mode", { simple:true }), "wal");
+    const reader = new Database(paths.KNOWLEDGE_DB_PATH, { readonly:true });
+    try {
+      const title = reader.prepare("SELECT title FROM knowledge_wiki_pages WHERE id='p4'").pluck();
+      reader.transaction(() => {
+        assert.equal(title.get(),"Page 4");
+        store.db.exec("UPDATE knowledge_wiki_pages SET title='Updated' WHERE id='p4'");
+        assert.equal(title.get(),"Page 4");
+      })();
+      assert.equal(title.get(),"Updated");
+    } finally {
+      reader.close();
+      store.db.exec("UPDATE knowledge_wiki_pages SET title='Page 4' WHERE id='p4'");
+    }
+  });
   const prepare = store.db.prepare.bind(store.db);
   const spy = t.mock.method(store.db, "prepare");
   const visible = visibleWikiPageIds(store, true);
@@ -104,6 +121,7 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
   terminate.mock.restore();
   const result = await (await index).json() as any;
   assert.equal(result.index.lastRebuild.occurred_at, "2026-01-02");
+  store.db.pragma("journal_mode = WAL");
   const next = await (await fetch(outline)).json() as any;
   assert.equal(next.descendantTotal, 997);
   const list = await (await fetch(base + "/api/knowledge/wiki?limit=2")).json() as any;

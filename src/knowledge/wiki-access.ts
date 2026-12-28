@@ -109,7 +109,7 @@ export function wikiAccessSnapshot(store: KnowledgeStore, input: WikiPageListQue
 }
 export type WikiAccessSnapshot = ReturnType<typeof wikiAccessSnapshot>;
 
-export type WikiEngineSnapshot = { ids: string; epoch: number };
+export type WikiEngineSnapshot = { ids: string; epoch: number; globalDrafts?: boolean; projectDrafts?: boolean };
 
 export function wikiEngineSourceEpoch(store: KnowledgeStore, ids: string): number {
   return Number(store.db.prepare(`SELECT COALESCE(SUM(epoch),0) FROM knowledge_wiki_engine_source_epochs
@@ -122,8 +122,8 @@ export function assertWikiWindowAccess(store: KnowledgeStore, input: WikiPageLis
   const { projectId, environment } = input;
   store.db.transaction(() => {
     const current = wikiAccessSnapshot(store, input, canProduct);
-    if ((snapshot.drafts && !current.drafts) || (snapshot.globalReview && !current.globalReview) ||
-        (snapshot.projectReview && !current.projectReview)) throw new Error("Wiki draft access changed");
+    if ((canProduct && snapshot.drafts && !current.drafts) || (engine?.globalDrafts && !current.globalReview) ||
+        (engine?.projectDrafts && !current.projectReview)) throw new Error("Wiki draft access changed");
     if (snapshot.epoch !== current.epoch)
       throw new WikiReadConflict("Wiki visibility changed. Refresh the page.");
     if (engine && engine.epoch !== wikiEngineSourceEpoch(store, engine.ids))
@@ -138,8 +138,10 @@ export function assertWikiWindowAccess(store: KnowledgeStore, input: WikiPageLis
     const byId = new Map(rows.map(row => [row.id, row]));
     for (const item of items) {
       const row = byId.get(item.id);
-      if (!row || (row.project_id ?? undefined) !== item.projectId || (row.environment ?? undefined) !== item.environment ||
-          item.environment !== (item.projectId ? environment?.trim() : undefined) ||
+      // Engine summaries normalize blank legacy environments to undefined.
+      if (!row || (String(row.project_id ?? "").trim() || undefined) !== item.projectId ||
+          (String(row.environment ?? "").trim() || undefined) !== item.environment ||
+          item.environment !== (item.projectId ? environment?.trim() || undefined : undefined) ||
           (item.projectId ? item.projectId !== projectId : !canProduct)) {
         throw new Error("Wiki page is unavailable in this scope");
       }

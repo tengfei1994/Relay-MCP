@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { createKnowledgeStore } from "../src/knowledge/store.ts";
-import { visibleWikiPageIds, wikiAccessSnapshot, wikiEngineSourceEpoch, wikiReadEpoch } from "../src/knowledge/wiki-access.ts";
+import { assertWikiWindowAccess, visibleWikiPageIds, wikiAccessSnapshot, wikiEngineSourceEpoch, wikiReadEpoch } from "../src/knowledge/wiki-access.ts";
 import { removeWikiReadMigration } from "./fixtures/wiki-visibility.ts";
 import { INITIAL_KNOWLEDGE_SCHEMA } from "../src/knowledge/migrations/001-initial.ts";
 import { KNOWLEDGE_DOMAIN_SCHEMA } from "../src/knowledge/migrations/002-domain.ts";
@@ -88,6 +88,12 @@ test("project reads share global page dependencies but not global directory repa
   assert.ok(project.drafts && project.globalReview && !project.projectReview);
   assert.equal(snapshot("2").projectReview,true);
   assert.throws(() => snapshot("3"),/denied/);
+  const projectOnly = wikiAccessSnapshot(store,{actorId:7,projectId:"1"},false);
+  store.db.exec("UPDATE knowledge_acl SET can_review=0 WHERE project_id='2'");
+  assert.doesNotThrow(() => assertWikiWindowAccess(store,{actorId:7,projectId:"1"},false,[],projectOnly));
+  assert.throws(() => assertWikiWindowAccess(store,{actorId:7},true,[],global,
+    {ids:"[]",epoch:0,globalDrafts:true}),/draft access/);
+  store.db.exec("UPDATE knowledge_acl SET can_review=1 WHERE project_id='2'");
   const assign = store.db.prepare(`INSERT INTO knowledge_wiki_directory_assignments
     (scope_project_id,identity_key,page_id,display_path,taxonomy_version,created_at,updated_at)
     VALUES(?,'page:page','page','Path',3,'now','now')`);

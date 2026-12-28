@@ -65,8 +65,7 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
   assert.equal(visibleWikiPageIds(store, false).length, 0);
   spy.mock.resetCalls();
 
-  let started!: () => void, closed!: () => void;
-  const requested = new Promise<void>(resolve => { started = resolve; });
+  let closed!: () => void;
   const disconnected = new Promise<void>(resolve => { closed = resolve; });
   let completed = false;
   app.decorate("authenticate", async (req: any) => {
@@ -75,7 +74,6 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
   app.addHook("onRequest", async (request, reply) => {
     if (request.headers["x-departing"]) {
       reply.raw.once("close", () => { completed = reply.raw.writableFinished; closed(); });
-      started();
     }
   });
   app.get("/api/health", async () => ({ ok: true }));
@@ -83,15 +81,23 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
   const base = await app.listen({ host: "127.0.0.1", port: 0 });
   const outline = base + "/api/knowledge/wiki/navigation";
   const terminate = t.mock.method(Worker.prototype, "terminate");
+  // Pin a real read behind the fixture's writer lock. The health check
+  // starts only after Node has started the navigation worker.
+  store.db.pragma("journal_mode = DELETE");
+  store.db.exec("BEGIN EXCLUSIVE");
+  const online = new Promise<void>(resolve => {
+    process.once("worker", worker => worker.once("online", resolve));
+  });
   const controller = new AbortController();
   const oldRequest = fetch(outline, { headers: { "x-departing": "1" }, signal: controller.signal });
   const cancelled = assert.rejects(oldRequest, { name: "AbortError" });
-  await requested;
+  await online;
   const index = fetch(base + "/api/knowledge/operations/index");
   const health = await fetch(base + "/api/health", { signal: AbortSignal.timeout(8000) });
   assert.deepEqual(await health.json(), { ok: true });
   controller.abort();
   await Promise.all([cancelled, disconnected]);
+  store.db.exec("ROLLBACK");
   assert.equal(completed, false, "the first outline was still in flight during the health check");
   assert.equal(terminate.mock.callCount(), 1, "the server terminated the abandoned worker");
   await terminate.mock.calls[0].result;
@@ -180,6 +186,18 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
     const result = await (await fetch(outline + "?search=Page%2024", { headers })).json() as any;
     assert.equal(result.pages[0].directoryPath, "New path");
     assert.ok(!spy.mock.calls.some(call => String(call.arguments[0]).includes("AS __wiki_rowid")), "never rebuild the catalog on Web");
+  });
+  await t.test("source metadata invalidates an in-flight directory plan", async () => {
+    store.db.exec("DELETE FROM knowledge_wiki_directory_assignments WHERE page_id='p24'");
+    let checks = 0;
+    onSnapshot = () => {
+      if (++checks === 2) store.db.exec("UPDATE knowledge_documents SET solution='Changed' WHERE id='doc24'");
+    };
+    const response = await fetch(outline);
+    assert.equal(response.status, 409);
+    assert.equal(prepare("SELECT 1 FROM knowledge_wiki_directory_assignments WHERE page_id='p24'").get(), undefined);
+    onSnapshot = () => {};
+    assert.equal((await fetch(outline)).status, 200);
   });
   await t.test("draft coverage changes invalidate the whole outline", async () => {
     store.db.exec(`

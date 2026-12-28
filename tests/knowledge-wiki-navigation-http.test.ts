@@ -135,10 +135,12 @@ test('Wiki key resolution and ID deep links enforce exact current project/enviro
       normalized_content_sha256,parser_version,status,idempotency_key,created_at,updated_at,upstream_verified_at)
     VALUES('remote-doc','remote-ref','private-fixture-kb','Source','hash','1','published','fixture','now','now','now')`);
   store.db.exec("INSERT INTO knowledge_product_classifications(document_id,classification,updated_at) VALUES ('remote-doc','product','now')");
-  let withdraw = false, reclassify = false;
+  store.db.exec(`UPDATE knowledge_weknora_documents SET external_chunk_ids_json='["chunk"]' WHERE id='remote-doc'`);
+  let withdraw = false, reclassify = false, reprocess = false;
   manager.request=async(_method, path)=>{
     if(new URL(path,"http://fixture").searchParams.get("page")==="1")
-      return {pages:[{slug:"entity/samplemanager-pims",title:"Example",content:"Example",version:1,source_refs:["remote-ref"]}],total_pages:2};
+      return {pages:[{slug:"entity/samplemanager-pims",title:"Example",content:"Example",version:1,source_refs:["remote-ref"],chunk_refs:["chunk"]}],total_pages:2};
+    if(reprocess) store.db.exec("UPDATE knowledge_weknora_documents SET external_chunk_ids_json='[]' WHERE id='remote-doc'");
     if(withdraw) store.db.exec("UPDATE knowledge_weknora_documents SET status='deprecated' WHERE id='remote-doc'");
     if(reclassify) store.db.exec("UPDATE knowledge_product_classifications SET classification='project' WHERE document_id='remote-doc'");
     return {pages:[],total_pages:2};
@@ -154,6 +156,10 @@ test('Wiki key resolution and ID deep links enforce exact current project/enviro
   assert.equal(restricted.json().total,undefined);
   store.db.exec("UPDATE knowledge_product_classifications SET classification='product' WHERE document_id='remote-doc'");
   reclassify=false;
+  reprocess=true;
+  assert.equal((await app.inject(emptyWindow)).statusCode,403);
+  reprocess=false;
+  store.db.exec(`UPDATE knowledge_weknora_documents SET external_chunk_ids_json='["chunk"]' WHERE id='remote-doc'`);
   withdraw=true;
   const withdrawn=await app.inject(emptyWindow);
   assert.equal(withdrawn.statusCode,403,withdrawn.body);
@@ -161,23 +167,26 @@ test('Wiki key resolution and ID deep links enforce exact current project/enviro
 
   // Close the HTTP socket after local enumeration, during remote pagination.
   const base=await app.listen({host:"127.0.0.1",port:0});
-  const controller=new AbortController();
-  let calls=0;
-  let stopped!:()=>void;
-  const aborted=new Promise<void>(resolve=>{stopped=resolve;});
-  manager.request=async(_method,_path,_body,signal)=>{
-    calls++;
-    assert.ok(signal);
-    controller.abort();
-    await new Promise<void>((resolve,reject)=>{
-      const timer=setTimeout(()=>reject(new Error("upstream cancellation timed out")),3000);
-      signal.addEventListener("abort",()=>{clearTimeout(timer);stopped();resolve();},{once:true});
-    });
-    return {pages:[],total_pages:3};
-  };
-  await assert.rejects(fetch(base+emptyWindow.url,{signal:controller.signal}),{name:"AbortError"});
-  await Promise.race([aborted, new Promise((_,reject)=>setTimeout(()=>reject(new Error("disconnect did not reach engine")),4000).unref())]);
-  assert.equal(calls,1);
+  for (const url of [emptyWindow.url, "/api/knowledge/wiki/" + encodeURIComponent(managedId),
+      "/api/knowledge/wiki/resolve?pageKey=" + encodeURIComponent(managedKey)]) {
+    const controller=new AbortController();
+    let calls=0;
+    let stopped!:()=>void;
+    const aborted=new Promise<void>(resolve=>{stopped=resolve;});
+    manager.request=async(_method,_path,_body,signal)=>{
+      calls++;
+      assert.ok(signal);
+      controller.abort();
+      await new Promise<void>((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(new Error("upstream cancellation timed out")),3000);
+        signal.addEventListener("abort",()=>{clearTimeout(timer);stopped();resolve();},{once:true});
+      });
+      return {pages:[],total_pages:3};
+    };
+    await assert.rejects(fetch(base+url,{signal:controller.signal}),{name:"AbortError"});
+    await Promise.race([aborted, new Promise((_,reject)=>setTimeout(()=>reject(new Error("disconnect did not reach engine")),4000).unref())]);
+    assert.equal(calls,1);
+  }
  } finally {
   await app.close();store.close();(db as any).session.client.close();
   for(const [key,value]of Object.entries(previous)){if(value===undefined)delete process.env[key];else process.env[key]=value;}

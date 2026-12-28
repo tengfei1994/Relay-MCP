@@ -87,12 +87,21 @@ ${watch("wiki_sections", ["id","page_id","product_version","section_key","sectio
   rows => bumpPages(rows.map(row => `SELECT ${row}.page_id`).join(" UNION ")))}
 ${watch("wiki_section_citations", ["id","section_id","document_id","external_document_id","chunk_id","product_version","quote_hash","created_at"],
   rows => bumpPages(`SELECT page_id FROM knowledge_wiki_sections WHERE id IN (${rows.map(row => row + ".section_id").join(",")})`))}
+-- Scope the source catalog generation to pages that actually use the
+-- changed metadata, including inputs to graph-derived directory plans.
 ${Object.entries({
-  documents: ["id","kind","lifecycle","project_id"],
+  product_graph_entities: ["document_id","id","name","kind","confidence"],
+  product_graph_relations: ["document_id","id","from_entity_id","to_entity_id","relation_type","confidence"],
+}).map(([table,columns]) => watch(table, columns, rows =>
+  bumpPages(`SELECT page_id FROM knowledge_wiki_read_refs WHERE document_id IN (${rows.map(row => row + ".document_id").join(",")})`))).join("\n")}
+${Object.entries({
+  documents: ["id","kind","lifecycle","project_id","environment","solution","module","title","project_name_snapshot","source_sha256","source_locator"],
+  product_documents: ["id","topic_group_id","document_family_id","version","language","source_path","source_sha256","normalized_content_sha256","parser_version","engine_external_document_id"],
+  product_document_bindings: ["document_id","topic_id","status"],
   product_classifications: ["document_id","classification"],
   scope_bindings: ["document_id","source_project_id","updated_at"],
   migration_documents: ["document_id","local_document_id","status"],
-  weknora_documents: ["id","external_document_id","project_id","environment","external_knowledge_base_id","status","upstream_verified_at",
+  weknora_documents: ["id","external_document_id","project_id","environment","external_knowledge_base_id","external_chunk_ids_json","status","upstream_verified_at",
     "product_version","topic_id","solution","module"],
 }).map(([table, columns]) => watch(table, columns, rows => {
   const ids = table === "weknora_documents" ? ["id","external_document_id"] : [columns[0]];

@@ -2438,15 +2438,18 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     const query = z.object({ pageKey: z.string().min(1).max(300).regex(/^(?:engine-wiki:[a-f0-9]{16}:)?[\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+)*$/u), projectId: z.string().trim().min(1).optional(), environment: z.string().trim().min(1).optional() }).safeParse(request.query);
     if (!query.success) return reply.status(400).send({ error: "A valid Wiki key is required" });
     if (query.data.environment && !query.data.projectId) return reply.status(400).send({ error: "environment requires projectId" });
+    const read = readCancellation(reply);
     try {
-      const input = { actorId: request.user.id, isAdmin: request.user.isAdmin, ...query.data };
+      const input = { actorId: request.user.id, isAdmin: request.user.isAdmin, ...query.data, signal: read.signal };
       assertWikiNavigationScope(input.actorId, "page_key", input.pageKey, input.projectId, input.environment);
       const page = await activeWikiService(getKnowledgeStore()).getByKey(input);
+      read.signal.throwIfAborted();
       assertWikiNavigationScope(input.actorId, "page_key", input.pageKey, input.projectId, input.environment);
       assertCurrentWikiAccess(input.actorId,page.id,input.projectId,page);
       if (knowledgeUserEnabled(request.user.id)) attachWikiFigures(getKnowledgeStore(), page);
       return reply.send({ page });
-    } catch (error) { return sendError(reply, error, 404); }
+    } catch (error) { if (!read.signal.aborted) return sendError(reply, error, 404); }
+    finally { read.dispose(); }
   });
   app.get("/api/knowledge/wiki/:id", { onRequest: [app.authenticate] }, async (request, reply) => {
     const query = request.query as Record<string, unknown>;
@@ -2454,14 +2457,17 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     const projectId = queryValue(query, "projectId");
     const environment = queryValue(query, "environment");
     if (environment && !projectId) return reply.status(400).send({ error: "environment requires projectId" });
+    const read = readCancellation(reply);
     try {
       assertWikiNavigationScope(request.user.id, "id", id, projectId, environment);
-      const page = await activeWikiService(getKnowledgeStore()).get({ actorId: request.user.id, isAdmin: request.user.isAdmin, id, projectId, environment });
+      const page = await activeWikiService(getKnowledgeStore()).get({ actorId: request.user.id, isAdmin: request.user.isAdmin, id, projectId, environment, signal: read.signal });
+      read.signal.throwIfAborted();
       assertWikiNavigationScope(request.user.id, "id", id, projectId, environment);
       assertCurrentWikiAccess(request.user.id,page.id,projectId,page);
       if (knowledgeUserEnabled(request.user.id)) attachWikiFigures(getKnowledgeStore(), page);
       return reply.send({ page });
-    } catch (error) { return sendError(reply, error, 404); }
+    } catch (error) { if (!read.signal.aborted) return sendError(reply, error, 404); }
+    finally { read.dispose(); }
   });
   app.patch("/api/knowledge/wiki/:id", { onRequest: [app.authenticate] }, async (request, reply) => {
     const body = z.object({ projectId: z.string().optional(), environment: z.string().optional(), title: z.string().min(1).max(500).optional(), body: z.string().min(1).optional(), reason: z.string().min(1).max(2_000) }).safeParse(request.body ?? {});

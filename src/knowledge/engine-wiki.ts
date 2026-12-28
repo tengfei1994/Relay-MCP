@@ -18,7 +18,7 @@ export type EngineWikiPageSummary = Omit<EngineWikiPage, "body">;
 type Row = Record<string, unknown>;
 type Source = { row: Row; chunks: string[] };
 type Scope = { projectId?: string; environment?: string; productVersion?: string; topicId?: string; solution?: string; module?: string };
-type PageInput = { actorId: number; isAdmin?: boolean; id: string; projectId?: string; environment?: string };
+type PageInput = { actorId: number; isAdmin?: boolean; id: string; projectId?: string; environment?: string; signal?: AbortSignal };
 type ChangeInput = PageInput & { reason: string };
 class WikiSourceError extends Error {}
 export class EngineWikiError extends Error {
@@ -149,7 +149,7 @@ export class EngineWikiService {
   }
   /** Remote pages can add citations absent from the local Wiki mapping.
    * Revalidate even off-window sources that contributed to a merged total. */
-  assertListSources(items: Array<Scope & { sourceRefs: string[]; status: WikiPageStatus }>, canProduct: boolean, access: WikiAccessSnapshot): void {
+  assertListSources(items: Array<Pick<WikiPage, "sourceRefs" | "status" | "citations"> & Scope>, canProduct: boolean, access: WikiAccessSnapshot): void {
     for (const item of items) {
       if (item.status !== "published" && !(item.projectId ? access.projectReview : access.globalReview))
         throw new Error("Wiki page is not published");
@@ -159,7 +159,7 @@ export class EngineWikiService {
     // Hydration has normalized all references to engine IDs. Resolve their
     // local or migrated permissions in one indexed query for the whole list.
     const rows = this.store.db.prepare(`SELECT w.id,w.status,w.upstream_verified_at,w.external_knowledge_base_id,
-      w.project_id,w.environment,w.product_version,w.topic_id,w.solution,w.module,c.classification,
+      w.project_id,w.environment,w.product_version,w.topic_id,w.solution,w.module,w.external_chunk_ids_json,c.classification,
       CASE WHEN d.id IS NULL THEN 'approved' ELSE d.lifecycle END AS lifecycle,
       CASE WHEN d.id IS NULL THEN w.project_id ELSE COALESCE(d.project_id,
         (SELECT s.source_project_id FROM knowledge_scope_bindings s WHERE s.document_id=d.id
@@ -174,7 +174,13 @@ export class EngineWikiService {
       WHERE w.id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)) as Row[];
     const loaded = new Map(rows.map(row => [String(row.id), row]));
     for (const item of items) {
-      for (const { row } of this.sources(item.sourceRefs, item, false, loaded)) {
+      const citations = new Map(item.citations?.map(citation => [citation.documentId, citation.chunkIds]));
+      for (const { row, chunks } of this.sources(item.sourceRefs, item, false, loaded)) {
+        const retained = citations.get(String(row.id));
+        if (retained?.length) {
+          const known = new Set(chunks);
+          if (retained.some(id => !known.has(id))) throw new WikiSourceError("Wiki chunk citation changed");
+        }
         if (!wikiSourceVisible({ ...row, project_id: row.source_project_id }, item.projectId, canProduct))
           throw new WikiSourceError("Wiki source access changed");
       }
@@ -214,16 +220,16 @@ export class EngineWikiService {
       ...(this.duplicateOf(row) ? { duplicateOf: this.duplicateOf(row) } : {}),
     };
   }
-  private readRemote(row: Row): Promise<Row> { return this.request("GET", "/pages/" + encodeURIComponent(this.slug(row))); }
+  private readRemote(row: Row, signal?: AbortSignal): Promise<Row> { return this.request("GET", "/pages/" + encodeURIComponent(this.slug(row)), undefined, signal); }
   private audit(actorId: number, row: Row, action: string, changeReason: string, revision: number, extra: Row = {}): void {
     this.store.audit({ actorId, projectId: optional(row.project_id), action, entityType: "wiki_page", entityId: String(row.id), details: { reason: changeReason, revision, ...extra } });
   }
   async get(input: PageInput): Promise<EngineWikiPage> {
-    const row = this.load(input), remote = await this.readRemote(row);
+    const row = this.load(input), remote = await this.readRemote(row, input.signal);
     this.load(input); // Recheck the caller's project context after awaiting the engine.
     return this.hydrate(row, remote, input.actorId, input.isAdmin);
   }
-  async getByKey(input: { actorId: number; isAdmin?: boolean; pageKey: string; projectId?: string; environment?: string }): Promise<EngineWikiPage> {
+  async getByKey(input: Omit<PageInput, "id"> & { pageKey: string }): Promise<EngineWikiPage> {
     const row = this.store.db.prepare("SELECT id FROM knowledge_wiki_pages WHERE page_key=?").get(input.pageKey) as Row | undefined;
     if (!row) throw new Error("Wiki page not found");
     return this.get({ ...input, id: String(row.id) });
@@ -487,7 +493,7 @@ export class EngineWikiService {
         if (!row) continue;
         if (!this.canRead(input.actorId, input.projectId)) throw new Error("Knowledge access denied");
         if (seenCanonical.has(String(row.id))) continue;
-        const hydrated = this.hydrate(row, this.slug(row) === String(remote.slug) ? remote : await this.readRemote(row), input.actorId, input.isAdmin);
+        const hydrated = this.hydrate(row, this.slug(row) === String(remote.slug) ? remote : await this.readRemote(row, input.signal), input.actorId, input.isAdmin);
         if (input.status && hydrated.status !== input.status) continue;
         seenCanonical.add(String(row.id));
         const { body: _body, ...summary } = hydrated;

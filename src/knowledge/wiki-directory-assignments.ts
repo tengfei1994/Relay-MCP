@@ -28,6 +28,7 @@ export interface WikiDirectoryCandidate {
   officialBoundary?: string;
   officialLibrary?: string;
   officialParent?: string;
+  officialAncestors?: string[];
   officialOrder?: number;
 }
 
@@ -279,7 +280,7 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     const {language,product}=docs[0];
     if (language && language!=="en") path[0]+=" ("+language+")";
     return {officialPath:[cleanLabel(product),...path].filter((value):value is string=>!!value),officialOrder:section.order,
-      officialParent:section.parent,officialLibrary:section.library,
+      officialParent:section.parent,officialLibrary:section.library,officialAncestors:section.ancestors,
       officialBoundary:JSON.stringify([project,docs[0].boundary,section.archive,ambiguous ? section.book : outlineVolume(section.book,latestEdition(docs)),section.library,ambiguous])};
   }
   const candidates = base.map((item,i) => ({
@@ -406,7 +407,12 @@ export function classifyWikiDirectory(candidates: WikiDirectoryCandidate[], taxo
       // Preserve genuinely different parents with identical breadcrumbs.
       // Different small subsections still fold under their common heading.
       const original=originalSection(candidate);
-      const boundary=(parents.get(original)?.size ?? 0)>1 ? JSON.stringify([original,candidate.officialParent]) : candidate.officialBoundary;
+      // A short subsection is folded into its actual ancestor. Repeated
+      // labels in another branch of the same book do not imply ancestry.
+      const depth=displayPath[1]==="Specialized applications" ? 0 : 1;
+      const ancestor=displayPath.length===3 && !candidate.officialLibrary ? candidate.officialAncestors?.[depth] : undefined;
+      const boundary=(parents.get(original)?.size ?? 0)>1 ? JSON.stringify([original,candidate.officialParent]) :
+        JSON.stringify([candidate.officialBoundary,ancestor]);
       const members=group.get(boundary) ?? [];
       members.push(assignment);
       group.set(boundary,members);

@@ -51,6 +51,7 @@ test("original directory indexes are data, preserve vendor ordering and disambig
   assert.equal(entries.size,4);
   const add=entries.get("Docs/Manual.zip/DS_HTML5/Content/SM/Add.htm")!;
   assert.deepEqual(add.path,["Batch Management"]);assert.equal(add.order,2);
+  assert.deepEqual(add.ancestors,["0"]);
   assert.deepEqual(entries.get("SampleManagerDevDocs/Content/VGL/Data Types.html")?.path,["Lists & Sets"]);
 });
 
@@ -673,6 +674,9 @@ test("interleaved subjects do not pull the end of a long section into its first 
   const plan=wikiCatalog(store,{}).byId.get("topic-a")!;
   assert.deepEqual(plan.sources.map(s=>s.id),["a","b"]);
   assert.equal(plan.previousTopics,undefined);
+  store.db.exec("UPDATE knowledge_product_documents SET version='21.1' WHERE id='b'");
+  write("b",{...chapter,book:"21.1 Docs/User/DS_HTML5",order:15});
+  assert.deepEqual(wikiCatalog(store,{}).byId.get("topic-a")!.sources.map(s=>s.id),["a","b"]);
 });
 
 test("outline write invalidates existing navigation, retains manual work and verifies every cited family",async t=>{
@@ -772,6 +776,10 @@ test("a short guide reads as one chapter list while large sections retain their 
   const short=classifyWikiDirectory(candidates.slice(0,12));
   assert.deepEqual(short.get("id0")!.displayPath,["SampleManager","Dynamic Data","Batch Management"]);
   assert.equal(short.get("id0")!.directoryContext,"Section 0");
+  const repeated=classifyWikiDirectory(candidates.slice(0,3).map((item,i)=>({...item,officialBoundary:"book",
+    officialParent:"parent"+i,officialAncestors:["root",i===2?"different":"same","parent"+i]})));
+  assert.deepEqual(repeated.get("id0")!.displayPath,repeated.get("id1")!.displayPath);
+  assert.notDeepEqual(repeated.get("id0")!.displayPath,repeated.get("id2")!.displayPath);
   const large=classifyWikiDirectory(candidates);
   assert.deepEqual(large.get("id0")!.displayPath,candidates[0].officialPath);
 });

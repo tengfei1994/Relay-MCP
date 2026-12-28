@@ -179,8 +179,9 @@ export function groupOutlinePlans(
       const next=slots[index+1]?.[1][0];
       const end=next ? positions.get(next)!.order : Infinity;
       const batch=protectedChapters.has(slotKey) || !next ? plansInSlot : plansInSlot.filter(plan=>{
-        const latest=latestEdition(plan.sources);
-        if (!plan.sources.some(s=>s.version===latest && entries.get(s.id)!.order>=end)) return true;
+        const latest=new Map<string,string>();
+        for (const s of plan.sources) if (versions.compare(s.version,latest.get(s.member) ?? "")>0) latest.set(s.member,s.version);
+        if (!plan.sources.some(s=>s.version===latest.get(s.member) && entries.get(s.id)!.order>=end)) return true;
         plan.outlinePath=path;
         plan.sources=orderedSources([plan],entries);
         return false;

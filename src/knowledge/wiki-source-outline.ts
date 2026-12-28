@@ -9,6 +9,7 @@ export interface SourceOutline {
   archive?: string;
   library: string;
   parent: string;
+  ancestors?: string[];
   path: string[];
   order: number;
 }
@@ -202,7 +203,8 @@ export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>
       const seen=new Set<string>();
       const found:[string,SourceOutline][]=[];
       let unresolved=false;
-      function walk(id:string,path:string[],parent?:string) {
+      function walk(id:string,path:string[],ancestors:string[]) {
+        const parent=ancestors.at(-1);
         const node=nodes.get(id);
         if (!node || seen.has(id) || path.length>=24) throw Error("Invalid TOC hierarchy");
         seen.add(id);
@@ -213,12 +215,12 @@ export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>
         if (node.url) {
           const key=localPath(book,node.url);
           if (key===null) unresolved=true;
-          if (key) found.push([key,{archive,book,library,parent:owns?id:parent!,path:owns?branch:path,order:seen.size}]);
+          if (key) found.push([key,{archive,book,library,parent:owns?id:parent!,ancestors:owns?[...ancestors,id]:ancestors,path:owns?branch:path,order:seen.size}]);
         }
         if (!node.url && !node.children.length) unresolved=true;
-        for (const child of node.children) walk(child,branch,id);
+        for (const child of node.children) walk(child,branch,[...ancestors,id]);
       }
-      roots.forEach(root=>walk(root,[]));
+      roots.forEach(root=>walk(root,[],[]));
       if (seen.size!==nodes.size) throw Error("Unreachable TOC nodes");
       // A broken URL must not be interpreted as an intentional removal.
       if (!found.length) warn("No supported help links in "+folder+"; preserving unlisted mappings");

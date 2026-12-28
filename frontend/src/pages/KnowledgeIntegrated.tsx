@@ -1,7 +1,7 @@
 import { LazyKnowledgeMarkup as KnowledgeMarkup } from "../components/LazyKnowledgeMarkup";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, NavLink, useLocation, useSearchParams } from "react-router-dom";
-import { CheckCircle2, Plus, Library, ChevronLeft, ChevronRight, FileText, GitCompare, History, Boxes, Network, Pencil, RefreshCw, ServerCog, ShieldAlert, Workflow, BookOpen } from "lucide-react";
+import { CheckCircle2, Plus, Library, ChevronLeft, ChevronRight, FileText, GitCompare, History, Boxes, Pencil, RefreshCw, ServerCog, ShieldAlert, Workflow, BookOpen } from "lucide-react";
 import { api } from "../api/client";
 import { useAuth } from "../App";
 import { Badge, cardClass, formatDate, inputClass, StatePanel, StatusBadge } from "../components/KnowledgePrimitives";
@@ -10,6 +10,7 @@ import { ProviderSettings } from "../components/knowledge/ProviderSettings";
 import { StandardPage } from "../components/knowledge/KnowledgeFrame";
 import { knowledgeItemScope, legacyKnowledgeRedirect, withKnowledgeScope, type KnowledgeScope } from "../knowledge/integrated-search";
 import { type WikiDirectoryPage } from "../knowledge/wiki-directory";
+import { WikiTopicReader, IllustratedSection, type ReadingArticle, type WikiFigure } from "../components/knowledge/WikiTopicReader";
 import { mergeWikiPageSources, type WikiPageSource } from "../knowledge/wiki-citations";
 import { DirectorySearch } from "../components/DirectorySearch";
 import "./wiki.css";
@@ -28,6 +29,7 @@ type JsonRecord = {
   currentSessionScope: { projectId: string | number; environment: string; sampleManagerVersion: string; solution: string; module: string };
   reviewerId: string; action: string; reason: string;
   pageKey: string; title: string; body: string; productVersion: string; currentRevision: number; publishedAt: string; deprecatedAt: string;
+  figures?: WikiFigure[];
   citations: JsonRecord[]; documentId: string; chunkIds: string[]; sourceLocator: string; sourceSha256: string;
   revision: number; authorId: string; changeReason: string;
   documents: JsonRecord[]; parseStatus: string; attempt_count: number; failure_code: string; updated_at: string; product_version: string; solution: string; module: string; failure_message: string;
@@ -278,6 +280,8 @@ type WikiNavigationLevel = {
   path: string[];
   nodes: WikiNavigationNode[];
   pages: JsonRecord[];
+  articles: ReadingArticle[];
+  readerRequested?: boolean;
   total: number;
   descendantTotal: number;
   versions: string[];
@@ -297,7 +301,7 @@ function WikiOutlinePage({ page, selectedId, onOpen, showContext }: {
   page: WikiDirectoryPage; selectedId?: string; onOpen: (page: WikiDirectoryPage) => void; showContext?: boolean;
 }) {
   const selected = isWikiPageSelected(page, selectedId);
-  const context = text(page.directoryContext, text(page.directoryPath));
+  const context = text(page.directoryPath) || text(page.directoryContext);
   const status = text(page.status, "draft");
   const label = wikiPageLabel(page);
   return <button type="button" aria-current={selected ? "page" : undefined} onClick={() => onOpen(page)}
@@ -307,7 +311,7 @@ function WikiOutlinePage({ page, selectedId, onOpen, showContext }: {
       <span className="wiki-tree-label">{label}</span>
       {showContext && context && <span className="wiki-tree-context">{context}</span>}
     </span>
-    <span className="wiki-tree-status" data-status={status}>{status}</span>
+    {status !== "published" && <span className="wiki-tree-status" data-status={status}>{status}</span>}
   </button>;
 }
 
@@ -317,10 +321,10 @@ type OutlineActions = {
   onMore: (path: string) => void;
 };
 
-function MoreArticles({ level, onMore }: { level: WikiNavigationLevel; onMore: (path: string) => void }) {
+function MoreArticles({ level, onMore, reading }: { level: WikiNavigationLevel; onMore: (path: string) => void; reading?: boolean }) {
   if (level.pages.length >= level.total) return null;
   return <button type="button" className="wiki-more" disabled={level.loading} onClick={() => onMore(level.path.join("/"))}>
-    {level.loading ? "Loading…" : "Show more articles"}
+    {level.loading ? "Loading…" : reading ? `Continue reading · ${level.articles.length} of ${level.total}` : "Show more articles"}
   </button>;
 }
 
@@ -476,7 +480,9 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
     if (view === "differences") return section.kind === "difference";
     return section.kind === "common" || section.kind === "difference" || section.kind === "version" && (!selectedVersion || section.productVersion === selectedVersion);
   });
-  const headings = visible.length > 0 ? visible.flatMap((section) => markdownHeadings(section.body)) : markdownHeadings(text(page.body));
+  const headings = sections.length
+    ? visible.map((section, index) => ({ id: "wiki-section-" + text(section.id, section.kind + "-" + index), title: section.title, level: 1 }))
+    : markdownHeadings(text(page.body)).map(heading => ({ ...heading, id: "knowledge-content-" + heading.id }));
   const revisionRows = [...revisions];
   if (currentRevision > 0 && !revisionRows.some((revision) => Number(revision.revision) === currentRevision)) {
     revisionRows.push(asRecord({ id: `current-${text(page.id)}`, revision: currentRevision, title: page.title, body: page.body, changeReason: "Current page", createdAt: page.updatedAt }));
@@ -492,13 +498,9 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
   return <section className="wiki-detail-card overflow-hidden" aria-labelledby="wiki-detail-title">
     <div className="flex flex-wrap items-start justify-between gap-4">
       <div className="min-w-0">
-        <p className="wiki-reader-path">{text(page.solution, "Knowledge")} / {text(page.module, "General")}</p>
+        {directoryLabels.length > 0 && <p className="wiki-reader-path">{directoryLabels.join(" / ")}</p>}
         <h2 id="wiki-detail-title" className="mt-1 text-xl font-semibold text-fg">{text(page.title, text(page.pageKey, "Wiki page"))}</h2>
-        <p className="mt-1 text-xs text-muted">{text(page.pageKey)} · page revision r{currentRevision || "—"} · {text(page.generationStatus, text(page.status, "unknown"))}</p>
-        {directoryLabels.length > 0 && <div className="wiki-detail-path" aria-label="Knowledge graph path">
-          <Network size={13} aria-hidden="true" />
-          {directoryLabels.map((label, index) => <span key={`${label}-${index}`} className="contents"><span className="wiki-detail-path-segment">{label}</span>{index < directoryLabels.length - 1 && <span className="wiki-detail-path-separator" aria-hidden="true">/</span>}</span>)}
-        </div>}
+        {isAdmin && <p className="mt-1 text-xs text-muted">{text(page.pageKey)} · page revision r{currentRevision || "—"}</p>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {isAdmin && page.status !== "deprecated" && <button className={btnGhost} onClick={() => { setEditBody({ title: text(page.title), body: text(page.body) }); setEditReason(""); setEditError(""); setEditOpen(true); }}><Pencil size={13} /> Edit</button>}
@@ -508,28 +510,28 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
         <StatusBadge value={text(page.status, "draft")} />
       </div>
     </div>
-    <div className="wiki-reader-filters">
+    {sections.length > 0 && <div className="wiki-reader-filters">
       <button className={view === "all" ? btn : btnGhost} onClick={() => setView("all")}>All sections</button>
       <button className={view === "common" ? btn : btnGhost} onClick={() => setView("common")}>Common</button>
-      <button className={view === "differences" ? btn : btnGhost} onClick={() => setView("differences")}>Differences</button>
+      {sections.some(section => section.kind === "difference") && <button className={view === "differences" ? btn : btnGhost} onClick={() => setView("differences")}>Differences</button>}
       {versions.length > 0 && <label className="ml-auto flex items-center gap-2 text-xs text-muted"><span>Product version</span><select className={inputClass} value={selectedVersion} onChange={(event) => setVersion(event.target.value)}><option value="">All versions</option>{versions.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>}
-    </div>
-    <div className="wiki-reader-body">
+    </div>}
+    <div className="wiki-reader-body" data-contents={headings.length > 1}>
       <div className="wiki-article-column min-w-0">
         {visible.length > 0 ? <div className="space-y-8">{visible.map((section, index) => {
-          const sectionHeadings = markdownHeadings(section.body);
           return <article key={text(section.id, `${section.kind}-${index}`)} id={`wiki-section-${text(section.id, `${section.kind}-${index}`)}`} className="scroll-mt-6">
             <div className="flex flex-wrap items-center gap-2"><h3 className="text-base font-semibold text-fg">{section.title}</h3>{section.kind === "version" && <Badge tone="blue">{section.productVersion}</Badge>}{section.kind === "difference" && <Badge tone="amber">Difference</Badge>}</div>
-            <div className="mt-2"><KnowledgeMarkup source={section.body} wikiScope={scope} wikiPageKey={text(page.pageKey)} /></div>
-            {sectionHeadings.length > 0 && <div className="sr-only">{sectionHeadings.length} headings</div>}
+            <div className="mt-2"><IllustratedSection section={section} version={selectedVersion} scope={scope} pageKey={text(page.pageKey)} /></div>
           </article>;
-        })}</div> : <div className="rounded-md border border-white/10 p-4 text-sm text-muted">No sections are available for this view. Showing the rendered page body instead.</div>}
-        {visible.length === 0 && <div className="mt-4 rounded-md border border-white/10 bg-black/20 p-4"><KnowledgeMarkup source={text(page.body)} wikiScope={scope} wikiPageKey={text(page.pageKey)} /></div>}
+        })}</div> : sections.length ? <p className="text-sm text-muted">No sections are available for this view.</p>
+          : <KnowledgeMarkup source={text(page.body)} wikiScope={scope} wikiPageKey={text(page.pageKey)} />}
       </div>
-      <aside className="wiki-reader-aside lg:sticky lg:top-5 lg:self-start" aria-label="On this page">
+      {headings.length > 1 && <aside className="wiki-reader-aside lg:sticky lg:top-5 lg:self-start" aria-label="On this page">
         <p className="text-xs font-medium text-muted">On this page</p>
-        {headings.length > 0 ? <nav className="mt-2 space-y-1 border-l border-white/10 pl-3">{headings.map((heading, index) => <a key={`${heading.id}-${index}`} href={`#knowledge-content-${heading.id}`} className="block text-xs text-subtle hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-mint" style={{ paddingLeft: `${Math.max(0, heading.level - 1) * 8}px` }}>{heading.title}</a>)}</nav> : <p className="mt-2 text-xs text-muted">No headings in this view.</p>}
-      </aside>
+        <nav className="mt-2 space-y-1">{headings.map((heading, index) => <a key={heading.id + index} href={"#" + heading.id}
+          className="block text-xs text-subtle hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-mint"
+          style={{ paddingLeft: Math.max(0, heading.level - 1) * 8 }}>{heading.title}</a>)}</nav>
+      </aside>}
     </div>
     {pageSources.length > 0 && <div className="mt-6 border-t border-white/10 pt-4">
       <h3 className="text-sm font-medium text-fg">Page sources</h3>
@@ -569,6 +571,7 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
       >
         <Field label="Title" required><Input value={editBody.title} onChange={(event) => setEditBody({ ...editBody, title: event.target.value })} placeholder="Title" required /></Field>
         <Field label="Body" required><Textarea rows={10} value={editBody.body} onChange={(event) => setEditBody({ ...editBody, body: event.target.value })} placeholder="Body" required /></Field>
+        {sections.some(section => section.figures?.length) && <p className="text-xs text-muted">Keep the section headings to retain figures in unchanged sections. Rewriting the outline saves plain Markdown. You can restore the illustrated revision from page history.</p>}
         <Field label="Audit reason" required><Input value={editReason} onChange={(event) => setEditReason(event.target.value)} placeholder="Describe why this page is being updated" required /></Field>
         {editError && <p role="alert" className="text-sm text-coral">{editError}</p>}
       </form>
@@ -661,12 +664,12 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
   // Expanding one branch must not discard a sibling's pending response.
   const requests = useRef(new Map<string, symbol>());
 
-  const loadLevel = async (path = "", reset = false, previous?: WikiNavigationLevel) => {
+  const loadLevel = async (path = "", reset = false, previous?: WikiNavigationLevel, readTopic = path === selectedTopic) => {
     if (reset) requests.current.clear();
     const id = Symbol();
     requests.current.set(path, id);
     const loadingLevel: WikiNavigationLevel = {
-      path: path.split("/").filter(Boolean), nodes: [], pages: [], total: 0, descendantTotal: 0, versions: [], limit: 50, offset: 0,
+      path: path.split("/").filter(Boolean), nodes: [], pages: [], articles: [], total: 0, descendantTotal: 0, versions: [], limit: 50, offset: 0,
       search: Boolean(filters.search.trim()), loading: true,
     };
     if (reset) {
@@ -678,6 +681,7 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
     try {
       const response = asRecord(await api.knowledgeWikiNavigation({
         ...scope, path: path || undefined, search: filters.search.trim() || undefined, status: filters.status || undefined,
+        view: readTopic && path && !filters.search.trim() ? "reader" : undefined,
         productVersion: filters.version || undefined, limit: 50, offset: previous?.pages.length ?? 0,
       }));
       const value: WikiNavigationLevel = {
@@ -687,6 +691,8 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
           label: text(node.label, "Topic"), count: Number(node.count ?? 0), pageCount: Number(node.pageCount ?? 0), hasChildren: Boolean(node.hasChildren),
         })).filter((node) => node.key),
         pages: [...(previous?.pages ?? []), ...records(response.pages)],
+        articles: [...(previous?.articles ?? []), ...records(response.articles)],
+        readerRequested: readTopic,
         total: Number(response.total ?? 0),
         descendantTotal: Number(response.descendantTotal ?? response.total ?? 0),
         versions: strings(response.versions),
@@ -696,7 +702,7 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
       };
       if (id === requests.current.get(path)) setLevels((current) => new Map(current).set(path, value));
     } catch (err) {
-      if (id === requests.current.get(path)) setLevels((current) => new Map(current).set(path, { ...loadingLevel, loading: false, error: errText(err, "Unable to load Wiki outline") }));
+      if (id === requests.current.get(path)) setLevels((current) => new Map(current).set(path, { ...(previous ?? loadingLevel), loading: false, error: errText(err, "Unable to load Wiki outline") }));
     }
   };
 
@@ -707,10 +713,7 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
   useEffect(() => { void loadLevel("", true); }, [scope.projectId, scope.environment, filters.search, filters.status, filters.version]);
   useEffect(() => {
     if (!selectedTopic) return;
-    const parts = selectedTopic.split("/").filter(Boolean);
-    const paths = parts.map((_, i) => parts.slice(0, i + 1).join("/"));
-    setExpanded(current => new Set([...current, ...paths]));
-    for (const path of paths) if (!requests.current.has(path)) void loadLevel(path);
+    if (!requests.current.has(selectedTopic)) void loadLevel(selectedTopic);
   }, [selectedTopic, scope.projectId, scope.environment, filters.search, filters.status, filters.version]);
   useEffect(() => {
     let cancelled = false;
@@ -738,17 +741,23 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
     const id = text(item.id), key = text(item.pageKey);
     if (id) { next.set("wikiPage", id); next.delete("wikiKey"); }
     else if (key) { next.set("wikiKey", key); next.delete("wikiPage"); }
-    next.delete("wikiTopic");
+    if (text(item.directoryPath) !== selectedTopic) next.delete("wikiTopic");
     return next;
   });
   const closePage = () => setParams((current) => {
     const next = new URLSearchParams(current);
-    next.delete("wikiPage"); next.delete("wikiKey"); next.delete("wikiTopic");
+    next.delete("wikiPage"); next.delete("wikiKey");
+    if (!selectedPage && !selectedKey) next.delete("wikiTopic");
     return next;
   });
   const openTopic = (path: string) => {
-    setExpanded((current) => new Set(current).add(path));
-    if (!levels.has(path) || levels.get(path)?.error) void loadLevel(path);
+    setExpanded(current => {
+      const next = new Set(current);
+      if (levels.get(path)?.nodes.length) next.add(path);
+      else next.delete(path);
+      return next;
+    });
+    if (!levels.get(path)?.readerRequested || levels.get(path)?.error) void loadLevel(path, false, undefined, true);
     setParams((current) => {
       const next = new URLSearchParams(current);
       next.set("wikiTopic", path); next.delete("wikiPage"); next.delete("wikiKey");
@@ -776,7 +785,7 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
   }, [selectedPage, selectedKey, selectedTopic]);
   const onMore = (path: string) => {
     const level = levels.get(path);
-    if (level && !level.loading) void loadLevel(path, false, level);
+    if (level && !level.loading) void loadLevel(path, false, level, level.readerRequested);
   };
   const refreshOutline = () => {
     void loadLevel("", true);
@@ -804,7 +813,7 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
           <select aria-label="Filter by version" className={inputClass} value={filters.version} onChange={(event) => setFilters({ ...filters, version: event.target.value })}><option value="">All versions</option>{(root?.versions ?? []).map((version) => <option key={version} value={version}>{version}</option>)}</select>
         </div>
         <div className="wiki-directory-status">
-          <h2>Documentation outline</h2>
+          <h2>{filters.search.trim() ? "Search results" : "Topics"}</h2>
           {filters.search || filters.status || filters.version || searchInput
             ? <button type="button" onClick={() => { setSearchInput(""); setFilters({ search: "", status: "", version: "" }); }}>Clear filters</button>
             : expanded.size > 0 && <button type="button" onClick={() => setExpanded(new Set())}>Collapse all</button>}
@@ -864,7 +873,7 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
       </form>
     </Dialog>
     <section className="wiki-reading-panel" ref={reader} aria-label="Wiki article">
-      {reading && <button type="button" className="wiki-back" onClick={closePage}><ChevronLeft size={15} />Back to outline</button>}
+      {reading && <button type="button" className="wiki-back" onClick={closePage}><ChevronLeft size={15} />{selectedTopic && (selectedPage || selectedKey) ? "Back to topic" : "Back to outline"}</button>}
       {selectedPage || selectedKey
         ? page ? <WikiDetail key={wikiPageId(page)} page={page} scope={scope} isAdmin={isAdmin} onRefresh={async (updated) => {
             setPage(updated);
@@ -873,7 +882,12 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
             }
           }} />
           : <div className="wiki-directory-empty" role="status">{error || "Loading article…"}</div>
-        : <WikiTopicLanding path={selectedTopic} level={selectedTopic ? topicLevel : root} onMore={onMore} onOpenPage={openPage} onOpenTopic={openTopic} />}
+        : topicLevel?.articles.length ? <>
+          <WikiTopicReader articles={topicLevel.articles} path={selectedTopic} scope={scope} version={filters.version} onOpen={openPage}>
+            {topicLevel.error && <Err message={topicLevel.error} />}
+            <MoreArticles reading level={topicLevel} onMore={onMore} />
+          </WikiTopicReader>
+        </> : <WikiTopicLanding path={selectedTopic} level={selectedTopic ? topicLevel : root} onMore={onMore} onOpenPage={openPage} onOpenTopic={openTopic} />}
     </section>
   </div>;
 }

@@ -104,6 +104,18 @@ test("generated local Wiki shadows all engine pages citing its Product topic", a
   }
 });
 
+test("a synthesis only covers engine pages whose complete source set and scope match", async () => {
+  const combined = page("combined", { topicGroupId:"synthesis:reports", generationStatus:"succeeded", sourceRefs:["a","b"] });
+  const fragments = [
+    page("engine-wiki:one", {sourceRefs:["a"]}),
+    page("engine-wiki:two", {sourceRefs:["b"]}),
+    page("engine-wiki:other", {sourceRefs:["a","c"]}),
+    page("engine-wiki:prod", {sourceRefs:["a"], environment:"prod"}),
+  ];
+  const result = await active([combined],fragments,true).list({ actorId:7, projectId:"project-1" });
+  assert.deepEqual(result.items.map(i => i.id).sort(), ["combined","engine-wiki:other","engine-wiki:prod"]);
+});
+
 test("engine Wiki pages with shared sources remain distinct by upstream page key", async () => {
   const one = page("engine-wiki:one", { pageKey: "engine-wiki:one", sourceRefs: ["same-source"] });
   const two = page("engine-wiki:two", { pageKey: "engine-wiki:two", sourceRefs: ["same-source"] });

@@ -14,6 +14,7 @@ export interface WikiGenerationJobSummary extends IngestJob {
   total: number;
   percent: number;
   generated: number;
+  skipped: number;
   failures: number;
   updatedAt?: string;
   startedAt?: string;
@@ -46,6 +47,7 @@ export function normalizeWikiGenerationJob(row: Record<string, unknown>): WikiGe
     ...(Object.keys(result).length ? { result } : {}),
     controlState, triggerKind, processed, total, percent,
     generated: countResult(result.generatedTotal ?? result.generated), failures: countResult(result.failureTotal ?? result.failures),
+    skipped: Math.max(0, processed - countResult(result.generatedTotal ?? result.generated) - countResult(result.failureTotal ?? result.failures)),
     ...(row.updated_at ? { updatedAt: String(row.updated_at) } : {}),
     ...(row.started_at ? { startedAt: String(row.started_at) } : {}),
     ...(row.finished_at ? { finishedAt: String(row.finished_at) } : {}),

@@ -6,7 +6,8 @@ import type { KnowledgeStore } from "./store.js";
 import { readEngineControl, readEngineRuntime } from "./engine-config.js";
 import type { EngineModelBinding } from "./engine-model-gateway.js";
 import { importKnowledgeProductsAsync, type ProductDocumentImportOptions, type ProductDocumentImportReport } from "./knowledge-products.js";
-import { listWikiTopicGroups, WikiGenerationService } from "./wiki-generation.js";
+import { articleTarget, wikiCatalog } from "./wiki-plans.js";
+import { listWikiTopicGenerationStatuses, WikiGenerationService } from "./wiki-generation.js";
 import { ingestArtifactSet, type ArtifactIngestReport } from "./artifact-ingest.js";
 import { BackfillUnavailable, executeImageBackfill, IMAGE_BACKFILL_KIND } from "./product-image-backfill.js";
 
@@ -124,7 +125,9 @@ function wikiJobScopeMatches(payload: Record<string, unknown>, input: { projectI
  * written topic-level generation state.
  */
 export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { topicGroupIds?: string[]; projectId?: string; environment?: string; triggerId?: string; triggerKind?: "manual" | "automatic" }): WikiGenerationEnqueueResult {
-  const requested = [...new Set(input.topicGroupIds ?? listWikiTopicGroups(store, input).map(group => group.topicGroupId).filter(Boolean))].sort();
+  const catalog = wikiCatalog(store, input);
+  const canonical = (id: string) => catalog.byId.get(id)?.topicGroupId ?? id;
+  const requested = [...new Set(input.topicGroupIds?.map(canonical) ?? catalog.plans.map(plan => plan.topicGroupId))].sort();
   if (!requested.length) return { queuedTopicGroupIds: [], skippedTopicGroupIds: [] };
   const triggerId = input.triggerId ?? randomUUID();
   const triggerKind = input.triggerKind ?? (triggerId.startsWith("manual-") ? "manual" : "automatic");
@@ -135,7 +138,7 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
       const payload = parseJobJson(row.payload_json);
       if (!wikiJobScopeMatches(payload, input)) continue;
       const ids = Array.isArray(payload.topicGroupIds) ? payload.topicGroupIds.map(value => String(value)).filter(Boolean) : [];
-      for (const topicGroupId of ids) if (!coveredBy.has(topicGroupId)) coveredBy.set(topicGroupId, String(row.id));
+      for (const topicGroupId of ids.map(canonical)) if (!coveredBy.has(topicGroupId)) coveredBy.set(topicGroupId, String(row.id));
     }
     const pending = requested.filter(topicGroupId => !coveredBy.has(topicGroupId));
     const skipped = requested.filter(topicGroupId => coveredBy.has(topicGroupId));
@@ -167,47 +170,21 @@ export function enqueueWikiGeneration(store: KnowledgeStore, input: { topicGroup
 }
 
 export function ensureWikiGeneration(store: KnowledgeStore, input: { projectId?: string; environment?: string; retryFailed?: boolean } = {}): IngestJob | undefined {
-  const groups = listWikiTopicGroups(store, input).map(group => group.topicGroupId);
-  const retryFailed = input.retryFailed === true;
-  const scopeProjectId = input.projectId ?? "";
-  const scopeEnvironment = input.environment ?? "";
-  const states = new Map(groups.map(topicGroupId => {
-    const row = store.db.prepare("SELECT status,updated_at FROM knowledge_wiki_generation_state WHERE project_id=? AND environment=? AND topic_group_id=?").get(input.projectId ?? "", input.environment ?? "", topicGroupId) as { status?: string; updated_at?: string } | undefined;
-    return [topicGroupId, row] as const;
-  }));
-  const statePending = groups.filter(topicGroupId => {
-    const row = states.get(topicGroupId);
-    return !row || (retryFailed && row.status === "failed");
-  });
-  // A restart must respect a paused durable job. Without this check the
-  // bootstrap retry would enqueue a second automatic job for the same topic
-  // groups, making a manual pause appear ineffective after a Web reload.
-  const coveredByDurableJob = new Set<string>();
-  let existingJob: Record<string, unknown> | undefined;
-  const durableJobs = store.db.prepare("SELECT * FROM knowledge_ingest_jobs WHERE kind='wiki_generation' AND status IN ('queued','running') ORDER BY updated_at DESC").all() as Array<Record<string, unknown>>;
-  for (const row of durableJobs) {
-    let payload: Record<string, unknown>;
-    try { payload = JSON.parse(String(row.payload_json ?? "{}")) as Record<string, unknown>; } catch { continue; }
-    if (String(payload.projectId ?? "") !== scopeProjectId || String(payload.environment ?? "") !== scopeEnvironment) continue;
-    const topicGroupIds = Array.isArray(payload.topicGroupIds) ? payload.topicGroupIds.map(value => String(value)).filter(Boolean) : [];
-    if (!topicGroupIds.length) continue;
-    topicGroupIds.forEach(topicGroupId => coveredByDurableJob.add(topicGroupId));
-    existingJob ??= row;
+  const topics = listWikiTopicGenerationStatuses(store, input);
+  // Do not turn an upgrade into an automatic rewrite of the existing library.
+  // The administrator can start migration explicitly from Wiki generation.
+  const pending = topics.filter(topic => !topic.migrationPending && !topic.protected &&
+    (topic.generationStatus === "not_started" || (topic.generationStatus === "succeeded" && topic.needsUpdate)
+      || (input.retryFailed && topic.generationStatus === "failed")));
+  if (!pending.length) {
+    const running = topics.find(topic => topic.jobId);
+    if (!running?.jobId) return;
+    const row = store.db.prepare("SELECT * FROM knowledge_ingest_jobs WHERE id=?").get(running.jobId) as Record<string, unknown>;
+    return wikiJobFromRow(row, running.triggerKind ?? "automatic");
   }
-  const pending = statePending.filter(topicGroupId => !coveredByDurableJob.has(topicGroupId));
-  if (!pending.length && existingJob) {
-    return {
-      id: String(existingJob.id), kind: "wiki_generation", status: String(existingJob.status),
-      triggerKind: String(existingJob.trigger_kind ?? "automatic"), controlState: String(existingJob.control_state ?? "active"),
-      ...(existingJob.result_json ? { result: JSON.parse(String(existingJob.result_json)) } : {}),
-      ...(existingJob.error ? { error: String(existingJob.error) } : {}),
-    };
-  }
-  const retryFingerprint = pending.map(topicGroupId => {
-    const row = states.get(topicGroupId);
-    return [topicGroupId, row?.status ?? "missing", row?.updated_at ?? ""];
-  });
-  return enqueueWikiGeneration(store, { topicGroupIds: pending, projectId: input.projectId, environment: input.environment, triggerId: retryFailed ? `bootstrap-retry-${createHash("sha256").update(JSON.stringify(retryFingerprint)).digest("hex").slice(0, 16)}` : "bootstrap", triggerKind: "automatic" });
+  const triggerId = "bootstrap-" + createHash("sha256").update(JSON.stringify(pending.map(topic =>
+    [topic.topicGroupId, topic.currentFingerprint, topic.updatedAt]))).digest("hex").slice(0, 24);
+  return enqueueWikiGeneration(store, { ...input, topicGroupIds: pending.map(topic => topic.topicGroupId), triggerId, triggerKind: "automatic" });
 }
 export function enqueueArtifactImport(store: KnowledgeStore, options: { source: string; kind?: string; name: string; version?: string; solution?: string; storageUri?: string }): IngestJob {
   const id = randomUUID(); const now = new Date().toISOString(); store.db.prepare("INSERT INTO knowledge_ingest_jobs(id,kind,payload_json,status,available_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?)").run(id, "artifact_set", JSON.stringify(options), "queued", now, now, now); scheduleIngestJobs(store); return { id, kind: "artifact_set", status: "queued" };
@@ -225,7 +202,16 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
   try {
     if (row.kind === IMAGE_BACKFILL_KIND) {
       try {
-        await executeImageBackfill(store, id, String(row.payload_json), assertOwner);
+        const applied = await executeImageBackfill(store, id, String(row.payload_json), assertOwner);
+        if (applied.size) {
+          const target = articleTarget(store, {});
+          const topicGroupIds = wikiCatalog(store, {}).plans.filter(plan => {
+            if (!plan.sources.some(source => applied.has(source.id))) return false;
+            const page = target(plan.topicGroupId);
+            return page?.planned && !page.protected;
+          }).map(plan => plan.topicGroupId);
+          if (topicGroupIds.length) enqueueWikiGeneration(store, { topicGroupIds, triggerId: id, triggerKind: "automatic" });
+        }
       } catch (error) {
         // Filesystem errors can contain the private source path.
         throw new Error(error instanceof BackfillUnavailable ? error.message : "Cannot process the original source. Check access and archive integrity, then scan again.");
@@ -299,7 +285,8 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
       for (const topicGroupId of batch) {
         assertOwner();
         try {
-          generated.push(await new WikiGenerationService(store).generate({ topicGroupId, projectId: payload.projectId, environment: payload.environment }));
+          const result = await new WikiGenerationService(store).generate({ topicGroupId, projectId: payload.projectId, environment: payload.environment, assertOwner });
+          if (!result.skipped) generated.push(result);
         } catch (error) {
           failures.push({ topicGroupId, error: error instanceof Error ? error.message : String(error) });
         }
@@ -321,7 +308,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         store.db.prepare("UPDATE knowledge_ingest_jobs SET status='queued',payload_json=?,result_json=?,error=NULL,finished_at=NULL,available_at=?,updated_at=? WHERE id=? AND status='running' AND owner_token=?").run(JSON.stringify(nextPayload), JSON.stringify(summary), new Date().toISOString(), new Date().toISOString(), id, ownerToken);
         return ingestJobSnapshot(store, id);
       }
-      const status = failures.length ? "failed" : "succeeded", error = failures.length ? `${failures.length} Wiki topic generation(s) failed` : null, finished = new Date().toISOString();
+      const status = failureTotal ? "failed" : "succeeded", error = failureTotal ? `${failureTotal} Wiki topic generation(s) failed` : null, finished = new Date().toISOString();
       store.db.prepare("UPDATE knowledge_ingest_jobs SET status=?,error=?,result_json=?,finished_at=?,updated_at=? WHERE id=? AND status='running' AND owner_token=?").run(status, error, JSON.stringify(summary), finished, finished, id, ownerToken);
       return ingestJobSnapshot(store, id);
     }
@@ -347,13 +334,13 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
           classify.run(documentId, options.classification, "Classified at import", new Date().toISOString());
         }
       })();
-      const groups = documentIds.length
-        ? (store.db.prepare(`SELECT DISTINCT COALESCE(NULLIF(p.topic_group_id,''),b.topic_id,'family:' || p.document_family_id) AS topic_group_id
-          FROM knowledge_product_documents p LEFT JOIN knowledge_product_document_bindings b ON b.document_id=p.id
-          WHERE p.id IN (${documentIds.map(() => "?").join(",")})`).all(...documentIds) as Array<{ topic_group_id?: string }>).map(row => row.topic_group_id).filter((value): value is string => Boolean(value))
-        : [];
-      if (options.classification === "product") enqueueWikiGeneration(store, { topicGroupIds: groups, triggerId: (result as ProductDocumentImportReport).runId, triggerKind: "automatic" });
-      else if (options.classification === "project" && options.sourceProjectId) enqueueWikiGeneration(store, { topicGroupIds: groups, projectId: options.sourceProjectId, triggerId: (result as ProductDocumentImportReport).runId, triggerKind: "automatic" });
+      if (documentIds.length && (options.classification === "product" || options.classification === "project")) {
+        const projectId = options.classification === "project" ? options.sourceProjectId : undefined;
+        const imported = new Set(documentIds);
+        const topicGroupIds = wikiCatalog(store, { projectId }).plans
+          .filter(plan => plan.sources.some(source => imported.has(source.id))).map(plan => plan.topicGroupId);
+        enqueueWikiGeneration(store, { topicGroupIds, projectId, triggerId: (result as ProductDocumentImportReport).runId, triggerKind: "automatic" });
+      }
     }
     const resultStatus = kind.kind === "artifact_set" ? "succeeded" : (result as ProductDocumentImportReport).status;
     // Item detail already lives in the import tables. Do not return tens of

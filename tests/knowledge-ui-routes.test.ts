@@ -149,7 +149,8 @@ test("Wiki generation UI exposes normalized progress and job-scoped pause/resume
   assert.match(generation, /PageTabs section="operations"/);
   assert.doesNotMatch(wiki, /knowledgeWikiGeneration\(/);
   assert.doesNotMatch(wiki, /pausedGeneration/);
-  assert.match(wiki, /Documentation outline/);
+  assert.match(wiki, /Wiki topic outline/);
+  assert.match(wiki, /WikiTopicReader/);
   assert.match(wiki, /knowledgeWikiNavigation/);
   assert.match(navigationText(), /label: "Wiki generation"[\s\S]*adminOnly: true/);
   assert.match(generation, /const isAdmin = Boolean\(user\?\.isAdmin\)/);

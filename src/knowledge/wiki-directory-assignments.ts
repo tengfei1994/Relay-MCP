@@ -1,10 +1,9 @@
 import type { KnowledgeStore } from "./store.js";
 import { canonicalWikiRows } from "./wiki-identity.js";
-import { isSourceHierarchyPath, buildWikiDirectoryPaths } from "./wiki-directory.js";
+import { buildWikiDirectoryPaths } from "./wiki-directory.js";
+import { readingPaths } from "./wiki-topics.js";
 
-export const WIKI_DIRECTORY_TAXONOMY_VERSION = 2;
-export const TOPIC_FAMILY_LABEL = "Topic families";
-export const OTHER_TOPICS_LABEL = "Other topics";
+export const WIKI_DIRECTORY_TAXONOMY_VERSION = 3;
 
 export interface WikiDirectoryScope {
   projectId?: string;
@@ -85,13 +84,6 @@ function withoutTitle(path: string[], title: string): string[] {
   return normalized(path[path.length - 1]) === normalized(title) ? path.slice(0, -1) : path;
 }
 
-function rawFamilyKey(candidate: WikiDirectoryCandidate): string | undefined {
-  const base = withoutTitle(splitPath(candidate.rawPath), candidate.title);
-  const root = cleanLabel(base[0]);
-  const family = cleanLabel(base[1]);
-  return root && family ? `${normalized(root)}\u0000${normalized(family)}` : undefined;
-}
-
 function scopeWhere(scope: WikiDirectoryScope): { sql: string; params: Array<string | null> } {
   const projectId = text(scope.projectId), environment = text(scope.environment);
   if (!projectId) return { sql: "p.project_id IS NULL AND p.environment IS NULL", params: [] };
@@ -103,7 +95,7 @@ function scopeWhere(scope: WikiDirectoryScope): { sql: string; params: Array<str
 
 function loadCanonicalRows(store: KnowledgeStore, scope: WikiDirectoryScope): Row[] {
   const where = scopeWhere(scope);
-  const rows = store.db.prepare(`SELECT p.rowid AS __wiki_rowid,p.id,p.title,p.topic_group_id,p.source_refs_json,p.solution,p.module,p.directory_path,p.project_id,p.environment
+  const rows = store.db.prepare(`SELECT p.rowid AS __wiki_rowid,p.id,p.status,p.created_at,p.product_version,p.topic_id,p.title,p.topic_group_id,p.source_refs_json,p.solution,p.module,p.directory_path,p.project_id,p.environment
     FROM knowledge_wiki_pages p
     WHERE p.id NOT LIKE 'engine-wiki:%' AND ${where.sql}
     ORDER BY p.updated_at DESC,p.id`).all(...where.params) as Row[];
@@ -122,7 +114,7 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
   }));
   const missing = base.map((item, index) => item.rawPath ? undefined : index).filter((index): index is number => index !== undefined);
   const rebuild = rebuildSourcePaths
-    ? base.map((item, index) => item.sourceRefs.length ? index : undefined).filter((index): index is number => index !== undefined)
+    ? base.map((item, index) => item.sourceRefs.length || !item.rawPath ? index : undefined).filter((index): index is number => index !== undefined)
     : missing;
   if (rebuild.length) {
     const paths = buildWikiDirectoryPaths(store, rebuild.map((index) => ({
@@ -148,49 +140,32 @@ function scopeKey(scope: WikiDirectoryScope): { projectId: string; environment: 
   return { projectId: scopeValue(scope.projectId), environment: scopeValue(scope.environment) };
 }
 
-/**
- * Convert source paths to stable user-facing folders. The family threshold is
- * evaluated across the complete scope, so the result never depends on the
- * current UI page or the order in which rows were loaded.
- */
+/** Preserve source provenance separately from the short, shared reading path. */
 export function classifyWikiDirectory(candidates: WikiDirectoryCandidate[], taxonomyVersion = WIKI_DIRECTORY_TAXONOMY_VERSION): Map<string, WikiDirectoryAssignment> {
-  const familyCounts = new Map<string, number>();
-  const prepared = candidates.map((candidate) => {
-    const sourcePath = splitPath(candidate.rawPath);
-    const base = withoutTitle(sourcePath, candidate.title);
-    const sourceHierarchy = isSourceHierarchyPath(sourcePath.join("/"));
-    const root = cleanLabel(base[0]) ?? OTHER_TOPICS_LABEL;
-    const family = cleanLabel(base[1]);
-    const familyKey = family ? `${normalized(root)}\u0000${normalized(family)}` : undefined;
-    if (familyKey) familyCounts.set(familyKey, (familyCounts.get(familyKey) ?? 0) + 1);
-    return { candidate, sourcePath, base, sourceHierarchy, root, family, familyKey };
+  const prepared = candidates.map(candidate => {
+    const raw = splitPath(candidate.rawPath);
+    const base = raw.length ? withoutTitle(raw, cleanLabel(candidate.title) ?? candidate.title)
+      : [candidate.solution, candidate.module].map(cleanLabel).filter((item): item is string => Boolean(item));
+    return { raw, base, title: candidate.title };
   });
-  const assignments = new Map<string, WikiDirectoryAssignment>();
-  for (const item of prepared) {
-    const grouped = Boolean(item.familyKey && (familyCounts.get(item.familyKey!) ?? 0) >= 2);
-    const displayPath = item.sourceHierarchy
-      ? (item.base.length ? item.base : [item.root])
-      : item.root === OTHER_TOPICS_LABEL
-        ? [OTHER_TOPICS_LABEL]
-        : grouped
-          ? [item.root, TOPIC_FAMILY_LABEL, item.family!]
-          : [item.root, OTHER_TOPICS_LABEL];
-    const contextStart = grouped ? 2 : 1;
-    const directoryContext = item.sourceHierarchy ? undefined : item.base.slice(contextStart).join(" / ") || undefined;
-    assignments.set(item.candidate.identityKey, {
+  const paths = readingPaths(prepared);
+  return new Map(candidates.map((candidate, index) => {
+    const { raw, base } = prepared[index];
+    const displayPath = paths[index];
+    const context = base.filter(part => !displayPath.some(label => normalized(label) === normalized(part)));
+    return [candidate.identityKey, {
       scopeProjectId: "",
       scopeEnvironment: "",
-      identityKey: item.candidate.identityKey,
-      pageId: item.candidate.pageId,
-      topicGroupId: item.candidate.topicGroupId,
+      identityKey: candidate.identityKey,
+      pageId: candidate.pageId,
+      topicGroupId: candidate.topicGroupId,
       displayPath,
-      directoryContext,
-      rawPath: item.sourcePath.join("/"),
-      classificationSource: item.sourceHierarchy ? "source_hierarchy" : grouped ? "topic_family" : "other_topics",
+      directoryContext: context.join(" / ") || undefined,
+      rawPath: raw.join("/"),
+      classificationSource: !displayPath.length ? "article" : displayPath.length === 1 && base.length ? "product" : "reading_topic",
       taxonomyVersion,
-    });
-  }
-  return assignments;
+    }];
+  }));
 }
 
 function assignmentRow(store: KnowledgeStore, scope: WikiDirectoryScope, assignment: WikiDirectoryAssignment): WikiDirectoryAssignment {
@@ -253,53 +228,60 @@ export function backfillWikiDirectoryAssignments(store: KnowledgeStore, scope: W
 }
 
 export function ensureWikiDirectoryAssignments(store: KnowledgeStore, scope: WikiDirectoryScope = {}): WikiDirectoryRefreshResult {
-  const rows = loadCanonicalRows(store, scope);
-  const expected = new Set(candidatesFromRows(store, rows).map((candidate) => candidate.identityKey));
+  // A normal outline request should not materialize the entire catalog
+  // twice. Fall through to canonicalization for duplicates or stale rows.
+  const key = scopeKey(scope);
+  const where = scopeWhere(scope);
+  const { total, ready, stored } = store.db.prepare(`SELECT COUNT(*) AS total, COUNT(a.page_id) AS ready,
+      (SELECT COUNT(*) FROM knowledge_wiki_directory_assignments WHERE scope_project_id=? AND scope_environment=?) AS stored
+    FROM knowledge_wiki_pages p
+    LEFT JOIN knowledge_wiki_directory_assignments a
+      ON a.scope_project_id=? AND a.scope_environment=? AND a.page_id=p.id AND a.taxonomy_version=?
+    WHERE p.id NOT LIKE 'engine-wiki:%' AND ${where.sql}`).get(
+    key.projectId, key.environment, key.projectId, key.environment, WIKI_DIRECTORY_TAXONOMY_VERSION, ...where.params,
+  ) as { total: number; ready: number; stored: number };
+  if (total === ready && total === stored) return { total, written: 0, taxonomyVersion: WIKI_DIRECTORY_TAXONOMY_VERSION };
   const current = listWikiDirectoryAssignments(store, scope);
-  const missing = [...expected].some((identity) => !current.some((assignment) => assignment.identityKey === identity));
-  const stale = current.some((assignment) => assignment.taxonomyVersion !== WIKI_DIRECTORY_TAXONOMY_VERSION);
-  if (!missing && !stale) return { total: expected.size, written: 0, taxonomyVersion: WIKI_DIRECTORY_TAXONOMY_VERSION };
-  return backfillWikiDirectoryAssignments(store, scope);
+  const byIdentity = new Map(current.map(item => [item.identityKey, item]));
+  const rows = loadCanonicalRows(store, scope);
+  const complete = rows.length === current.length && rows.every(row => {
+    const assignment = byIdentity.get(identityFor(String(row.id), text(row.topic_group_id)));
+    return assignment?.pageId === row.id && assignment?.taxonomyVersion === WIKI_DIRECTORY_TAXONOMY_VERSION;
+  });
+  if (complete) return { total: rows.length, written: 0, taxonomyVersion: WIKI_DIRECTORY_TAXONOMY_VERSION };
+  return reconcileAssignments(store, scope, rows, current);
+}
+
+function reconcileAssignments(store: KnowledgeStore, scope: WikiDirectoryScope, rows: Row[], current: WikiDirectoryAssignment[], requested: string[] = []): WikiDirectoryRefreshResult {
+  const previous = new Map(current.map(item => [item.identityKey, item]));
+  const changed = new Set(requested);
+  // v2 already recorded normalized source paths. Re-use them on upgrade so
+  // the first reader doesn't have to traverse the full product graph again.
+  const inputs = rows.map(row => {
+    const saved = previous.get(identityFor(String(row.id), text(row.topic_group_id)));
+    if (!saved?.rawPath || saved.taxonomyVersion < 2 || saved.pageId !== row.id || changed.has(String(row.topic_group_id))) return row;
+    return { ...row, directory_path: saved.rawPath };
+  });
+  const assignments = classifyWikiDirectory(candidatesFromRows(store, inputs));
+  const affected = [...assignments.values()].filter(item => {
+    const old = previous.get(item.identityKey);
+    return !old || old.taxonomyVersion !== item.taxonomyVersion || old.pageId !== item.pageId ||
+      old.displayPath.join("/") !== item.displayPath.join("/") || old.directoryContext !== item.directoryContext ||
+      old.classificationSource !== item.classificationSource || old.rawPath !== item.rawPath;
+  });
+  const key = scopeKey(scope);
+  const written = store.db.transaction(() => {
+    const remove = store.db.prepare("DELETE FROM knowledge_wiki_directory_assignments WHERE scope_project_id=? AND scope_environment=? AND identity_key=?");
+    for (const saved of current) {
+      if (!assignments.has(saved.identityKey)) remove.run(key.projectId, key.environment, saved.identityKey);
+    }
+    return persistAssignments(store, scope, affected);
+  }).immediate();
+  return { total: assignments.size, written, taxonomyVersion: WIKI_DIRECTORY_TAXONOMY_VERSION };
 }
 
 export function refreshWikiDirectoryAssignments(store: KnowledgeStore, input: WikiDirectoryScope & { topicGroupIds?: string[] } = {}): WikiDirectoryRefreshResult {
-  const rows = loadCanonicalRows(store, input);
-  const taxonomyStale = listWikiDirectoryAssignments(store, input).some((assignment) => assignment.taxonomyVersion !== WIKI_DIRECTORY_TAXONOMY_VERSION);
-  const candidates = candidatesFromRows(store, rows, taxonomyStale);
-  const assignments = classifyWikiDirectory(candidates);
-  if (taxonomyStale) {
-    const key = scopeKey(input);
-    assignments.forEach((assignment) => { assignment.scopeProjectId = key.projectId; assignment.scopeEnvironment = key.environment; });
-    const written = persistAssignments(store, input, assignments.values());
-    return { total: assignments.size, written, taxonomyVersion: WIKI_DIRECTORY_TAXONOMY_VERSION };
-  }
-  const requested = new Set((input.topicGroupIds ?? []).map((value) => value.trim()).filter(Boolean));
-  if (!requested.size) {
-    const key = scopeKey(input);
-    assignments.forEach((assignment) => { assignment.scopeProjectId = key.projectId; assignment.scopeEnvironment = key.environment; });
-    const written = persistAssignments(store, input, assignments.values());
-    return { total: assignments.size, written, taxonomyVersion: WIKI_DIRECTORY_TAXONOMY_VERSION };
-  }
-  const affectedFamilyKeys = new Set<string>();
-  candidates.forEach((candidate) => {
-    if (!candidate.topicGroupId || !requested.has(candidate.topicGroupId)) return;
-    // Use the raw graph path to discover the affected family. A topic can be
-    // classified as Other topics while it is the only member, then become a
-    // Topic families entry when a later version arrives. Looking only at the
-    // current persisted display path would miss that singleton -> family
-    // transition and leave the sibling assignment stale.
-    const familyKey = rawFamilyKey(candidate);
-    if (familyKey) affectedFamilyKeys.add(familyKey);
-  });
-  const affected = [...assignments.values()].filter((assignment) => {
-    if (requested.has(assignment.topicGroupId ?? "")) return true;
-    const candidate = candidates.find((item) => item.identityKey === assignment.identityKey);
-    return Boolean(candidate && rawFamilyKey(candidate) && affectedFamilyKeys.has(rawFamilyKey(candidate)!));
-  });
-  const key = scopeKey(input);
-  affected.forEach((assignment) => { assignment.scopeProjectId = key.projectId; assignment.scopeEnvironment = key.environment; });
-  const written = persistAssignments(store, input, affected);
-  return { total: assignments.size, written, taxonomyVersion: WIKI_DIRECTORY_TAXONOMY_VERSION };
+  return reconcileAssignments(store, input, loadCanonicalRows(store, input), listWikiDirectoryAssignments(store, input), input.topicGroupIds);
 }
 
 export function assignmentsByPage(store: KnowledgeStore, scope: WikiDirectoryScope = {}): Map<string, WikiDirectoryAssignment> {

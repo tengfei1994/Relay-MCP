@@ -6,6 +6,9 @@ import type { KnowledgeStore } from "./store.js";
 import { canonicalWikiRow, canonicalWikiRows } from "./wiki-identity.js";
 import { buildWikiDirectoryPath, buildWikiDirectoryPaths } from "./wiki-directory.js";
 import { assignmentsByPage, refreshWikiDirectoryAssignments } from "./wiki-directory-assignments.js";
+import { readingOrder } from "./wiki-topics.js";
+import type { WikiFigure, FigurePlacement } from "./wiki-figures.js";
+import { articleTarget } from "./wiki-plans.js";
 export const WIKI_SECTION_KINDS = ["common", "version", "difference"] as const;
 export type WikiSectionKind = (typeof WIKI_SECTION_KINDS)[number];
 export interface WikiCitation {
@@ -27,6 +30,7 @@ export interface WikiSection {
   sortOrder: number;
   currentRevision: number;
   citations: WikiCitation[];
+  figures?: WikiFigure[];
 }
 
 export interface WikiGenerationInput {
@@ -43,6 +47,7 @@ export interface WikiGenerationInput {
   sections: Array<Omit<WikiSection, "id" | "currentRevision" | "citations"> & { citations: WikiCitation[] }>;
   directoryPath?: string;
   fingerprint: string;
+  article?: { memberTopics: string[]; layout: Record<string, FigurePlacement[]> };
 }
 
 export const WIKI_PAGE_STATUSES = ["draft", "published", "deprecated"] as const;
@@ -124,6 +129,7 @@ export interface WikiPageListResult {
 }
 export interface WikiNavigationQuery extends WikiPageListQuery {
   path?: string;
+  readTopic?: boolean;
 }
 
 export interface WikiNavigationNode {
@@ -139,6 +145,7 @@ export interface WikiNavigationResult {
   path: string[];
   nodes: WikiNavigationNode[];
   pages: WikiPageSummary[];
+  articles?: WikiPage[];
   total: number;
   descendantTotal: number;
   versions: string[];
@@ -201,6 +208,25 @@ function parseStrings(value: unknown): string[] {
   }
 }
 
+// Hide a former machine draft only when this reader can open a replacement
+// covering all its sources. Explicit lookups and revision history still work.
+function withoutCoveredDrafts(store: KnowledgeStore, rows: Record<string, unknown>[]) {
+  const ids = JSON.stringify(rows.map(row => row.id));
+  const covered = store.db.prepare(`SELECT DISTINCT old.id
+    FROM knowledge_wiki_article_revisions r
+    JOIN knowledge_wiki_pages p ON p.id=r.page_id AND p.current_revision=r.revision
+    JOIN json_each(r.member_topics_json) m
+    JOIN knowledge_wiki_pages old ON old.topic_group_id=m.value
+      AND old.project_id IS p.project_id AND old.environment IS p.environment
+    WHERE p.id IN (SELECT value FROM json_each(?)) AND p.status<>'deprecated'
+      AND old.id<>p.id AND old.status='draft' AND old.created_by=0 AND old.generation_status='succeeded'
+      AND NOT EXISTS(SELECT 1 FROM knowledge_wiki_page_revisions h WHERE h.page_id=old.id AND h.author_id<>0)
+      AND NOT EXISTS(SELECT value FROM json_each(old.source_refs_json) EXCEPT SELECT value FROM json_each(p.source_refs_json))`)
+    .pluck().all(ids);
+  const hidden = new Set(covered);
+  return rows.filter(row => !hidden.has(row.id));
+}
+
 function revisionFromRow(row: Record<string, unknown>): WikiPageRevision {
   return {
     id: String(row.id),
@@ -231,6 +257,10 @@ function hydratePage(store: KnowledgeStore, page: WikiPage): WikiPage {
       // Keep the persisted path when older graph projections are unavailable.
     }
   }
+  return hydrateSections(store, page);
+}
+
+function hydrateSections(store: KnowledgeStore, page: WikiPage): WikiPage {
   const sectionRows = store.db.prepare("SELECT * FROM knowledge_wiki_sections WHERE page_id=? ORDER BY sort_order,id").all(page.id) as Array<Record<string, unknown>>;
   const citationRows = store.db.prepare(`SELECT c.section_id,c.document_id,c.external_document_id,c.chunk_id,c.product_version,c.quote_hash,
     d.title,d.source_locator,d.source_sha256,p.version,p.source_path,p.engine_external_document_id
@@ -273,6 +303,25 @@ function requireReason(reason: string): string {
   const trimmed = String(reason ?? "").trim();
   if (!trimmed) throw new Error("A change reason is required");
   return trimmed.slice(0, 2_000);
+}
+
+function editedArticle(body: string, sections: WikiGenerationInput["sections"], layout: string) {
+  // A free-form rewrite becomes a plain Markdown article. When the author
+  // keeps the generated outline, retain the unaffected section illustrations.
+  const parts = body.trim().split(/^## /m);
+  if (parts.length !== sections.length + 1 || !/^# [^\n]+$/.test(parts[0].trim())) return;
+  const placements = JSON.parse(layout) as Record<string, FigurePlacement[]>;
+  const next: WikiGenerationInput["sections"] = [];
+  for (const [index, section] of sections.entries()) {
+    const part = parts[index + 1];
+    const heading = part.indexOf("\n");
+    if (heading === -1 || part.slice(0, heading).trim() !== section.title) return;
+    const content = part.slice(heading + 1).trim();
+    if (!content) return;
+    if (content !== section.body) delete placements[section.key];
+    next.push({ ...section, body: content });
+  }
+  return { sections: next, layout: JSON.stringify(placements) };
 }
 
 function optionalText(value: string | undefined, max: number): string | undefined {
@@ -416,7 +465,7 @@ export class WikiService {
       (SELECT COUNT(*) FROM knowledge_wiki_sections s WHERE s.page_id=p.id) AS __section_count,
       (SELECT COUNT(DISTINCT c.document_id) FROM knowledge_wiki_section_citations c JOIN knowledge_wiki_sections s ON s.id=c.section_id WHERE s.page_id=p.id) AS __source_count
       FROM knowledge_wiki_pages p WHERE ${predicate} ORDER BY p.updated_at DESC, p.id`).all(params) as Array<Record<string, unknown>>;
-    let canonical = canonicalWikiRows(rows);
+    let canonical = withoutCoveredDrafts(this.store, canonicalWikiRows(rows));
     if (input.status) canonical = canonical.filter(row => row.status === input.status);
     if (input.productVersion) {
       const candidateIds = JSON.stringify(canonical.map(row => String(row.id)));
@@ -462,11 +511,11 @@ export class WikiService {
 
   /**
    * Return one level of the source-backed Wiki outline. The assignment table
-   * is already canonical and scope-specific, so navigation does not enumerate
-   * page bodies, citations, or duplicate provider rows.
+   * is already canonical and scope-specific. Only fetch bodies for a bounded
+   * window when a reader requests the assembled topic.
    */
   listNavigation(input: WikiNavigationQuery): WikiNavigationResult {
-    const limit = Math.max(1, Math.min(100, Math.trunc(input.limit ?? 50)));
+    const limit = Math.max(1, Math.min(input.readTopic ? 8 : 100, Math.trunc(input.limit ?? 50)));
     const offset = Math.max(0, Math.trunc(input.offset ?? 0));
     const projectId = optionalText(input.projectId, 200);
     const environment = optionalText(input.environment, 200);
@@ -479,7 +528,6 @@ export class WikiService {
       "p.id NOT LIKE 'engine-wiki:%'",
       "a.scope_project_id=@scopeProject",
       "a.scope_environment=@scopeEnvironment",
-      "(a.display_path=@directoryPath OR a.display_path LIKE @directoryPrefix ESCAPE '\\')",
     ];
     const params: Record<string, unknown> = {
       actorId: input.actorId,
@@ -488,9 +536,14 @@ export class WikiService {
       environment: environment ?? null,
       scopeProject: projectId ?? "",
       scopeEnvironment: environment ?? "",
-      directoryPath: parent,
-      directoryPrefix: parent ? `${escapedParent}/%` : "%",
     };
+    if (parent) {
+      // A merged article can live outside an old draft's directory. Include
+      // visible replacements in the coverage check before narrowing the path.
+      where.push("(a.display_path=@directoryPath OR a.display_path LIKE @directoryPrefix ESCAPE '\\' OR p.topic_group_id LIKE 'synthesis:%')");
+      params.directoryPath = parent;
+      params.directoryPrefix = escapedParent + "/%";
+    }
     if (input.visiblePageIds) { where.push("p.id IN (SELECT value FROM json_each(@visiblePageIds))"); params.visiblePageIds = JSON.stringify(input.visiblePageIds); }
     if (projectId) {
       where.push(`(
@@ -552,53 +605,77 @@ export class WikiService {
       "p.product_version", "p.topic_id", "p.topic_group_id", "p.solution", "p.module",
       "p.source_refs_json", "p.supported_versions_json", "p.generation_status", "p.generation_fingerprint",
       "p.current_revision", "p.created_by", "p.created_at", "p.updated_at", "p.published_at", "p.deprecated_at",
-      "a.display_path AS directory_path", "a.directory_context",
+      "a.display_path AS directory_path", "a.directory_context", "a.classification_source",
     ].join(",");
     const rows = this.store.db.prepare(`SELECT ${summaryColumns}
       FROM knowledge_wiki_directory_assignments a
       JOIN knowledge_wiki_pages p ON p.id=a.page_id
       WHERE ${where.join("\n AND ")}
       ORDER BY a.display_path,p.title,p.id`).all(params) as Array<Record<string, unknown>>;
-    const uniqueRows = [...new Map(rows.map((row) => [String(row.id), row])).values()];
+    const uniqueRows = withoutCoveredDrafts(this.store, [...new Map(rows.map((row) => [String(row.id), row])).values()])
+      .filter(row => !parent || row.directory_path === parent || String(row.directory_path).startsWith(parent + "/"));
     const versions = [...new Set(uniqueRows.flatMap((row) => [
       String(row.product_version ?? "").trim(),
       ...parseStrings(row.supported_versions_json),
     ].filter(Boolean)))].sort();
-    const nodes = new Map<string, WikiNavigationNode>();
-    const pageRows: Array<Record<string, unknown>> = [];
-    for (const row of uniqueRows) {
-      const path = directorySegments(row.directory_path);
-      if (sameDirectoryPath(path, parentPath)) {
+    // Compact after access and version checks, before paging. Never make a
+    // reader open a folder for a single result, or walk an empty chain.
+    const entries = uniqueRows.map(row => ({ row, path: directorySegments(row.directory_path) }));
+    const firstPath = entries[0]?.path ?? [];
+    let branchDepth = parentPath.length;
+    // A single product or area with several subjects is the library itself.
+    // Retain full path keys even when the outline starts at its first fork.
+    if (!term && !parentPath.length) {
+      while (branchDepth < firstPath.length && entries.every(item => item.path[branchDepth] === firstPath[branchDepth])) branchDepth++;
+      if (entries.every(item => item.path.length === branchDepth && item.row.classification_source === "reading_topic")) branchDepth = 0;
+    }
+    const branches = new Map<string, typeof entries>();
+    const pageRows: Record<string, unknown>[] = [];
+    for (const { row, path } of entries) {
+      if (term || path.length === branchDepth) {
         pageRows.push(row);
         continue;
       }
       if (!isDirectoryDescendant(path, parentPath)) continue;
-      const childPath = path.slice(0, parentPath.length + 1);
-      const key = childPath.join("/");
-      const current = nodes.get(key) ?? {
-        key,
-        path: childPath,
-        label: childPath[childPath.length - 1] ?? "Topic",
-        count: 0,
-        pageCount: 0,
-        hasChildren: false,
-      };
-      current.count += 1;
-      if (path.length === childPath.length) current.pageCount += 1;
-      else current.hasChildren = true;
-      nodes.set(key, current);
+      const key = path[branchDepth];
+      const branch = branches.get(key) ?? [];
+      branch.push({ path, row });
+      branches.set(key, branch);
     }
-    const uniquePages = pageRows
-      .sort((left, right) => String(left.title ?? "").localeCompare(String(right.title ?? "")) || String(left.id).localeCompare(String(right.id)));
+    const nodes: WikiNavigationNode[] = [];
+    for (const branch of branches.values()) {
+      if (branch.length === 1) {
+        pageRows.push(branch[0].row);
+        continue;
+      }
+      const first = branch[0].path;
+      let depth = branchDepth + 1;
+      while (depth < first.length && branch.every(item => item.path[depth] === first[depth])) depth++;
+      const path = first.slice(0, depth);
+      const pageCount = branch.filter(item => item.path.length === depth).length;
+      nodes.push({ key: path.join("/"), path, label: path[depth - 1], count: branch.length, pageCount, hasChildren: pageCount < branch.length });
+    }
+    const topic = parentPath.at(-1) ?? "";
+    const titles = new Intl.Collator(undefined, { numeric: true });
+    const uniquePages = pageRows.sort((left, right) =>
+      readingOrder(String(left.title), topic) - readingOrder(String(right.title), topic) ||
+      titles.compare(String(left.title), String(right.title)) || String(left.id).localeCompare(String(right.id)));
     const selected = uniquePages.slice(offset, offset + limit).map((row) => {
       const page = summaryFromRow(row);
       if (row.directory_context) page.directoryContext = String(row.directory_context);
       return page;
     });
+    const readable = input.readTopic && topic && !term && !nodes.length && selected.length &&
+      uniquePages.every(row => row.classification_source === "reading_topic" && sameDirectoryPath(directorySegments(row.directory_path), parentPath));
+    const articles = readable ? selected.map(summary => {
+      const { body } = this.store.db.prepare("SELECT body FROM knowledge_wiki_pages WHERE id=?").get(summary.id) as { body: string };
+      return hydrateSections(this.store, { ...summary, body });
+    }) : undefined;
     return {
       path: parentPath,
-      nodes: [...nodes.values()].sort((left, right) => left.label.localeCompare(right.label) || left.key.localeCompare(right.key)),
+      nodes: nodes.sort((left, right) => left.label.localeCompare(right.label) || left.key.localeCompare(right.key)),
       pages: selected,
+      ...(articles ? { articles } : {}),
       total: uniquePages.length,
       descendantTotal: uniqueRows.length,
       versions,
@@ -720,45 +797,55 @@ export class WikiService {
     });
     if (!sections.length) throw new Error("Generated Wiki requires at least one section");
     const projectId = optionalText(input.projectId, 200) ?? null, environment = optionalText(input.environment, 200) ?? null;
-    const existing = this.store.db.prepare("SELECT * FROM knowledge_wiki_pages WHERE topic_group_id=? AND project_id IS ? AND environment IS ? ORDER BY updated_at DESC,id LIMIT 1").get(topicGroupId, projectId, environment) as Record<string, unknown> | undefined;
-    const now = this.clock().toISOString(), savedId = existing ? String(existing.id) : randomUUID();
-    const changed = !existing || String(existing.generation_fingerprint ?? "") !== input.fingerprint;
-    this.store.db.transaction(() => {
+    const target = articleTarget(this.store, input);
+    const now = this.clock().toISOString();
+    const savedId = this.store.db.transaction(() => {
+      const existing = target(topicGroupId);
+      if (existing?.protected || existing?.fingerprint === input.fingerprint) return existing.id;
+      const savedId = existing?.id ?? randomUUID();
       if (!existing) {
         this.store.db.prepare(`INSERT INTO knowledge_wiki_pages(id,page_key,title,body,status,project_id,environment,product_version,topic_id,topic_group_id,solution,module,source_refs_json,supported_versions_json,generation_status,generation_fingerprint,directory_path,current_revision,created_by,created_at,updated_at)
           VALUES (?,?,?,?,'draft',?,?,?,?,?,?,?,?,?,'succeeded',?,?,1,0,?,?)`).run(
           savedId, pageKey, title, body, projectId, environment, null, topicGroupId, topicGroupId, input.solution ?? null, input.module ?? null,
           JSON.stringify(sourceRefs), JSON.stringify([...new Set(input.supportedVersions.filter(Boolean))]), input.fingerprint, input.directoryPath ?? null, now, now,
         );
-        this.store.db.prepare("INSERT INTO knowledge_wiki_page_revisions(id,page_id,revision,title,body,change_reason,author_id,created_at) VALUES (?,?,?,?,?,?,?,?)")
-          .run(randomUUID(), savedId, 1, title, body, "Automatic topic-level Wiki generation", 0, now);
-      } else if (changed) {
-        const nextRevision = Number(existing.current_revision) + 1, status = String(existing.status) === "published" ? "draft" : String(existing.status);
-        this.store.db.prepare(`UPDATE knowledge_wiki_pages SET page_key=?,title=?,body=?,status=?,topic_id=?,topic_group_id=?,solution=?,module=?,source_refs_json=?,supported_versions_json=?,generation_status='succeeded',generation_fingerprint=?,directory_path=?,current_revision=?,updated_at=? WHERE id=?`)
-          .run(pageKey, title, body, status, topicGroupId, topicGroupId, input.solution ?? null, input.module ?? null, JSON.stringify(sourceRefs), JSON.stringify([...new Set(input.supportedVersions.filter(Boolean))]), input.fingerprint, input.directoryPath ?? null, nextRevision, now, savedId);
-        this.store.db.prepare("INSERT INTO knowledge_wiki_page_revisions(id,page_id,revision,title,body,change_reason,author_id,created_at) VALUES (?,?,?,?,?,?,?,?)")
-          .run(randomUUID(), savedId, nextRevision, title, body, "Automatic topic-level Wiki generation", 0, now);
       } else {
-        this.store.db.prepare("UPDATE knowledge_wiki_pages SET generation_status='succeeded',updated_at=? WHERE id=?").run(now, savedId);
+        const nextRevision = existing.revision + 1;
+        this.store.db.prepare(`UPDATE knowledge_wiki_pages SET title=?,body=?,topic_id=?,topic_group_id=?,solution=?,module=?,source_refs_json=?,supported_versions_json=?,generation_status='succeeded',generation_fingerprint=?,directory_path=?,current_revision=?,updated_at=? WHERE id=?`)
+          .run(title, body, topicGroupId, topicGroupId, input.solution ?? null, input.module ?? null, JSON.stringify(sourceRefs), JSON.stringify([...new Set(input.supportedVersions.filter(Boolean))]), input.fingerprint, input.directoryPath ?? null, nextRevision, now, savedId);
       }
-      const oldSections = this.store.db.prepare("SELECT id,section_key FROM knowledge_wiki_sections WHERE page_id=?").all(savedId) as Array<{ id: string; section_key: string }>;
-      const nextKeys = new Set(sections.map(section => section.key));
-      for (const old of oldSections.filter(row => !nextKeys.has(String(row.section_key)))) this.store.db.prepare("DELETE FROM knowledge_wiki_sections WHERE id=?").run(old.id);
-      for (const section of sections) {
-        const old = oldSections.find(row => row.section_key === section.key), sectionId = old?.id ?? randomUUID();
-        this.store.db.prepare(`INSERT INTO knowledge_wiki_sections(id,page_id,section_key,section_kind,product_version,title,body,sort_order,current_revision,created_at,updated_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?)
-          ON CONFLICT(page_id,section_key) DO UPDATE SET section_kind=excluded.section_kind,product_version=excluded.product_version,title=excluded.title,body=excluded.body,sort_order=excluded.sort_order,current_revision=current_revision+CASE WHEN body<>excluded.body THEN 1 ELSE 0 END,updated_at=excluded.updated_at`)
-          .run(sectionId, savedId, section.key, section.kind, section.productVersion ?? null, section.title, section.body, section.sortOrder, 1, now, now);
-        this.store.db.prepare("DELETE FROM knowledge_wiki_section_citations WHERE section_id=?").run(sectionId);
-        for (const citation of section.citations) for (const chunkId of citation.chunkIds.length ? citation.chunkIds : [null]) {
-          this.store.db.prepare(`INSERT INTO knowledge_wiki_section_citations(id,section_id,document_id,external_document_id,chunk_id,product_version,quote_hash,created_at)
-            VALUES (?,?,?,?,?,?,?,?)`).run(randomUUID(), sectionId, citation.documentId, citation.externalDocumentId ?? null, chunkId, citation.productVersion ?? section.productVersion ?? null, citation.sourceSha256 ?? null, now);
-        }
+      // The revision trigger snapshots both page and section citations.
+      this.replaceSections(savedId, sections, now);
+      this.store.db.prepare("INSERT INTO knowledge_wiki_page_revisions(id,page_id,revision,title,body,change_reason,author_id,created_at) VALUES (?,?,?,?,?,?,?,?)")
+        .run(randomUUID(), savedId, (existing?.revision ?? 0) + 1, title, body, "Automatic topic-level Wiki generation", 0, now);
+      if (input.article) {
+        for (const figure of Object.values(input.article.layout).flat()) this.assertNoSecrets({ caption: figure.caption });
+        this.store.db.prepare("INSERT INTO knowledge_wiki_article_revisions(page_id,revision,member_topics_json,layout_json,sections_json) VALUES(?,?,?,?,?)")
+          .run(savedId, (existing?.revision ?? 0) + 1, JSON.stringify(input.article.memberTopics),
+            JSON.stringify(input.article.layout), JSON.stringify({ sections, versions: input.supportedVersions }));
       }
       this.store.audit({ actorId: 0, projectId: projectId ?? undefined, action: "wiki.generate", entityType: "wiki_page", entityId: savedId, details: { topicGroupId, fingerprint: input.fingerprint, sectionCount: sections.length, sourceCount: sourceRefs.length } });
-    })();
+      return savedId;
+    }).immediate();
     return hydratePage(this.store, pageFromRow(this.loadRow(savedId)));
+  }
+
+  private replaceSections(savedId: string, sections: WikiGenerationInput["sections"], now: string): void {
+    const oldSections = this.store.db.prepare("SELECT id,section_key FROM knowledge_wiki_sections WHERE page_id=?").all(savedId) as Array<{ id: string; section_key: string }>;
+    const nextKeys = new Set(sections.map(section => section.key));
+    for (const old of oldSections.filter(row => !nextKeys.has(String(row.section_key)))) this.store.db.prepare("DELETE FROM knowledge_wiki_sections WHERE id=?").run(old.id);
+    for (const section of sections) {
+      const old = oldSections.find(row => row.section_key === section.key), sectionId = old?.id ?? randomUUID();
+      this.store.db.prepare(`INSERT INTO knowledge_wiki_sections(id,page_id,section_key,section_kind,product_version,title,body,sort_order,current_revision,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(page_id,section_key) DO UPDATE SET section_kind=excluded.section_kind,product_version=excluded.product_version,title=excluded.title,body=excluded.body,sort_order=excluded.sort_order,current_revision=current_revision+CASE WHEN body<>excluded.body THEN 1 ELSE 0 END,updated_at=excluded.updated_at`)
+        .run(sectionId, savedId, section.key, section.kind, section.productVersion ?? null, section.title, section.body, section.sortOrder, 1, now, now);
+      this.store.db.prepare("DELETE FROM knowledge_wiki_section_citations WHERE section_id=?").run(sectionId);
+      for (const citation of section.citations) for (const chunkId of citation.chunkIds.length ? citation.chunkIds : [null]) {
+        this.store.db.prepare(`INSERT INTO knowledge_wiki_section_citations(id,section_id,document_id,external_document_id,chunk_id,product_version,quote_hash,created_at)
+          VALUES (?,?,?,?,?,?,?,?)`).run(randomUUID(), sectionId, citation.documentId, citation.externalDocumentId ?? null, chunkId, citation.productVersion ?? section.productVersion ?? null, citation.sourceSha256 ?? null, now);
+      }
+    }
   }
 
   /** Edit appends a new revision and bumps current_revision. */
@@ -871,10 +958,30 @@ export class WikiService {
     const nextRevision = input.page.currentRevision + 1;
     this.store.db.transaction(() => {
       if (input.sourceRefsJson !== undefined) this.store.db.prepare("UPDATE knowledge_wiki_pages SET source_refs_json=? WHERE id=?").run(input.sourceRefsJson,input.page.id);
+      const previous = input.action === "rollback" ? Number(input.auditDetails.rolledBackTo) : input.page.currentRevision;
+      const snapshot = this.store.db.prepare("SELECT * FROM knowledge_wiki_article_revisions WHERE page_id=? AND revision=?")
+        .get(input.page.id, previous) as { member_topics_json: string; layout_json: string; sections_json: string } | undefined;
+      let retained: { sections: WikiGenerationInput["sections"]; layout: string; versions: string[] } | undefined;
+      if (snapshot) {
+        const { sections, versions } = JSON.parse(snapshot.sections_json) as { sections: WikiGenerationInput["sections"]; versions: string[] };
+        const keepLayout = input.action === "rollback" || input.body === input.page.body;
+        const article = keepLayout ? { sections, layout: snapshot.layout_json }
+          : editedArticle(input.body, sections, snapshot.layout_json) ?? { sections: [], layout: "{}" };
+        this.replaceSections(input.page.id, article.sections, now);
+        this.store.db.prepare("UPDATE knowledge_wiki_pages SET supported_versions_json=? WHERE id=?").run(JSON.stringify(versions), input.page.id);
+        retained = { ...article, versions };
+      } else if (input.body !== input.page.body || input.action === "rollback") {
+        this.replaceSections(input.page.id, [], now);
+      }
       this.store.db.prepare("INSERT INTO knowledge_wiki_page_revisions(id,page_id,revision,title,body,change_reason,author_id,created_at) VALUES (?,?,?,?,?,?,?,?)")
         .run(randomUUID(), input.page.id, nextRevision, input.title, input.body, input.reason, input.actorId, now);
-      this.store.db.prepare("UPDATE knowledge_wiki_pages SET title = ?, body = ?, current_revision = ?, updated_at = ? WHERE id = ?")
+      this.store.db.prepare("UPDATE knowledge_wiki_pages SET title = ?, body = ?, current_revision = ?, updated_at = ?, generation_status='manual' WHERE id = ?")
         .run(input.title, input.body, nextRevision, now, input.page.id);
+      if (snapshot && retained) {
+        this.store.db.prepare("INSERT INTO knowledge_wiki_article_revisions(page_id,revision,member_topics_json,layout_json,sections_json) VALUES(?,?,?,?,?)")
+          .run(input.page.id, nextRevision, snapshot.member_topics_json, retained.layout,
+            JSON.stringify({ sections: retained.sections, versions: retained.versions }));
+      }
       // Audit details carry metadata only; page bodies never enter the audit log.
       this.store.audit({ actorId: input.actorId, projectId: input.page.projectId, action: `wiki.${input.action}`, entityType: "wiki_page", entityId: input.page.id, details: { ...input.auditDetails, reason: input.reason, revision: nextRevision } });
     })();

@@ -51,6 +51,32 @@ test("Wiki generation status exposes normalized progress and admin controls", as
     store.db.prepare("UPDATE knowledge_ingest_jobs SET status='succeeded' WHERE id=?").run(job!.id);
     const terminal = await app.inject({ method: "POST", url: `/api/knowledge/ingest-jobs/${encodeURIComponent(job!.id)}/control`, payload: { action: "pause" } });
     assert.equal(terminal.statusCode, 409);
+    const { WikiGenerationService } = await import("../src/knowledge/wiki-generation.js");
+    const { WikiService } = await import("../src/knowledge/wiki.js");
+    for (const [id,title] of [["r","Reports overview"],["s","Report Settings"],["b","Batches"]]) {
+      store.upsertDocument({ id, kind:"product_document", title, body:title, lifecycle:"approved", locator:id, sha256:id, createdAt:historyAt, updatedAt:historyAt });
+      store.db.prepare("INSERT INTO knowledge_product_documents(id,document_family_id,document_type,source_path,source_sha256,version,topic_group_id,created_at,updated_at) VALUES(?,?,'guide',?,?,'1',?,?,?)")
+        .run(id,id,id,id,id,historyAt,historyAt);
+      store.db.prepare("INSERT INTO knowledge_product_classifications(document_id,classification,updated_at) VALUES (?,'product',?)").run(id,historyAt);
+    }
+    const page = await new WikiGenerationService(store,undefined,{ chat: async () => ({text:JSON.stringify({ title:"Reports",sections:[
+      {kind:"common", title:"Use reports", body:"Choose a report.",chunkRefs:["r:chunk:0","s:chunk:0"]}
+    ]})}) } as never).generate({ topicGroupId:"r" });
+    const url = "/api/knowledge/wiki/generation";
+    const payload = { topicGroupIds:[page.topicGroupId] };
+    assert.equal((await app.inject({method:"POST",url,payload})).json().queued,0);
+    store.db.prepare("UPDATE knowledge_product_documents SET parser_version='new' WHERE id='r'").run();
+    const preview = (await app.inject({url})).json();
+    assert.equal(preview.summary.changed,1);
+    assert.equal(preview.summary.total,2);
+    assert.equal(preview.topics.find((topic:any)=>topic.needsUpdate).memberCount,2);
+    new WikiService(store).publish({ actorId:7,isAdmin:true,id:page.pageId,reason:"review" });
+    assert.equal((await app.inject({method:"POST",url,payload})).json().queued,0);
+    assert.equal((await app.inject({url})).json().summary.protected,1);
+    const queued = await app.inject({method:"POST",url,payload:{topicGroupIds:["b"]}});
+    assert.equal(queued.statusCode,202);
+    assert.equal(queued.json().queued,1);
+    store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(queued.json().job.id);
   } finally {
     await app.close(); store.close(); (db as any).session.client.close();
     for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }

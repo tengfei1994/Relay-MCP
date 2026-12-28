@@ -48,7 +48,8 @@ test("Wiki generation groups versions, validates citations and persists one page
     assert.equal(page.title, "Localization Deployment Kit");
     assert.deepEqual(page.supportedVersions, ["21.1", "21.3"]);
     assert.deepEqual(page.sections?.map(section => section.kind), ["common", "version", "difference"]);
-    assert.equal(page.directoryPath, "Localization/Other topics");
+    assert.equal(page.directoryPath, "");
+    assert.equal(page.directoryContext, "Localization / Deployment / Installation / Configure / Agent / Deployment Agent");
     const directoryInput = { title: page.title, sourceRefs: page.sourceRefs, solution: page.solution, module: page.module };
     const rawDirectoryPath = "Localization/Deployment/Installation/Configure/Agent/Deployment Agent/Localization Deployment Kit";
     assert.equal(buildWikiDirectoryPath(store, directoryInput), rawDirectoryPath);
@@ -93,9 +94,8 @@ test("Wiki directory shares qualified API namespaces across distinct property pa
     ]);
     const classified = classifyWikiDirectory(pages.map((page, index) => ({ identityKey: `page:${page.id}`, pageId: page.id, title: page.title, rawPath: paths[index], module: page.module })));
     const tree = buildWikiDirectoryTree(pages.map((page, index) => ({ ...page, directoryPath: classified.get(`page:${page.id}`)?.displayPath.join("/") })));
-    const namespace = tree.nodes[0]?.children[0]?.children[0];
+    const namespace = tree.nodes[0]?.children[0];
     assert.equal(tree.nodes[0]?.label, "samplemanager");
-    assert.equal(tree.nodes[0]?.children[0]?.label, "Topic families");
     assert.equal(namespace?.label, "ChromeleonLinkObjectModel");
     assert.deepEqual(namespace?.pages.map((page) => page.title), ["ChromeleonInstrument Property", "ChromeleonMapping Property", "ChromeleonSequence Property"]);
   } finally {
@@ -132,7 +132,7 @@ test("Wiki directory traverses scoped cross-document Product graph relations", (
   }
 });
 
-test("Wiki directory preserves the Product Document source hierarchy for Form Designer topics", () => {
+test("Wiki retains Form Designer paths but reads the overview and API properties as one topic", () => {
   const root = mkdtempSync(join(tmpdir(), "relay-wiki-source-directory-"));
   const store = createKnowledgeStore({ dbPath: join(root, "knowledge.db") });
   const now = new Date().toISOString();
@@ -160,14 +160,20 @@ test("Wiki directory preserves the Product Document source hierarchy for Form De
     }
     const wiki = new WikiService(store);
     for (const [id, title] of documents) wiki.create({ actorId: 7, isAdmin: true, pageKey: `topic/${id}`, title, body: `# ${title}`, solution: "samplemanager", module: "samplemanager", sourceRefs: [id], reason: "Navigation fixture" });
-    const formDesignerNavigation = wiki.listNavigation({ actorId: 7, isAdmin: true, path: "SampleManager/Dev/Form Designer" });
+    const formDesignerNavigation = wiki.listNavigation({ actorId: 7, isAdmin: true });
     const aqcTopic = formDesignerNavigation.nodes.find((node) => node.label === "AQCChart");
     assert.equal(aqcTopic?.count, 3);
-    assert.equal(aqcTopic?.pageCount, 1);
-    assert.equal(aqcTopic?.hasChildren, true);
-    const aqcNavigation = wiki.listNavigation({ actorId: 7, isAdmin: true, path: "SampleManager/Dev/Form Designer/AQCChart" });
-    assert.deepEqual(aqcNavigation.pages.map((page) => page.title), ["AQCChart overview"]);
-    assert.deepEqual(aqcNavigation.nodes.map((node) => node.label), ["AqcChartParameters", "AQCChartPool"]);
+    assert.equal(aqcTopic?.pageCount, 3);
+    assert.equal(aqcTopic?.hasChildren, false);
+    assert.equal(aqcTopic?.key, "SampleManager/Form Designer/AQCChart");
+    const aqcNavigation = wiki.listNavigation({ actorId: 7, isAdmin: true, path: aqcTopic.key, readTopic: true });
+    assert.deepEqual(aqcNavigation.pages.map(page => page.title), documents.map(([, title]) => title));
+    assert.deepEqual(aqcNavigation.articles?.map(page => page.body), documents.map(([, title]) => "# " + title));
+    assert.deepEqual(aqcNavigation.nodes, []);
+    assert.ok(aqcNavigation.pages.every(page => !("body" in page)));
+    const single = wiki.listNavigation({ actorId: 7, isAdmin: true, visiblePageIds: [aqcNavigation.pages[1].id] });
+    assert.deepEqual(single.nodes, []);
+    assert.deepEqual(single.pages.map(page => page.title), ["AqcChartParameters Property"]);
 
     const pages = documents.map(([id, title]) => ({ id, title, sourceRefs: [id], module: "samplemanager" }));
     const paths = buildWikiDirectoryPaths(store, pages);
@@ -177,22 +183,20 @@ test("Wiki directory preserves the Product Document source hierarchy for Form De
       "SampleManager/Dev/Form Designer/AQCChart/AQCChartPool/Properties/AQCChartPool.HideFromPlot Property",
     ]);
     const classified = classifyWikiDirectory(pages.map((page, index) => ({ identityKey: `page:${page.id}`, pageId: page.id, title: page.title, rawPath: paths[index], module: page.module })));
-    assert.deepEqual(classified.get("page:aqc-overview")?.displayPath, ["SampleManager", "Dev", "Form Designer", "AQCChart"]);
-    assert.deepEqual(classified.get("page:aqc-parameters")?.displayPath, ["SampleManager", "Dev", "Form Designer", "AQCChart", "AqcChartParameters", "Properties"]);
-    assert.deepEqual(classified.get("page:aqc-pool")?.displayPath, ["SampleManager", "Dev", "Form Designer", "AQCChart", "AQCChartPool", "Properties"]);
+    for (const [id] of documents) assert.deepEqual(classified.get("page:" + id)?.displayPath, ["SampleManager", "Form Designer", "AQCChart"]);
     const tree = buildWikiDirectoryTree(pages.map((page, index) => ({ ...page, directoryPath: classified.get(`page:${page.id}`)?.displayPath.join("/") })));
-    const formDesigner = tree.nodes[0]?.children[0]?.children[0];
+    const formDesigner = tree.nodes[0]?.children[0];
     assert.equal(tree.nodes[0]?.label, "SampleManager");
     assert.equal(formDesigner?.label, "Form Designer");
     assert.equal(formDesigner?.children[0]?.label, "AQCChart");
-    assert.deepEqual(formDesigner?.children[0]?.pages.map((page) => page.title), ["AQCChart overview"]);
+    assert.equal(formDesigner?.children[0]?.pages.length, 3);
   } finally {
     store.close();
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test("Wiki directory preserves the legacy DS_HTML5 Content hierarchy", () => {
+test("Wiki retains the legacy DS_HTML5 path without exposing a folder chain for one page", () => {
   const root = mkdtempSync(join(tmpdir(), "relay-wiki-ds-html5-directory-"));
   const store = createKnowledgeStore({ dbPath: join(root, "knowledge.db") });
   const now = new Date().toISOString();
@@ -213,7 +217,8 @@ test("Wiki directory preserves the legacy DS_HTML5 Content hierarchy", () => {
     const [path] = buildWikiDirectoryPaths(store, [{ title: "Adding Attachments to a Batch", sourceRefs: ["legacy-ds"], solution: "samplemanager", module: "samplemanager" }]);
     assert.equal(path, "SampleManager/DS HTML5/Content/SM/Batch/Adding Attachments to a Batch");
     const classified = classifyWikiDirectory([{ identityKey: "page:legacy-ds", pageId: "legacy-ds", title: "Adding Attachments to a Batch", rawPath: path, module: "samplemanager" }]);
-    assert.deepEqual(classified.get("page:legacy-ds")?.displayPath, ["SampleManager", "DS HTML5", "Content", "SM", "Batch"]);
+    assert.deepEqual(classified.get("page:legacy-ds")?.displayPath, []);
+    assert.equal(classified.get("page:legacy-ds")?.rawPath, path);
   } finally {
     store.close();
     rmSync(root, { recursive: true });

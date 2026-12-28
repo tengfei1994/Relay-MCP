@@ -125,6 +125,7 @@ export async function executeImageBackfill(store: KnowledgeStore, jobId: string,
       throw new BackfillUnavailable("No approved product documents are linked to this import. Check the original batch and classification.");
     const member = store.db.prepare(eligible + " AND i.document_id=? LIMIT 1");
     const plan = scanPlan(store, payload);
+    const applied = new Set<string>();
     const progress = store.db.prepare("UPDATE knowledge_ingest_jobs SET result_json=?,updated_at=? WHERE id=? AND status='running'");
     let total = 0;
     const result = await backfillProductImages(store, {
@@ -141,6 +142,7 @@ export async function executeImageBackfill(store: KnowledgeStore, jobId: string,
         if (!member.get(importId, documentId) || plan.get(documentId) !== fingerprint)
           throw new BackfillUnavailable("Source images changed. Scan again.");
         plan.delete(documentId);
+        applied.add(documentId);
       },
     });
     if (action === "scan") payload.plan = Object.fromEntries(plan);
@@ -157,5 +159,6 @@ export async function executeImageBackfill(store: KnowledgeStore, jobId: string,
       store.audit({ actorId, action: "knowledge.images." + action + ".finished", entityType: "product_document_batch",
         entityId: importId, details: { jobId, ...summary } });
     }).immediate();
+    return applied;
   } finally { control.close(); }
 }

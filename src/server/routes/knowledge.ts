@@ -20,6 +20,7 @@ import { controlWikiGenerationJob, WikiGenerationControlError } from "../../know
 import { normalizeWikiGenerationJob } from "../../knowledge/ingest-dispatch.js";
 import { listWikiTopicGenerationStatuses } from "../../knowledge/wiki-generation.js";
 import { ensureWikiDirectoryAssignments, WIKI_DIRECTORY_TAXONOMY_VERSION } from "../../knowledge/wiki-directory-assignments.js";
+import { attachWikiFigures } from "../../knowledge/wiki-figures.js";
 import { compareSourceBaselines, type SourceManifest } from "../../knowledge/source-baseline.js";
 import { compareSourceUpgradeWithSymbols } from "../../knowledge/source-symbol.js";
 import { classifyRelayEvent } from "../../knowledge/event-classifier.js";
@@ -2231,47 +2232,33 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     } catch (error) { return sendError(reply, error, 403); }
   });
 
-  app.get("/api/knowledge/wiki/navigation", { onRequest: [app.authenticate] }, async (request, reply) => {
+  const wikiOutline = (directory: boolean) => async (request: FastifyRequest, reply: FastifyReply) => {
     const query = request.query as Record<string, unknown>;
     const projectId = queryValue(query, "projectId"), environment = queryValue(query, "environment");
     if (!projectId && environment) return reply.status(400).send({ error: "environment requires projectId" });
     const status = typeof query.status === "string" && WIKI_PAGE_STATUSES.includes(query.status as never) ? query.status as never : undefined;
     try {
       const store = getKnowledgeStore();
-      const assignmentExists = store.db.prepare("SELECT 1 FROM knowledge_wiki_directory_assignments WHERE scope_project_id=? AND scope_environment=? LIMIT 1").get(projectId ?? "", environment ?? "");
-      if (!assignmentExists) ensureWikiDirectoryAssignments(store, { projectId, environment });
-      return reply.send(new WikiService(store).listNavigation({
-        actorId: request.user.id, isAdmin: request.user.isAdmin, visiblePageIds: visibleWikiPageIds(store, knowledgeUserEnabled(request.user.id), projectId), projectId, environment, path: queryValue(query, "path"),
-        status, productVersion: queryValue(query, "productVersion"), topicId: queryValue(query, "topicId"), topicGroupId: queryValue(query, "topicGroupId"),
-        solution: queryValue(query, "solution"), module: queryValue(query, "module"), search: queryValue(query, "search"),
-        limit: parseBoundedInt(query.limit, 50, 1, 100), offset: parseBoundedInt(query.offset, 0, 0, 1_000_000),
-      }));
-    } catch (error) { return sendError(reply, error, 403); }
-  });
-
-  app.get("/api/knowledge/wiki/directory", { onRequest: [app.authenticate] }, async (request, reply) => {
-    const query = request.query as Record<string, unknown>;
-    const projectId = queryValue(query, "projectId"), environment = queryValue(query, "environment");
-    if (!projectId && environment) return reply.status(400).send({ error: "environment requires projectId" });
-    const status = typeof query.status === "string" && WIKI_PAGE_STATUSES.includes(query.status as never) ? query.status as never : undefined;
-    try {
-      const store = getKnowledgeStore();
-      const assignmentExists = store.db.prepare("SELECT 1 FROM knowledge_wiki_directory_assignments WHERE scope_project_id=? AND scope_environment=? LIMIT 1").get(projectId ?? "", environment ?? "");
-      if (!assignmentExists) ensureWikiDirectoryAssignments(store, { projectId, environment });
+      ensureWikiDirectoryAssignments(store, { projectId, environment });
+      const canProduct = knowledgeUserEnabled(request.user.id);
       const navigation = new WikiService(store).listNavigation({
-        actorId: request.user.id, isAdmin: request.user.isAdmin, visiblePageIds: visibleWikiPageIds(store, knowledgeUserEnabled(request.user.id), projectId), projectId, environment, path: queryValue(query, "path"),
+        actorId: request.user.id, isAdmin: request.user.isAdmin, visiblePageIds: visibleWikiPageIds(store, canProduct, projectId), projectId, environment, path: queryValue(query, "path"),
+        readTopic: !directory && query.view === "reader",
         status, productVersion: queryValue(query, "productVersion"), topicId: queryValue(query, "topicId"), topicGroupId: queryValue(query, "topicGroupId"),
         solution: queryValue(query, "solution"), module: queryValue(query, "module"), search: queryValue(query, "search"),
         limit: parseBoundedInt(query.limit, 50, 1, 100), offset: parseBoundedInt(query.offset, 0, 0, 1_000_000),
       });
-      return reply.send({
-        ...navigation,
-        items: navigation.pages,
-        directoryVersion: WIKI_DIRECTORY_TAXONOMY_VERSION,
-        directory: navigation.nodes,
-      });
+      for (const article of navigation.articles ?? []) {
+        assertCurrentWikiAccess(request.user.id, article.id, projectId, article);
+        if (canProduct) attachWikiFigures(store, article);
+      }
+      return reply.send(directory ? {
+        ...navigation, items: navigation.pages, directoryVersion: WIKI_DIRECTORY_TAXONOMY_VERSION, directory: navigation.nodes,
+      } : navigation);
     } catch (error) { return sendError(reply, error, 403); }
-  });
+  };
+  app.get("/api/knowledge/wiki/navigation", { onRequest: [app.authenticate] }, wikiOutline(false));
+  app.get("/api/knowledge/wiki/directory", { onRequest: [app.authenticate] }, wikiOutline(true));
 
   app.get("/api/knowledge/wiki/generation", { onRequest: [app.authenticate] }, async (request, reply) => {
     const query = request.query as Record<string, unknown>, projectId = queryValue(query, "projectId"), environment = queryValue(query, "environment");
@@ -2300,13 +2287,15 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     }));
     const summary = topicRecords.reduce((result, topic) => {
       result.total += 1;
+      if (topic.protected) result.protected += 1;
+      else if (topic.needsUpdate || topic.migrationPending) result.changed += 1;
       if (topic.generationStatus === "succeeded") result.generated += 1;
       else if (topic.generationStatus === "failed") result.failed += 1;
       else if (topic.generationStatus === "queued" || topic.generationStatus === "running") result.inProgress += 1;
       else if (topic.generationStatus === "paused") result.paused += 1;
       else result.notStarted += 1;
       return result;
-    }, { total: 0, generated: 0, failed: 0, inProgress: 0, paused: 0, notStarted: 0 });
+    }, { total: 0, generated: 0, failed: 0, inProgress: 0, paused: 0, notStarted: 0, changed: 0, protected: 0 });
     return reply.send({ states, jobs, activeJobs, jobsPage: { limit: jobLimit, offset: jobOffset, total: jobTotal }, topics: topicStatuses, topicsPage: { limit: topicLimit, offset: topicOffset, total: topicRecords.length }, summary });
   });
   app.post("/api/knowledge/ingest-jobs/:id/control", { onRequest: [app.authenticate] }, async (request, reply) => {
@@ -2331,16 +2320,21 @@ export async function knowledgeRoutes(app: FastifyInstance) {
   });
   app.post("/api/knowledge/wiki/generation", { onRequest: [app.authenticate] }, async (request, reply) => {
     if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator permission required" });
-    const body = z.object({ projectId: z.string().trim().min(1).optional(), environment: z.string().trim().min(1).optional(), retryFailed: z.boolean().optional() }).safeParse(request.body ?? {});
+    const body = z.object({ projectId: z.string().trim().min(1).optional(), environment: z.string().trim().min(1).optional(), retryFailed: z.boolean().optional(),
+      topicGroupIds: z.array(z.string().trim().min(1)).min(1).max(500).optional() }).safeParse(request.body ?? {});
     if (!body.success) return reply.status(400).send({ error: "Invalid Wiki generation request" });
     if (body.data.environment && !body.data.projectId) return reply.status(400).send({ error: "environment requires projectId" });
     if (!knowledgeUserEnabled(request.user.id)) return reply.status(403).send({error:"Product Knowledge access is required to generate Wiki pages that may include public sources"});
-    const store = getKnowledgeStore(), topics = listWikiTopicGenerationStatuses(store, body.data);
+    if (body.data.projectId && !canReadProject(request.user.id, body.data.projectId)) return reply.status(403).send({ error: "Project access denied" });
+    const requested = body.data.topicGroupIds && new Set(body.data.topicGroupIds);
+    const store = getKnowledgeStore(), topics = listWikiTopicGenerationStatuses(store, body.data)
+      .filter(topic => !requested || requested.has(topic.topicGroupId));
     const retryFailed = body.data.retryFailed === true;
-    const eligible = topics.filter(topic => topic.generationStatus === "not_started" || (retryFailed && topic.generationStatus === "failed"));
+    const eligible = topics.filter(topic => !topic.protected && (topic.generationStatus === "not_started" ||
+      (topic.generationStatus === "succeeded" && topic.needsUpdate) || (retryFailed && topic.generationStatus === "failed")));
     const result = enqueueWikiGenerationDetailed(store, { topicGroupIds: eligible.map(topic => topic.topicGroupId), projectId: body.data.projectId, environment: body.data.environment, triggerId: `manual-${randomUUID()}`, triggerKind: "manual" });
     const inProgress = topics.filter(topic => topic.generationStatus === "queued" || topic.generationStatus === "running" || topic.generationStatus === "paused").length;
-    const generated = topics.filter(topic => topic.generationStatus === "succeeded").length;
+    const generated = topics.filter(topic => topic.generationStatus === "succeeded" && !topic.needsUpdate).length;
     const skipped = Math.max(0, topics.length - result.queuedTopicGroupIds.length);
     if (!result.queuedTopicGroupIds.length && inProgress > 0) {
       return reply.status(409).send({ error: "Wiki generation is already in progress for the selected topics. Refresh the job to monitor it.", code: "generation_in_progress", job: result.job, queued: 0, total: topics.length, skipped, generated, inProgress });
@@ -2378,6 +2372,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
       const page = await activeWikiService(getKnowledgeStore()).getByKey(input);
       assertWikiNavigationScope(input.actorId, "page_key", input.pageKey, input.projectId, input.environment);
       assertCurrentWikiAccess(input.actorId,page.id,input.projectId,page);
+      if (knowledgeUserEnabled(request.user.id)) attachWikiFigures(getKnowledgeStore(), page);
       return reply.send({ page });
     } catch (error) { return sendError(reply, error, 404); }
   });
@@ -2392,6 +2387,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
       const page = await activeWikiService(getKnowledgeStore()).get({ actorId: request.user.id, isAdmin: request.user.isAdmin, id, projectId, environment });
       assertWikiNavigationScope(request.user.id, "id", id, projectId, environment);
       assertCurrentWikiAccess(request.user.id,page.id,projectId,page);
+      if (knowledgeUserEnabled(request.user.id)) attachWikiFigures(getKnowledgeStore(), page);
       return reply.send({ page });
     } catch (error) { return sendError(reply, error, 404); }
   });

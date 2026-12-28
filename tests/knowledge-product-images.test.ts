@@ -7,6 +7,10 @@ import { join } from "node:path";
 import { zipSync } from "fflate";
 import sharp from "sharp";
 import { KnowledgeStore } from "../src/knowledge/store.js";
+import { WikiService } from "../src/knowledge/wiki.js";
+import { WikiGenerationService, listWikiTopicGenerationStatuses } from "../src/knowledge/wiki-generation.js";
+import type { ManagedProviderHandle } from "../src/knowledge/provider-registry.js";
+import { attachWikiFigures } from "../src/knowledge/wiki-figures.js";
 import { legacyHtmlBody, legacyHtmlFigures } from "../src/knowledge/product-image-html2.js";
 import { backfillProductImages, importKnowledgeProducts, importKnowledgeProductsAsync } from "../src/knowledge/knowledge-products.js";
 import { readPublicProduct, searchPublicProductChunks } from "../src/knowledge/product-search-v2.js";
@@ -23,6 +27,99 @@ function fixture(t: TestContext) {
   const publish = (id: string) => store.db.prepare("INSERT INTO knowledge_product_classifications(document_id,classification,updated_at) VALUES(?,'product','now')").run(id);
   return { root, docs, store, publish };
 }
+
+test("illustrated Wiki sections require an exact approved source revision, version and cited chunk", async t => {
+  const { docs, store, publish } = fixture(t);
+  writeFileSync(join(docs, "settings.png"), await picture(720, 480).png().toBuffer());
+  writeFileSync(join(docs, "report.md"), "# Reports\nChoose a report.\n## Settings\n![Report options](settings.png)");
+  const [id] = importKnowledgeProducts(store, { root: docs, sampleManagerVersion: "21.3" }).documents;
+  publish(id);
+  const sourceSha256 = store.db.prepare("SELECT source_sha256 FROM knowledge_documents WHERE id=?").pluck().get(id) as string;
+  const chunks = store.db.prepare("SELECT id FROM knowledge_chunks WHERE document_id=? ORDER BY ordinal").pluck().all(id) as string[];
+  assert.equal(chunks.length, 2);
+  const service = new WikiService(store);
+  const page = service.upsertGenerated({
+    topicGroupId: "topic-reports", title: "Reports", pageKey: "reports", body: "Report options",
+    supportedVersions: ["21.3"], sourceRefs: [id], fingerprint: "test", sections: [0, 1, 1, 1, 1].map((chunk, i) => ({
+      key: "section-" + i, kind: "common", sortOrder: i, title: "Section " + i, body: "Report options",
+      citations: [{ documentId: id, sourceSha256: i === 1 ? "old" : sourceSha256, chunkIds: [chunks[chunk]], productVersion: i === 2 ? "21.2" : "21.3" }],
+    })),
+  });
+  attachWikiFigures(store, page);
+  assert.deepEqual(page.sections?.map(section => section.figures?.[0]?.caption), [undefined, undefined, undefined, "Report options", undefined]);
+  const figure = page.sections![3].figures![0];
+  const doc = await readPublicProduct(store, { documentId: figure.documentId, imageMode: "refs", imageIds: [figure.imageId] });
+  assert.equal(doc.images?.[0].caption, figure.caption);
+  store.db.prepare("UPDATE knowledge_product_classifications SET classification='project' WHERE document_id=?").run(id);
+  const revoked = service.get({ id: page.id, actorId: 7, isAdmin: true });
+  attachWikiFigures(store, revoked);
+  assert.ok(revoked.sections?.every(section => !section.figures));
+});
+
+test("Wiki generation selects cited original screenshots, refreshes on backfill and checks placements on each read", async t => {
+  const { docs, store, publish } = fixture(t);
+  writeFileSync(join(docs, "report.md"), "# Reports\nChoose a report.\n## Settings\n![Options](panel.png) ![Repeated](panel.png) ![Save](save.png)");
+  const [id] = importKnowledgeProducts(store, { root: docs, sampleManagerVersion: "21.3" }).documents;
+  publish(id);
+  const service = new WikiService(store);
+  const status = () => listWikiTopicGenerationStatuses(store)[0];
+  const request = { topicGroupId: status().topicGroupId };
+  const chunks = store.db.prepare("SELECT id FROM knowledge_chunks WHERE document_id=? ORDER BY ordinal").pluck().all(id) as string[];
+  let calls = 0;
+  const generator = new WikiGenerationService(store, undefined, { chat: async (messages: {content:string}[]) => {
+    calls++;
+    const prompt = messages[1].content;
+    assert.doesNotMatch(prompt, /data:image|base64/);
+    const images = JSON.parse(prompt.split("IMAGE CATALOG:\n")[1].split("\nSOURCE CATALOG:")[0]);
+    assert.equal(images.length, calls === 1 ? 0 : 2);
+    if (calls === 3) assert.match(prompt, /Select output fields/);
+    return { text: JSON.stringify({ title: "Reports", sections: [{
+      key: "options", kind: "common", title: "Set up a report", body: "Select fields.\n\n1. Open options.\n2. Save changes.",
+      sourceRefs: [id], chunkRefs: chunks,
+      figures: images.length && calls !== 3 ? [
+        { imageId:"fake",chunkId:chunks[1],afterBlock:1 },
+        { ...images[0],chunkId:chunks[0],afterBlock:1 },
+        { ...images[0],afterBlock:99 },
+        { ...images[0],afterBlock:2,caption:"Choose report fields" },
+        { ...images[0],afterBlock:3 },
+        { ...images[1],afterBlock:3,caption:"Save the result" },
+      ] : [],
+    }, { key:"finish", title:"Finish", kind:"common", body:"Review the output.", chunkRefs:[chunks[0]] }] }) };
+  } } as ManagedProviderHandle);
+  const initial = await generator.generate(request);
+  const read = () => {
+    const page = service.get({ id: initial.pageId, actorId: 7, isAdmin: true });
+    attachWikiFigures(store, page);
+    return page.sections![0].figures ?? [];
+  };
+  writeFileSync(join(docs, "panel.png"), await picture(600,300).png().toBuffer());
+  writeFileSync(join(docs, "save.png"), await picture(800,400).png().toBuffer());
+  assert.equal((await backfillProductImages(store,{ root:docs, version:"21.3",apply:true })).linked,3);
+  assert.deepEqual(read(), []);
+  assert.equal(status().needsUpdate, true);
+  const illustrated = await generator.generate(request);
+  assert.equal(illustrated.pageId,initial.pageId);
+  assert.deepEqual(read().map(f=>[f.afterBlock,f.caption,f.number]),[[2,"Choose report fields",1],[3,"Save the result",2]]);
+  assert.equal((await generator.generate(request)).skipped,"unchanged");
+  assert.equal(calls,2);
+  const selected = read()[0].imageId;
+  store.db.prepare("INSERT INTO knowledge_provider_configs(id,kind,provider,model_id,created_at,updated_at) VALUES('local','vision_llm','fixture','vision','now','now')").run();
+  store.db.prepare("INSERT INTO knowledge_image_descriptions SELECT sha256,'local','vision','product-image-1',?,'now' FROM knowledge_product_images WHERE id=?")
+    .run(JSON.stringify({summary:"Select output fields",controls:[],keywords:[]}),selected);
+  assert.equal(status().needsUpdate,true);
+  await generator.generate(request);
+  assert.deepEqual(read(),[]);
+  service.rollback({ id: initial.pageId, actorId: 7, isAdmin: true, revision:2,reason:"restore figures" });
+  assert.equal(read().length,2);
+  const editRequest = { id:initial.pageId,actorId:7,isAdmin:true };
+  service.edit({ ...editRequest, body:service.get(editRequest).body.replace("Review the output.","Save the file."),reason:"edit another section" });
+  assert.equal(read().length,2);
+  assert.equal(service.get(editRequest).sections?.[1].body,"Save the file.");
+  store.db.prepare("UPDATE knowledge_product_images SET sha256=(SELECT sha256 FROM knowledge_product_images WHERE caption='Save') WHERE id=?").run(selected);
+  assert.deepEqual(read().map(f=>f.caption),["Save the result"]);
+  store.db.prepare("UPDATE knowledge_product_classifications SET classification='project' WHERE document_id=?").run(id);
+  assert.deepEqual(read(),[]);
+});
 
 test("new editions share files, record import costs and prefer the requested or latest numeric version", async t => {
   const { docs, store, publish } = fixture(t);

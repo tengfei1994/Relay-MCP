@@ -1,6 +1,6 @@
 import { join } from "path";
 import Database from "better-sqlite3";
-import { createKnowledgeStore, type KnowledgeStore } from "../knowledge/store.js";
+import { createKnowledgeStore, enableWebKnowledgeWal, type KnowledgeStore } from "../knowledge/store.js";
 
 let store: KnowledgeStore | undefined;
 
@@ -9,7 +9,7 @@ export function getKnowledgeStore(): KnowledgeStore {
   const stateRoot = process.env.RELAY_STATE_ROOT ?? join(process.env.WORKSPACE_ROOT ?? "./data", ".relay-mcp");
   const appDbPath = process.env.DB_PATH ?? "./data/app.db";
   let controlDb: Database.Database | undefined;
-  const opened = createKnowledgeStore({
+  store = createKnowledgeStore({
     dbPath: process.env.KNOWLEDGE_DB_PATH ?? join(stateRoot, "knowledge.db"),
     appDbPath,
     casebookRoot: process.env.KNOWLEDGE_CASEBOOK_ROOT,
@@ -24,15 +24,7 @@ export function getKnowledgeStore(): KnowledgeStore {
     },
     onClose: () => { controlDb?.close(); controlDb = undefined; },
   });
-  // Match migrateKnowledgeDatabase when Web initializes the file itself.
-  // A worker's read snapshot must not hold up commits on the Web thread.
-  try {
-    opened.db.pragma("journal_mode = WAL");
-  } catch (error) {
-    opened.close();
-    throw error;
-  }
-  store = opened;
+  enableWebKnowledgeWal(store.db);
   return store;
 }
 

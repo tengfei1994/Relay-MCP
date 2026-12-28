@@ -108,6 +108,14 @@ test("project reads share global page dependencies but not global directory repa
   store.db.exec("UPDATE knowledge_wiki_pages SET title='New title' WHERE id='page'");
   assert.ok(snapshot("1").epoch > scoped.epoch);
   assert.ok(snapshot().epoch > repaired.epoch);
+  const local = snapshot("1");
+  const merged = () => wikiAccessSnapshot(store,{actorId:7,projectId:"1"},true,true);
+  const old = merged();
+  store.db.exec(`INSERT INTO knowledge_wiki_pages(id,page_key,project_id,title,body,created_by,created_at,updated_at)
+    VALUES('engine-wiki:demo','engine','1','Engine','',0,'now','now')`);
+  assert.deepEqual(snapshot("1"),local);
+  assert.ok(merged().epoch > old.epoch);
+  assert.throws(() => assertWikiWindowAccess(store,{actorId:7,projectId:"1"},true,[],old),/visibility changed/);
 });
 
 test("both stored and serialized Wiki IDs must remain authorized", t => {

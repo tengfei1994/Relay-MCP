@@ -82,18 +82,19 @@ export function visibleWikiPageIds(store: KnowledgeStore, canReadProduct: boolea
 
 export class WikiReadConflict extends Error {}
 
-export function wikiReadEpoch(store: KnowledgeStore, input: Pick<WikiPageListQuery,"projectId" | "environment">, canProduct: boolean): number {
+export function wikiReadEpoch(store: KnowledgeStore, input: Pick<WikiPageListQuery,"projectId" | "environment">, canProduct: boolean, includeEngine = false): number {
   // Include global page changes when visible, but only the selected
   // directory's assignment changes. Each directory is repaired separately.
-  return Number(store.db.prepare(`SELECT COALESCE(SUM(epoch +
+  return Number(store.db.prepare(`SELECT COALESCE(SUM(epoch + @engine * engine_epoch +
       CASE WHEN project_id=@project AND environment=@environment THEN directory_epoch ELSE 0 END),0)
     FROM knowledge_wiki_read_epochs
     WHERE (project_id='' AND environment='' AND @product=1)
        OR (project_id=@project AND environment=@environment AND @project<>'')`)
-    .pluck().get({ product: canProduct ? 1 : 0, project: input.projectId?.trim() ?? "", environment: input.environment?.trim() ?? "" }));
+    .pluck().get({ product: canProduct ? 1 : 0, engine: includeEngine ? 1 : 0,
+      project: input.projectId?.trim() ?? "", environment: input.environment?.trim() ?? "" }));
 }
 
-export function wikiAccessSnapshot(store: KnowledgeStore, input: WikiPageListQuery, canProduct: boolean) {
+export function wikiAccessSnapshot(store: KnowledgeStore, input: WikiPageListQuery, canProduct: boolean, includeEngine = false) {
   const grants = store.db.prepare(`SELECT
     EXISTS(SELECT 1 FROM knowledge_acl WHERE user_id=@actor AND can_read=1) AS drafts,
     EXISTS(SELECT 1 FROM knowledge_acl WHERE user_id=@actor AND can_read=1 AND can_review=1) AS globalReview,
@@ -101,7 +102,8 @@ export function wikiAccessSnapshot(store: KnowledgeStore, input: WikiPageListQue
     .get({ actor: input.actorId, project: input.projectId ?? null }) as { drafts: number; globalReview: number; projectReview: number | null };
   if (input.projectId && grants.projectReview === null) throw new Error("Project access denied");
   return {
-    epoch: wikiReadEpoch(store, input, canProduct),
+    includeEngine,
+    epoch: wikiReadEpoch(store, input, canProduct, includeEngine),
     drafts: Boolean(input.isAdmin || grants.drafts),
     globalReview: Boolean(input.isAdmin || grants.globalReview),
     projectReview: Boolean(grants.projectReview),
@@ -121,7 +123,7 @@ export function wikiEngineSourceEpoch(store: KnowledgeStore, ids: string): numbe
 export function assertWikiWindowAccess(store: KnowledgeStore, input: WikiPageListQuery, canProduct: boolean, items: WikiPageSummary[], snapshot: WikiAccessSnapshot, engine?: WikiEngineSnapshot) {
   const { projectId, environment } = input;
   store.db.transaction(() => {
-    const current = wikiAccessSnapshot(store, input, canProduct);
+    const current = wikiAccessSnapshot(store, input, canProduct, snapshot.includeEngine);
     if ((canProduct && snapshot.drafts && !current.drafts) || (engine?.globalDrafts && !current.globalReview) ||
         (engine?.projectDrafts && !current.projectReview)) throw new Error("Wiki draft access changed");
     if (snapshot.epoch !== current.epoch)

@@ -2,14 +2,18 @@
 // only if a page in its scope, or a source used by such a page, changes.
 // Source writes must use indexed lookups, never scan all Wiki pages.
 const bump = (selection: string) => `
-  INSERT INTO knowledge_wiki_read_epochs(project_id,environment,epoch)
+  INSERT INTO knowledge_wiki_read_epochs(project_id,environment,epoch,engine_epoch)
     ${selection}
-    ON CONFLICT(project_id,environment) DO UPDATE SET epoch=epoch+1;`;
+    ON CONFLICT(project_id,environment) DO UPDATE SET
+      epoch=epoch+excluded.epoch,engine_epoch=engine_epoch+excluded.engine_epoch;`;
 // SQLite's default TRIM only removes spaces. Match JS String.trim() for
 // legacy scope strings and serialized source IDs.
 const whitespace = "char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
 const scope = (row: string) => `COALESCE(trim(${row}.project_id,${whitespace}),''),COALESCE(trim(${row}.environment,${whitespace}),'')`;
-const bumpPages = (ids: string) => bump(`SELECT DISTINCT ${scope("p")},1 FROM knowledge_wiki_pages p WHERE p.id IN (${ids})`);
+// Navigation excludes engine rows. Only a merged listing depends on both
+// catalogs, even when an engine and local page cite the same document.
+const pageEpochs = (row: string) => `${scope(row)},${row}.id NOT LIKE 'engine-wiki:%',${row}.id LIKE 'engine-wiki:%'`;
+const bumpPages = (ids: string) => bump(`SELECT DISTINCT ${pageEpochs("p")} FROM knowledge_wiki_pages p WHERE p.id IN (${ids})`);
 
 function bumpSource(refs: string) {
   // A page may name the local document, the engine record, or its external ID.
@@ -75,6 +79,7 @@ export const WIKI_READ_VISIBILITY_MIGRATION = {
   sql: `
 CREATE TABLE knowledge_wiki_read_epochs (
   project_id TEXT NOT NULL, environment TEXT NOT NULL, epoch INTEGER NOT NULL,
+  engine_epoch INTEGER NOT NULL DEFAULT 0,
   directory_epoch INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(project_id,environment)
 ) WITHOUT ROWID;
@@ -103,7 +108,7 @@ END;
 ${watch("wiki_pages", ["id","page_key","project_id","environment","status","current_revision","source_refs_json","topic_group_id",
     "title","body","topic_id","product_version","supported_versions_json","directory_path","solution","module","generation_status",
     "generation_fingerprint","created_by","created_at","updated_at","published_at","deprecated_at","external_slug"],
-  rows => rows.map(row => bump(`VALUES(${scope(row)},1)`)).join("\n"))}
+  rows => rows.map(row => bump(`VALUES(${pageEpochs(row)})`)).join("\n"))}
 ${watch("wiki_article_revisions", ["page_id","revision","member_topics_json","layout_json","sections_json"],
   rows => bumpPages(rows.map(row => `SELECT ${row}.page_id`).join(" UNION ")))}
 ${watch("wiki_page_revisions", ["page_id","revision","author_id"],

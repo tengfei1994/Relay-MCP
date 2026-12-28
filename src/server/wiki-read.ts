@@ -34,7 +34,7 @@ export function prepareWikiDirectoryRepair(db: Database.Database, job: WikiRepai
 export function readWikiSnapshot(db: Database.Database, job: WikiRead): WikiSnapshot {
   const store = { db } as KnowledgeStore;
   const wiki = new WikiService(store);
-  const access = wikiAccessSnapshot(store, job.input, job.canProduct);
+  const access = wikiAccessSnapshot(store, job.input, job.canProduct, job.kind === "engine" || (job.kind === "list" && job.merge));
   if (job.kind === "engine") {
     const refs = new Set(job.check.items.flatMap(item => item.sourceRefs));
     for (const window of job.rejected) {

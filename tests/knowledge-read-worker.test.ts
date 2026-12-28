@@ -9,8 +9,33 @@ import { spawnSync } from "node:child_process";
 import { Worker } from "node:worker_threads";
 import Database from "better-sqlite3";
 import { readKnowledgeInWorker, repairWikiDirectoryInWorker } from "../src/server/knowledge-read-worker.js";
-import { createKnowledgeStore } from "../src/knowledge/store.js";
+import { createKnowledgeStore, enableWebKnowledgeWal } from "../src/knowledge/store.js";
 import { wikiReadEpoch } from "../src/knowledge/wiki-access.js";
+
+test("WAL initialization defers a contested upgrade without blocking the Web connection", async () => {
+  const root = mkdtempSync(join(tmpdir(), "knowledge-wal-"));
+  const db = new Database(join(root,"test.db"));
+  db.exec("CREATE TABLE sample(value INTEGER); INSERT INTO sample VALUES (7)");
+  const reader = new Database(db.name, {readonly:true});
+  try {
+    db.pragma("busy_timeout = 4000");
+    reader.exec("BEGIN; SELECT * FROM sample");
+    const start = performance.now();
+    enableWebKnowledgeWal(db);
+    assert.ok(performance.now()-start < 1000);
+    assert.equal(db.pragma("busy_timeout",{simple:true}),4000);
+    assert.equal(db.prepare("SELECT value FROM sample").pluck().get(),7);
+    reader.exec("ROLLBACK");
+    for (let i=0; i<60 && db.pragma("journal_mode",{simple:true}) !== "wal"; i++)
+      await new Promise(resolve => setTimeout(resolve,50));
+    assert.equal(db.pragma("journal_mode",{simple:true}),"wal");
+    assert.equal(db.pragma("busy_timeout",{simple:true}),4000);
+  } finally {
+    reader.close();
+    db.close();
+    rmSync(root,{ recursive:true, force:true });
+  }
+});
 
 test("directory repair shares a single writer but cancellation is per reader", { timeout: 15000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "knowledge-repair-"));

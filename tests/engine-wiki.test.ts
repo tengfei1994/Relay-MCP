@@ -569,14 +569,14 @@ test("duplicate discovery retries one unrelated edit in the same scope and bound
   document(store);
   store.db.exec(`UPDATE knowledge_weknora_documents SET topic_id='shared';
     INSERT INTO knowledge_wiki_pages(id,page_key,project_id,title,body,created_by,created_at,updated_at)
-      VALUES('other','other','p1','Other','Body',0,'now','now')`);
+      VALUES('engine-wiki:other','other','p1','Other','Body',0,'now','now')`);
   generated(remote,"first",["doc-1"]);
   const input = {actorId:7,projectId:"p1",reason:"Discover"};
   const first = await wiki.adopt({...input,slug:"first"});
   let reads = 0, continual = false;
   const service = new EngineWikiService(store,{knowledgeBaseId:KB,request:async(method,path,body)=>{
     if (path.endsWith("/pages/first") && (++reads === 1 || continual))
-      store.db.exec("UPDATE knowledge_wiki_pages SET title=title||'!' WHERE id='other'");
+      store.db.exec("UPDATE knowledge_wiki_pages SET title=title||'!' WHERE id='engine-wiki:other'");
     return remote.request(method,path,body);
   }},()=>new Date(NOW));
   generated(remote,"second",["doc-1"]);

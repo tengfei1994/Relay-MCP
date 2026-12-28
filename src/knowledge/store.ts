@@ -178,9 +178,38 @@ function isSqliteLockError(error: unknown): boolean {
     || /(?:database|table) is locked|sqlite_busy|sqlite_locked/i.test(error instanceof Error ? error.message : String(error));
 }
 
+function migrationRetryDelay(attempt: number): number {
+  return Math.min(2_000, KNOWLEDGE_MIGRATION_RETRY_BASE_MS * (2 ** attempt));
+}
+
 function waitForMigrationRetry(attempt: number): void {
-  const delay = Math.min(2_000, KNOWLEDGE_MIGRATION_RETRY_BASE_MS * (2 ** attempt));
-  Atomics.wait(migrationWaitBuffer, 0, 0, delay);
+  Atomics.wait(migrationWaitBuffer, 0, 0, migrationRetryDelay(attempt));
+}
+
+/** Web can also open a migrated rollback-journal file while another process
+ * is reading it. Defer the mode change instead of blocking Web on that reader. */
+export function enableWebKnowledgeWal(db: Database.Database): void {
+  const attempt = (index: number) => {
+    if (!db.open || db.memory) return;
+    try {
+      const timeout = Number(db.pragma("busy_timeout", { simple: true }));
+      db.pragma("busy_timeout = 0");
+      try {
+        if (db.pragma("journal_mode = WAL", { simple: true }) === "wal") return;
+      } finally {
+        db.pragma(`busy_timeout = ${timeout}`);
+      }
+    } catch (error) {
+      if (!isSqliteLockError(error)) {
+        console.warn("Knowledge database could not enable WAL. Continuing in the current journal mode.");
+        return;
+      }
+    }
+    if (index + 1 < KNOWLEDGE_MIGRATION_RETRY_LIMIT)
+      setTimeout(() => attempt(index + 1), migrationRetryDelay(index)).unref();
+    else console.warn("Knowledge database remains in its original journal mode after WAL retries.");
+  };
+  attempt(0);
 }
 
 function withMigrationRetry<T>(operation: () => T): T {

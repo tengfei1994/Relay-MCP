@@ -84,7 +84,7 @@ function checkSourceScope(sourceScope: Scope, scope: Scope): void {
 /** Check all upstream candidates together, including those ultimately hidden.
  * A changed source invalidates the earlier hydration, while a stable restriction
  * only removes that page from the merged list. */
-export function authorizedEngineEntries(store: KnowledgeStore, { knowledgeBaseId, items }: EngineListCheck, canProduct: boolean, access: WikiAccessSnapshot): number[] {
+export function authorizedEngineEntries(store: KnowledgeStore, { knowledgeBaseId, items }: EngineListCheck, canProduct: boolean, access: Pick<WikiAccessSnapshot,"projectReview"|"globalReview">): number[] {
   // Keep references to existing citations. Never retain the entire chunk
   // catalog for every document contributing to a merged total.
   const used = new Map<string, { scopes: Scope[]; citations: CheckedCitation[] }>();
@@ -381,7 +381,7 @@ export class EngineWikiService {
     // lock before reusing that identity for the two hydrated pages.
     // A canonical identity belongs to exactly one scope. Its discovery
     // doesn't depend on display assignments or on other scopes' pages.
-    const version = this.store.db.prepare("SELECT epoch FROM knowledge_wiki_read_epochs WHERE project_id=? AND environment=?").pluck();
+    const version = this.store.db.prepare("SELECT engine_epoch FROM knowledge_wiki_read_epochs WHERE project_id=? AND environment=?").pluck();
     const scopeVersion = () => version.get(binding.projectId ?? "", binding.environment ?? "") ?? 0;
     const epoch = scopeVersion();
     const canonical = canonicalWikiRow(this.engineRows(), row);

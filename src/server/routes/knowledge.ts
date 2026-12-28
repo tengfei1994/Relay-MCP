@@ -467,7 +467,7 @@ async function wikiRead(signal: AbortSignal, store: ReturnType<typeof getKnowled
     assertWikiActor(job.input, job.canProduct);
     // A source update may change aggregate folder names and counts beyond
     // the returned page window. Retry once, never classify catalog churn as a denial.
-    if (result.access.epoch === wikiReadEpoch(store, job.input, job.canProduct))
+    if (result.access.epoch === wikiReadEpoch(store, job.input, job.canProduct, result.access.includeEngine))
       return result;
   }
   throw new WikiReadConflict("Wiki sources are changing. Refresh the page.");

@@ -213,23 +213,16 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
   const physicalBooks=new Map<string,Set<string>>();
   const bookKey=(boundary:string,version:string,entry:SourceOutline)=>
     JSON.stringify([boundary,version,entry.archive,outlineVolume(entry.book),entry.library]);
-  for (const doc of official.values()) {
-    if (!doc.entry) continue;
-    const key=bookKey(doc.boundary,doc.version,doc.entry);
-    if (!physicalBooks.has(key)) physicalBooks.set(key,new Set());
-    physicalBooks.get(key)!.add(doc.entry.book);
-  }
   // Index by cited document. Both the old topic ID and chapter ID can
   // disappear when a book is republished. Restrict peers to the same
   // live, scoped subject and never borrow a neighbouring chapter's order.
   const scopedFamilies=new Map<string,Map<string,ArticleSource[]>>();
   const lookup=store.db.prepare("SELECT entry_json FROM knowledge_wiki_source_outline WHERE document_id=?").pluck();
-  function officialPath(item:typeof base[number],row:Row) {
-    const ids=item.sourceRefs, project=!!scopeValue(row.project_id);
+  function currentEditions(item:typeof base[number],row:Row) {
+    const ids=item.sourceRefs;
     if (!withOutline || !ids.length) return;
     const docs=ids.map(id=>official.get(id)!);
     if (docs.some(d=>!d || d.boundary!==docs[0].boundary)) return;
-    let section=sharedSection(docs,d=>d.entry);
     // A chapter can cite the earlier edition of a family that later moved.
     // A newer edition can arrive after generation. Consult the current
     // scoped plan even if every version saved on the old page is cited.
@@ -253,14 +246,28 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
       const families=scopedFamilies.get(key)!;
       if (ids.every(id=>families.has(id))) {
         const sources=[...new Set(ids.map(id=>families.get(id)!))].flat();
-        section=sharedSection(sources,s=>{
+        return sources.map(s=>{
           const existing=official.get(s.id);
-          if (existing) return existing.entry;
+          if (existing) return existing;
           const raw=lookup.get(s.id);
-          return typeof raw==="string" ? JSON.parse(raw) as SourceOutline : undefined;
+          return {...docs[0],version:s.version,member:s.member,
+            entry:typeof raw==="string" ? JSON.parse(raw) as SourceOutline : undefined};
         });
       }
     }
+    return docs;
+  }
+  const editions=base.map((item,i)=>currentEditions(item,rows[i]));
+  for (const docs of editions) for (const doc of docs ?? []) {
+    if (!doc.entry) continue;
+    const key=bookKey(doc.boundary,doc.version,doc.entry);
+    if (!physicalBooks.has(key)) physicalBooks.set(key,new Set());
+    physicalBooks.get(key)!.add(doc.entry.book);
+  }
+  function officialPath(i:number) {
+    const docs=editions[i],project=!!scopeValue(rows[i].project_id);
+    if (!docs?.length) return;
+    const section=sharedSection(docs,d=>d.entry);
     if (!section) return;
     const ambiguous=docs.some(d=>d.entry && (physicalBooks.get(bookKey(d.boundary,d.version,d.entry))?.size ?? 0)>1);
     const path=readingSection(section);
@@ -279,7 +286,7 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     solution: item.solution,
     module: item.module,
     apiPath: sharedApiPath(item.sourceRefs),
-    ...officialPath(item,rows[i]),
+    ...officialPath(i),
   }));
   // A project outline may contain both public and project pages, even
   // pages citing exactly the same document. Qualify at page scope.

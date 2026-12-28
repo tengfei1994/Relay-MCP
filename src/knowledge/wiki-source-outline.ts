@@ -135,7 +135,7 @@ function localPath(book:string,url:string) {
   catch { return null; }
   if (path.startsWith("//")) return null;
   if (path.startsWith("/")) path=path.slice(1);
-  if (!/\.html?$/i.test(path)) return;
+  if (!/\.html?$/i.test(path)) return null;
   // Normalize within the book before adding its archive prefix. A broken
   // link cannot establish that another page was deliberately unlisted.
   if (/[:\0]/.test(path)) return null;

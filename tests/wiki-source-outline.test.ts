@@ -102,6 +102,7 @@ test("TOC paths normalize inside the book and escaping links cannot authorize re
   assert.equal(parse("Content/Bad\\uZZZZ.htm").size,0);
   assert.equal(parse("Content/%2e%2e/../outside.htm").size,2);
   assert.equal(parse("%2fother.example/test.htm").size,2);
+  assert.equal(parse("Content/Add.ht").size,2);
   assert.equal(scanned.size,0);
 });
 
@@ -325,6 +326,13 @@ test("same-named reader chapters stay separate across books and modules",t=>{
   ensureWikiDirectoryAssignments(store);
   const physical=listWikiDirectoryAssignments(store).map(a=>a.displayPath.join("/"));
   assert.equal(new Set(physical).size,4);
+  write("d",chapter);
+  for(const id of ["a","d"]) {
+    add(id+"-next",{member:id,module:"A",version:"21.4"});
+    write(id+"-next",{...chapter,book:(id==="a"?"21.4 Docs":"v21.4")+"/User/DS_HTML5"});
+  }
+  ensureWikiDirectoryAssignments(store);
+  assert.equal(new Set(listWikiDirectoryAssignments(store).map(a=>a.displayPath.join("/"))).size,4);
 });
 
 test("12-topic chapters preserve scoped owners, edition pairs, source coverage and paused member selections",t=>{

@@ -172,6 +172,19 @@ test("nested ZIP import attaches indexes to HTML only, backfill requires matchin
   assert.equal(badLink.changed,0);
   assert.equal(importKnowledgeProducts(store,options).unchanged,3);
   assert.equal(store.db.prepare("select count(*) from knowledge_wiki_source_outline").pluck().get(),3);
+  // Keep the unrelated broken URL, and make Add a top-level node as well
+  // as a child of Batch Management.
+  const dualTree=tree.replace("{i:2,c:0}]}","{i:2,c:0}]},{i:3,c:0}");
+  const dualChunk=chunk.replace("/Edit.htm","/100%.htm").replace("i:[1],t:['New Batch']","i:[1,3],t:['New Batch','New Batch']");
+  writeFileSync(file,zipSync({"21.3 Docs/Manual.zip":zipSync({
+    [outline+"toc.js"]:strToU8(dualTree),[outline+"toc_Chunk0.js"]:strToU8(dualChunk),
+    "DS_HTML5/Content/SM/Add.htm":strToU8("<h1>Plan a new batch</h1>"),
+    "DS_HTML5/Content/SM/Edit.htm":strToU8("<h1>Set a status</h1>"),
+  })}));
+  assert.equal(backfillWikiOutline(store,file,"21.3",true).changed,1);
+  assert.equal(store.db.prepare("select count(*) from knowledge_wiki_source_outline").pluck().get(),2);
+  pack();
+  assert.equal(backfillWikiOutline(store,file,"21.3",true).changed,1);
   pack(false,chunk.replace("/Add.htm","/Removed.htm"));
   const removed=backfillWikiOutline(store,file,"21.3",true);
   assert.equal(removed.changed,1);assert.equal(removed.unlisted,1);
@@ -353,6 +366,25 @@ test("an outline article keeps its current location when only the older edition 
   assert.ok(wikiDirectoryNeedsRepair(store,{}));
   ensureWikiDirectoryAssignments(store);
   assert.equal(listWikiDirectoryAssignments(store)[0].officialOrder,2);
+});
+
+test("an unindexed subject stays independent and indexed siblings follow official order within a family",t=>{
+  const {store,add,write,chapter}=fixture(t);
+  add("alpha",{member:"family"});
+  add("zulu",{member:"family"});
+  add("peer");add("offline");
+  for(const [order,id] of ["zulu","alpha","peer","offline"].entries()) write(id,{...chapter,order});
+  store.db.prepare("DELETE FROM knowledge_chunks WHERE document_id='offline'").run();
+  const catalog=wikiCatalog(store,{});
+  assert.deepEqual(catalog.byId.get("topic-offline")?.sources.map(s=>s.id),["offline"]);
+  assert.deepEqual(catalog.byId.get("topic-peer")?.sources.map(s=>s.id),["zulu","alpha","peer"]);
+  const plan=catalog.byId.get("topic-peer")!;
+  const pending={...pendingWikiWork(catalog,{topicGroupIds:[plan.topicGroupId]}),catalogKey:catalog.key};
+  restoreWikiProgress(pending,{inBatchCursor:1,failures:[{topicGroupId:plan.topicGroupId}],
+    inBatchVersions:{[plan.topicGroupId]:catalog.chapterVersion(plan)}});
+  const versions=t.mock.method(catalog,"chapterVersion");
+  assert.deepEqual(pendingWikiWork(catalog,pending).topicGroupIds,[]);
+  assert.equal(versions.mock.callCount(),0);
 });
 
 test("large documents split before a combined evidence pass can exceed its budget",t=>{

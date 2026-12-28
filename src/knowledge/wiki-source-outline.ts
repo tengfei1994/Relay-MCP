@@ -143,6 +143,7 @@ function developerLibrary(book:string,heading:string) {
 export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>void=()=>{}, scannedBooks=new Set<string>(), source?:string, version?:string) {
   const archive=source ? archiveIdentity(source,version) : undefined;
   const books=new Map<string,OutlineScript[]>(), targets=new Map<string,SourceOutline | null>();
+  const ambiguous=new Map<string,Set<string>>();
   for(const file of files) {
     if (!isOutlineScript(file.path)) continue;
     const folder=posix.dirname(outlineSourcePath(file.path));
@@ -184,13 +185,19 @@ export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>
         const old=targets.get(key);
         if (old===undefined) targets.set(key,item);
         else if (!old || old.parent!==item.parent || old.book!==item.book || old.library!==item.library ||
-          JSON.stringify(old.path)!==JSON.stringify(item.path)) targets.set(key,null);
+          JSON.stringify(old.path)!==JSON.stringify(item.path)) {
+          const owners=ambiguous.get(key) ?? new Set<string>();
+          if (old) owners.add(outlineBookKey(old));
+          owners.add(outlineBookKey(item));
+          ambiguous.set(key,owners);
+          targets.set(key,null);
+        }
       }
     } catch { warn("Ignored incomplete help outline in "+folder); }
   }
   const result=new Map<string,SourceOutline>();
   for(const [path,entry] of targets) if (entry) result.set(path,entry);
-  return result;
+  return Object.assign(result,{ambiguous});
 }
 
 export function outlineWriter(db: Database.Database) {

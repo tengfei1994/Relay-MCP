@@ -473,6 +473,9 @@ export function pendingWikiWork(catalog: Catalog, payload: {
   for (const [id,{parent,refs,guide}] of Object.entries(failed ?? {})) {
     const live = catalog.byId.get(id);
     if (guide) {
+      // Repartitioning changes the catalog epoch. A provider failure alone
+      // must not rescan all earlier guides at every five-call checkpoint.
+      if (payload.catalogKey===catalog.key) continue;
       if (live?.topicGroupId===id && live.guideKey && refs?.every(ref=>live.guideMembers?.includes(ref))) {
         if (requestedIds && !requestedIds.has(id)) continue;
         if (versions?.[id]===catalog.chapterVersion(live)) continue;

@@ -79,7 +79,8 @@ function orderedSources(plans:ArticlePlan[],entries:Map<string,SourceOutline>) {
     families.get(source.member)!.push(source);
   }
   return [...families.values()].map(sources=>({
-    sources, order:sharedSection(sources,s=>entries.get(s.id))?.order ?? Infinity,
+    sources:sources.sort((a,b)=>versions.compare(a.version,b.version) || entries.get(a.id)!.order-entries.get(b.id)!.order),
+    order:sharedSection(sources,s=>entries.get(s.id))?.order ?? Infinity,
   })).sort((a,b)=>a.order-b.order).flatMap(family=>family.sources);
 }
 
@@ -93,7 +94,8 @@ export function groupOutlinePlans(
   const groups=new Map<string,Positioned[]>();
   const replacement=new Map<string,ArticlePlan>();
   for (const plan of plans) {
-    if (plan.apiParent || !plan.guideMembers || plan.sources.length>maxDocuments) continue;
+    if (plan.apiParent || !plan.guideMembers || plan.sources.length>maxDocuments ||
+        plan.sources.some(source=>!chunkCounts.get(source.id))) continue;
     const source=plan.sources[0];
     const entry=sharedSection(plan.sources,s=>entries.get(s.id));
     if (!entry) continue;

@@ -415,7 +415,9 @@ export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, versi
         const old=previous?.get(id);
         if (typeof old==="string") {
           const oldBook=outlineBookKey(JSON.parse(old));
-          if (!scannedBooks.has(oldBook) && (!entry || outlineBookKey(entry)!==oldBook)) continue;
+          const path=key.slice(key.indexOf("|")+1);
+          if (!scannedBooks.has(oldBook) && !entries.ambiguous.get(path)?.has(oldBook) &&
+              (!entry || outlineBookKey(entry)!==oldBook)) continue;
         }
         if (entry || old) changed+=write(id,entry);
       }
@@ -635,10 +637,12 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       })();
       // Unchanged HTML can move in the publisher's table of contents.
       if (htmlParsed) {
-        const entry=outline.get(outlineSourcePath(relativePath));
+        const targetPath=outlineSourcePath(relativePath);
+        const entry=outline.get(targetPath);
         const old=oldOutline?.get(id);
         const book=typeof old==="string" ? outlineBookKey(JSON.parse(old)) : undefined;
-        if (!book || scannedBooks.has(book) || (entry && outlineBookKey(entry)===book)) writeOutline(id,entry);
+        if (!book || scannedBooks.has(book) || outline.ambiguous.get(targetPath)?.has(book) ||
+            (entry && outlineBookKey(entry)===book)) writeOutline(id,entry);
       }
       // Also run on unchanged documents. Sibling images can change independently
       // of the HTML digest, including on a re-import of pre-image documents.

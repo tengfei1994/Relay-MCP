@@ -2267,7 +2267,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
       };
       let access: WikiAccessSnapshot | undefined;
       let engine: WikiEngineSnapshot | undefined;
-      const provider = wikiListService(store);
+      const provider = wikiListService(store, canProduct);
       const result = await provider.service.list(input, async merge => {
         const snapshot = await wikiRead(read.signal, store, { kind: "list", input, canProduct, merge });
         provider.assertCurrent();

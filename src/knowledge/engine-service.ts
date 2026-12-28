@@ -61,10 +61,10 @@ function wikiBinding(store: KnowledgeStore) {
   return { manager, provider, knowledgeBaseId, endpoint: runtime?.baseUrl, managed: !!runtime };
 }
 
-function wikiForBinding(store: KnowledgeStore, binding: ReturnType<typeof wikiBinding>, assertCurrent?: () => void) {
+function wikiForBinding(store: KnowledgeStore, binding: ReturnType<typeof wikiBinding>, assertCurrent?: () => void, canProduct?: boolean) {
   const { manager, provider, knowledgeBaseId } = binding;
   const engine = knowledgeBaseId ? new EngineWikiService(store, {
-    knowledgeBaseId, assertCurrent,
+    knowledgeBaseId, assertCurrent, canProduct,
     request: (method, path, body, signal) => manager.request(method, path, body, signal),
   }) : undefined;
   return new ActiveWikiService(store, new WikiService(store), engine, provider !== "relay_local");
@@ -75,7 +75,7 @@ export function activeWikiService(store: KnowledgeStore): ActiveWikiService {
 }
 
 /** A queued local snapshot and all remote windows must use one Wiki binding. */
-export function wikiListService(store: KnowledgeStore) {
+export function wikiListService(store: KnowledgeStore, canProduct: boolean) {
   const binding = wikiBinding(store);
   const assertCurrent = () => {
     try {
@@ -87,5 +87,5 @@ export function wikiListService(store: KnowledgeStore) {
     }
     throw new WikiReadConflict("Wiki provider changed. Refresh the page.");
   };
-  return { service: wikiForBinding(store, binding, assertCurrent), assertCurrent };
+  return { service: wikiForBinding(store, binding, assertCurrent, canProduct), assertCurrent };
 }

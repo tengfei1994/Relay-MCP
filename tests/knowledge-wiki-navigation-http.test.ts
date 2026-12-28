@@ -200,6 +200,17 @@ test('Wiki key resolution and ID deep links enforce exact current project/enviro
   const restricted=await app.inject(emptyWindow);
   assert.equal(restricted.statusCode,403,restricted.body);
   assert.equal(restricted.json().total,undefined);
+  // A restriction already in effect on the next read must hide the page
+  // before pagination without blocking an unrelated authorized page.
+  const unrelated = wiki.create({actorId:7, pageKey:"global/unrelated", topicGroupId:"unrelated",
+    title:"Accessible guide", body:"Public text", reason:"fixture"});
+  store.db.prepare("UPDATE knowledge_wiki_pages SET status='published' WHERE id=?").run(unrelated.id);
+  const filtered = await app.inject({url:"/api/knowledge/wiki?limit=1",headers:emptyWindow.headers});
+  assert.equal(filtered.statusCode,200,filtered.body);
+  assert.equal(filtered.json().total,1);
+  assert.equal(filtered.json().items[0].id,unrelated.id);
+  assert.doesNotMatch(filtered.body,/Example|remote-doc|remote-ref/);
+  store.db.prepare("UPDATE knowledge_wiki_pages SET status='draft' WHERE id=?").run(unrelated.id);
   store.db.exec("UPDATE knowledge_product_classifications SET classification='product' WHERE document_id='remote-doc'");
   reclassify=false;
   reprocess=true;

@@ -2,13 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { createTwoFilesPatch } from "diff";
 import { scanCandidateContent } from "./candidate-insight.js";
 import type { KnowledgeStore } from "./store.js";
-import { wikiReadEpoch, wikiSourceVisible, type WikiAccessSnapshot } from "./wiki-access.js";
+import { wikiEngineSourceEpoch, wikiReadEpoch, wikiSourceFilter, wikiSourceVisible, type WikiAccessSnapshot } from "./wiki-access.js";
 import type { WikiCitation, WikiPage, WikiPageListQuery, WikiPageRevision, WikiPageStatus } from "./wiki.js";
 import { canonicalWikiRow, canonicalWikiRows } from "./wiki-identity.js";
 
 /** Auth is owned by the managed engine; this callback must return the raw parsed JSON. */
 export type EngineWikiTransport = (method: "GET" | "POST" | "PUT", path: string, body?: unknown, signal?: AbortSignal) => Promise<unknown>;
-export interface EngineWikiOptions { knowledgeBaseId: string; request: EngineWikiTransport; maxListPages?: number; assertCurrent?: () => void; }
+export interface EngineWikiOptions { knowledgeBaseId: string; request: EngineWikiTransport; maxListPages?: number; assertCurrent?: () => void; canProduct?: boolean; }
 export interface EngineWikiCitation {
   documentId: string; title: string; sourceLocator?: string; sourceSha256?: string;
   productVersion?: string; topicId?: string; chunkIds: string[];
@@ -245,7 +245,7 @@ export class EngineWikiService {
       })),
     })) };
   }
-  private hydrate(row: Row, remote: Row, actorId: number, isAdmin = false, identity?: { duplicateOf?: string }): EngineWikiPage {
+  private hydrate(row: Row, remote: Row, actorId: number, isAdmin = false, identity?: { duplicateOf?: string; combinedRefs?: string[] }): EngineWikiPage {
     const current = this.store.db.prepare("SELECT * FROM knowledge_wiki_pages WHERE id=?").get(row.id) as Row | undefined;
     if (current) {
       if (optional(current.project_id) !== optional(row.project_id) || optional(current.environment) !== optional(row.environment)) throw new Error("Knowledge access denied");
@@ -257,7 +257,7 @@ export class EngineWikiService {
         typeof remote.title !== "string" || typeof remote.content !== "string") throw new EngineWikiError("invalid_response", "Knowledge engine returned a mismatched Wiki page");
     const currentRevision = version(remote.version);
     const scope = engineScope(row);
-    const sources = [...this.sources(storedStrings(row.source_refs_json), scope), ...this.sources(strings(remote.source_refs), scope, true)];
+    const sources = [...this.sources(identity?.combinedRefs ?? storedStrings(row.source_refs_json), scope), ...this.sources(strings(remote.source_refs), scope, true)];
     const byId = new Map(sources.map(source => [String(source.row.id), source]));
     const knownChunks = new Set([...byId.values()].flatMap(source => source.chunks));
     const citedChunks = new Set(strings(remote.chunk_refs));
@@ -379,30 +379,41 @@ export class EngineWikiService {
     // or adding its references to a canonical page.
     const canonicalRemote = duplicateOf ? await this.readRemote(canonical, input.signal) : undefined;
     input.signal?.throwIfAborted();
-    return this.store.db.transaction(() => {
-      input.signal?.throwIfAborted();
-      this.assertReviewer(input.actorId, input.projectId, input.isAdmin);
-      this.assertReviewer(input.actorId, binding.projectId, input.isAdmin);
-      const present = this.store.db.prepare("SELECT id FROM knowledge_wiki_pages WHERE id=? OR (external_slug=? AND id LIKE ?)").get(id, slug, this.prefix + "%");
+    // Hydrate against a single read snapshot. Content scanning and chunk
+    // parsing must finish before taking the SQLite writer lock.
+    const { page, retained, combinedRefs, ids, sourceEpoch } = this.store.db.transaction(() => {
       const resolved = this.sources(refs, binding, true);
-      if (present || epoch !== scopeVersion() || resolved.some(({ row: live }, i) =>
+      if (epoch !== scopeVersion() || resolved.some(({ row: live }, i) =>
             live.id !== sources[i].row.id || citationOrigin(live) !== citationOrigin(sources[i].row) ||
             live.project_id !== sources[i].row.project_id || live.environment !== sources[i].row.environment ||
             live.solution !== sources[i].row.solution || live.module !== sources[i].row.module)) {
         throw new EngineWikiError("conflict", "Wiki discovery changed concurrently; reload and retry");
       }
       const page = this.hydrate(row, remote, input.actorId, input.isAdmin, { duplicateOf });
+      const combinedRefs = [...new Set([...storedStrings(canonical.source_refs_json), ...page.sourceRefs])];
+      const retained = canonicalRemote
+        ? this.hydrate(canonical, canonicalRemote, input.actorId, input.isAdmin, { combinedRefs })
+        : page;
+      const ids = JSON.stringify([...new Set([...page.sourceRefs, ...retained.sourceRefs])]);
+      return { page, retained, combinedRefs, ids, sourceEpoch: wikiEngineSourceEpoch(this.store, ids) };
+    })();
+    input.signal?.throwIfAborted();
+    return this.store.db.transaction(() => {
+      input.signal?.throwIfAborted();
+      this.assertReviewer(input.actorId, input.projectId, input.isAdmin);
+      this.assertReviewer(input.actorId, binding.projectId, input.isAdmin);
+      const present = this.store.db.prepare("SELECT id FROM knowledge_wiki_pages WHERE id=? OR (external_slug=? AND id LIKE ?)").get(id, slug, this.prefix + "%");
+      if (present || epoch !== scopeVersion() || sourceEpoch !== wikiEngineSourceEpoch(this.store, ids))
+        throw new EngineWikiError("conflict", "Wiki discovery changed concurrently; reload and retry");
       this.store.db.prepare("INSERT INTO knowledge_wiki_pages(id,page_key,title,body,status,project_id,environment,product_version,topic_id,solution,module,source_refs_json,current_revision,created_by,created_at,updated_at,external_slug) VALUES (?,?,?,'','draft',?,?,?,?,?,?,?,?,?,?,?,?)")
         .run(id, row.page_key, page.title, row.project_id, row.environment, row.product_version, row.topic_id, row.solution, row.module,
           JSON.stringify(page.sourceRefs), page.currentRevision, input.actorId, now, now, slug);
       this.store.db.prepare("INSERT OR IGNORE INTO knowledge_wiki_revision_sources(page_id,revision,source_refs_json) VALUES (?,?,?)").run(page.id,page.currentRevision,JSON.stringify(page.sourceRefs));
       this.audit(input.actorId, row, duplicateOf ? "wiki.discover_duplicate" : "wiki.discover", changeReason, page.currentRevision,
         duplicateOf ? { canonicalId: duplicateOf } : {});
-      if (!duplicateOf || !canonicalRemote) return page;
-      const combined = [...new Set([...storedStrings(canonical.source_refs_json), ...page.sourceRefs])];
-      this.store.db.prepare("UPDATE knowledge_wiki_pages SET source_refs_json=?,updated_at=? WHERE id=?").run(JSON.stringify(combined), now, duplicateOf);
-      // A validation failure rolls back the draft, audit and combined references.
-      return this.hydrate(canonical, canonicalRemote, input.actorId, input.isAdmin, {});
+      if (duplicateOf) this.store.db.prepare("UPDATE knowledge_wiki_pages SET source_refs_json=?,updated_at=? WHERE id=?")
+        .run(JSON.stringify(combinedRefs), now, duplicateOf);
+      return retained;
     }).immediate();
   }
 
@@ -557,6 +568,7 @@ export class EngineWikiService {
       input.signal?.throwIfAborted();
       if (!this.canRead(input.actorId, input.projectId)) throw new Error("Knowledge access denied");
       if (!Array.isArray(result.pages) || !Number.isSafeInteger(result.total_pages) || Number(result.total_pages) < 0) throw new EngineWikiError("invalid_response", "Knowledge engine returned invalid Wiki pagination");
+      const allowed = visible && this.options.canProduct !== undefined ? wikiSourceFilter(this.store, this.options.canProduct) : undefined;
       for (const value of result.pages) {
         const remote = object(value);
         let row = bySlug.get(String(remote.slug));
@@ -576,7 +588,17 @@ export class EngineWikiService {
         if (seenCanonical.has(String(row.id))) continue;
         // The HTTP snapshot rechecks its catalog version before serialization.
         const identity = visible && this.options.assertCurrent ? {} : undefined;
-        const hydrated = discovered ?? this.hydrate(row, this.slug(row) === String(remote.slug) ? remote : await this.readRemote(row, input.signal), input.actorId, input.isAdmin, identity);
+        let hydrated: EngineWikiPage;
+        try {
+          hydrated = discovered ?? this.hydrate(row, this.slug(row) === String(remote.slug) ? remote : await this.readRemote(row, input.signal), input.actorId, input.isAdmin, identity);
+        } catch (error) {
+          if (allowed && error instanceof WikiSourceError) continue;
+          throw error;
+        }
+        // A provider can add sources absent from the local allow-list. Exclude
+        // inaccessible entries before pagination, then recheck retained sources
+        // in the worker to catch access changes during later upstream reads.
+        if (allowed && !allowed(hydrated.sourceRefs, hydrated.projectId)) continue;
         if (input.status && hydrated.status !== input.status) continue;
         seenCanonical.add(String(row.id));
         const { body: _body, ...summary } = hydrated;

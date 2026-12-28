@@ -477,6 +477,22 @@ test("a global page edit does not invalidate project duplicate discovery", () =>
   assert.equal(duplicate.id, first.id);
 }));
 
+test("a change to a hydrated source before the discovery write prevents persistence", t => fixture(async ({ store, remote, wiki }) => {
+  document(store);
+  generated(remote,"fresh",["doc-1"]);
+  const other = createKnowledgeStore({dbPath:store.db.name});
+  const transaction = store.db.transaction.bind(store.db);
+  let calls = 0;
+  const spy = t.mock.method(store.db, "transaction", (fn: () => unknown) => {
+    if (++calls === 2) other.db.exec("UPDATE knowledge_weknora_documents SET external_chunk_ids_json='[]' WHERE id='doc-1'");
+    return transaction(fn);
+  });
+  try {
+    await assert.rejects(wiki.adopt({actorId:7,projectId:"p1",slug:"fresh",reason:"Discover"}), /changed concurrently/);
+  } finally { spy.mock.restore(); other.close(); }
+  assert.equal(store.db.prepare("SELECT COUNT(*) FROM knowledge_wiki_pages").pluck().get(),0);
+}));
+
 test("generated Wiki fallback identity keeps distinct upstream slugs separate", () => fixture(async ({ store, wiki, remote }) => {
   document(store);
   document(store, { id: "doc-2" });

@@ -72,10 +72,14 @@ test("Wiki generation selects cited original screenshots, refreshes on backfill 
     assert.doesNotMatch(prompt, /data:image|base64/);
     const images = JSON.parse(prompt.split("IMAGE CATALOG:\n")[1].split("\nSOURCE CATALOG:")[0]);
     assert.equal(images.length, calls === 1 ? 0 : 2);
+    const [source]=JSON.parse(prompt.split("SOURCE CATALOG:\n")[1]);
+    assert.deepEqual(source.chunks.map((c:{chunkId:string})=>c.chunkId),["C1","C2"]);
+    assert.equal(source.documentId,"D1");
+    if(images.length) assert.deepEqual(images.map((i:{imageId:string})=>i.imageId),["I1","I2"]);
     if (calls === 3) assert.match(prompt, /Select output fields/);
     return { text: JSON.stringify({ title: "Reports", sections: [{
       key: "options", kind: "common", title: "Set up a report", body: "Select fields.\n\n1. Open options.\n2. Save changes.",
-      sourceRefs: [id], chunkRefs: chunks,
+      chunkRefs: ["C1","C2"],
       figures: images.length && calls !== 3 ? [
         { imageId:"fake",chunkId:chunks[1],afterBlock:1 },
         { ...images[0],chunkId:chunks[0],afterBlock:1 },

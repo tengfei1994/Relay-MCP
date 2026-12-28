@@ -83,21 +83,28 @@ export function visibleWikiPageIds(store: KnowledgeStore, canReadProduct: boolea
 export class WikiReadConflict extends Error {}
 
 export function wikiReadEpoch(store: KnowledgeStore, input: Pick<WikiPageListQuery,"projectId" | "environment">, canProduct: boolean): number {
-  return Number(store.db.prepare(`SELECT COALESCE(SUM(epoch),0) FROM knowledge_wiki_read_epochs
-    WHERE (project_id='' AND environment='' AND ?=1) OR (project_id=? AND environment=?)`)
-    .pluck().get(canProduct ? 1 : 0, input.projectId?.trim() || null, input.environment?.trim() ?? ""));
+  // Include global page changes when visible, but only the selected
+  // directory's assignment changes. Each directory is repaired separately.
+  return Number(store.db.prepare(`SELECT COALESCE(SUM(epoch +
+      CASE WHEN project_id=@project AND environment=@environment THEN directory_epoch ELSE 0 END),0)
+    FROM knowledge_wiki_read_epochs
+    WHERE (project_id='' AND environment='' AND @product=1)
+       OR (project_id=@project AND environment=@environment AND @project<>'')`)
+    .pluck().get({ product: canProduct ? 1 : 0, project: input.projectId?.trim() ?? "", environment: input.environment?.trim() ?? "" }));
 }
 
 export function wikiAccessSnapshot(store: KnowledgeStore, input: WikiPageListQuery, canProduct: boolean) {
-  const grants = store.db.prepare("SELECT project_id,can_review FROM knowledge_acl WHERE user_id=? AND can_read=1")
-    .all(input.actorId) as Array<{ project_id: string; can_review: number }>;
-  const project = grants.find(row => row.project_id === input.projectId);
-  if (input.projectId && !project) throw new Error("Project access denied");
+  const grants = store.db.prepare(`SELECT
+    EXISTS(SELECT 1 FROM knowledge_acl WHERE user_id=@actor AND can_read=1) AS drafts,
+    EXISTS(SELECT 1 FROM knowledge_acl WHERE user_id=@actor AND can_read=1 AND can_review=1) AS globalReview,
+    (SELECT can_review FROM knowledge_acl WHERE user_id=@actor AND project_id=@project AND can_read=1) AS projectReview`)
+    .get({ actor: input.actorId, project: input.projectId ?? null }) as { drafts: number; globalReview: number; projectReview: number | null };
+  if (input.projectId && grants.projectReview === null) throw new Error("Project access denied");
   return {
     epoch: wikiReadEpoch(store, input, canProduct),
-    drafts: Boolean(input.isAdmin || grants.length),
-    globalReview: Boolean(input.isAdmin || grants.some(row => row.can_review)),
-    projectReview: Boolean(project?.can_review),
+    drafts: Boolean(input.isAdmin || grants.drafts),
+    globalReview: Boolean(input.isAdmin || grants.globalReview),
+    projectReview: Boolean(grants.projectReview),
   };
 }
 export type WikiAccessSnapshot = ReturnType<typeof wikiAccessSnapshot>;

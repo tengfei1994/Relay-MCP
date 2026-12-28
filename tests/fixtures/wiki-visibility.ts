@@ -12,6 +12,7 @@ export function removeWikiReadMigration(store: KnowledgeStore) {
     DROP TABLE knowledge_wiki_read_refs;
     DROP INDEX idx_wiki_read_mapped_document;
     DROP INDEX idx_wiki_engine_slug;
+    DROP INDEX idx_wiki_reader_acl;
     DELETE FROM schema_migrations WHERE version='064-wiki-read-visibility';
   `);
 }

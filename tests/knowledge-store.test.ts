@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { createKnowledgeStore } from "../src/knowledge/store.ts";
-import { visibleWikiPageIds, wikiEngineSourceEpoch, wikiReadEpoch } from "../src/knowledge/wiki-access.ts";
+import { visibleWikiPageIds, wikiAccessSnapshot, wikiEngineSourceEpoch, wikiReadEpoch } from "../src/knowledge/wiki-access.ts";
 import { removeWikiReadMigration } from "./fixtures/wiki-visibility.ts";
 import { INITIAL_KNOWLEDGE_SCHEMA } from "../src/knowledge/migrations/001-initial.ts";
 import { KNOWLEDGE_DOMAIN_SCHEMA } from "../src/knowledge/migrations/002-domain.ts";
@@ -73,6 +73,35 @@ test("Wiki visibility upgrade follows existing references, engine aliases and ex
   assert.ok(epoch("1","dev") > beforeReplace);
   assert.ok(engineEpoch() > oldEngine);
   assert.equal(epoch("2"), removed);
+});
+
+test("project reads share global page dependencies but not global directory repairs or reviewer grants", t => {
+  const root = mkdtempSync(join(tmpdir(), "relay-scope-snapshot-"));
+  const store = createKnowledgeStore({ dbPath:join(root,"knowledge.db") });
+  t.after(() => { store.close(); cleanup(root); });
+  store.db.exec(`INSERT INTO knowledge_acl(project_id,user_id,can_read,can_review)
+      VALUES('1',7,1,0),('2',7,1,1),('3',7,0,1);
+    INSERT INTO knowledge_wiki_pages(id,page_key,title,body,created_by,created_at,updated_at)
+      VALUES('page','page','Test','Example',0,'now','now')`);
+  const snapshot = (projectId?:string) => wikiAccessSnapshot(store,{actorId:7,projectId},true);
+  const project = snapshot("1"), global = snapshot();
+  assert.ok(project.drafts && project.globalReview && !project.projectReview);
+  assert.equal(snapshot("2").projectReview,true);
+  assert.throws(() => snapshot("3"),/denied/);
+  const assign = store.db.prepare(`INSERT INTO knowledge_wiki_directory_assignments
+    (scope_project_id,identity_key,page_id,display_path,taxonomy_version,created_at,updated_at)
+    VALUES(?,'page:page','page','Path',3,'now','now')`);
+  assign.run("");
+  const repaired = snapshot();
+  assert.ok(repaired.epoch > global.epoch);
+  assert.deepEqual(snapshot("1"),project);
+  assign.run("1");
+  const scoped = snapshot("1");
+  assert.ok(scoped.epoch > project.epoch);
+  assert.deepEqual(snapshot(),repaired);
+  store.db.exec("UPDATE knowledge_wiki_pages SET title='New title' WHERE id='page'");
+  assert.ok(snapshot("1").epoch > scoped.epoch);
+  assert.ok(snapshot().epoch > repaired.epoch);
 });
 
 test("both stored and serialized Wiki IDs must remain authorized", t => {

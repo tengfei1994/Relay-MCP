@@ -74,6 +74,7 @@ export const WIKI_READ_VISIBILITY_MIGRATION = {
   sql: `
 CREATE TABLE knowledge_wiki_read_epochs (
   project_id TEXT NOT NULL, environment TEXT NOT NULL, epoch INTEGER NOT NULL,
+  directory_epoch INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(project_id,environment)
 ) WITHOUT ROWID;
 CREATE TABLE knowledge_wiki_read_refs (
@@ -85,6 +86,7 @@ CREATE TABLE knowledge_wiki_engine_source_epochs (
 CREATE INDEX idx_wiki_read_refs_document ON knowledge_wiki_read_refs(document_id);
 CREATE INDEX idx_wiki_read_mapped_document ON knowledge_migration_documents(local_document_id,document_id);
 CREATE INDEX idx_wiki_engine_slug ON knowledge_wiki_pages(external_slug) WHERE external_slug IS NOT NULL;
+CREATE INDEX idx_wiki_reader_acl ON knowledge_acl(user_id,can_review) WHERE can_read=1;
 INSERT INTO knowledge_wiki_read_refs(page_id,document_id) ${sourceRefs("p")};
 CREATE TRIGGER wiki_read_refs_insert AFTER INSERT ON knowledge_wiki_pages BEGIN
   DELETE FROM knowledge_wiki_read_refs WHERE page_id=NEW.id;
@@ -105,9 +107,13 @@ ${watch("wiki_article_revisions", ["page_id","revision","member_topics_json","la
   rows => bumpPages(rows.map(row => `SELECT ${row}.page_id`).join(" UNION ")))}
 ${watch("wiki_page_revisions", ["page_id","revision","author_id"],
   rows => bumpPages(rows.map(row => `SELECT ${row}.page_id`).join(" UNION ")))}
+-- Project directories include global pages but use their own assignments.
 ${watch("wiki_directory_assignments", ["scope_project_id","scope_environment","identity_key","page_id","topic_group_id",
     "display_path","directory_context","raw_path","classification_source","taxonomy_version"],
-  rows => rows.map(row => bump(`VALUES(${row}.scope_project_id,${row}.scope_environment,1)`)).join("\n"))}
+  rows => rows.map(row => `
+    INSERT INTO knowledge_wiki_read_epochs(project_id,environment,epoch,directory_epoch)
+      VALUES(${row}.scope_project_id,${row}.scope_environment,0,1)
+      ON CONFLICT(project_id,environment) DO UPDATE SET directory_epoch=directory_epoch+1;`).join("\n"))}
 ${watch("wiki_sections", ["id","page_id","product_version","section_key","section_kind","title","body","sort_order","current_revision"],
   rows => bumpPages(rows.map(row => `SELECT ${row}.page_id`).join(" UNION ")))}
 ${watch("wiki_section_citations", ["id","section_id","document_id","external_document_id","chunk_id","product_version","quote_hash","created_at"],

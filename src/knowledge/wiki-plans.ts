@@ -98,6 +98,10 @@ function chapters(families: Family[], key: string) {
   });
 }
 
+// Both the planner and the reader alias knowledge_product_documents as p.
+export const WIKI_SOURCE_MEMBER_SQL = `COALESCE(NULLIF(p.topic_group_id,''),(SELECT b.topic_id FROM knowledge_product_document_bindings b
+        WHERE b.document_id=p.id AND b.status='active'),'family:' || p.document_family_id)`;
+
 /** Keep editions of a source family together. Merge families only on an
  * exact subject within the same area, language, product and access boundary. */
 export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
@@ -107,8 +111,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
   if (cached?.key === key) return cached;
   const rows = store.db.prepare(`
     SELECT d.id,d.title,d.solution,d.module,d.project_name_snapshot AS product,p.document_family_id AS familyId,
-      COALESCE(NULLIF(p.topic_group_id,''),(SELECT b.topic_id FROM knowledge_product_document_bindings b
-        WHERE b.document_id=p.id AND b.status='active'),'family:' || p.document_family_id) AS member,
+      ${WIKI_SOURCE_MEMBER_SQL} AS member,
       p.version,p.language,p.source_path AS sourcePath,p.source_sha256 AS sourceSha256,
       d.source_sha256 AS documentSha,p.normalized_content_sha256 AS normalizedSha,p.parser_version AS parser,
       CASE WHEN c.classification='product' THEN 1 ELSE 0 END AS publicSource

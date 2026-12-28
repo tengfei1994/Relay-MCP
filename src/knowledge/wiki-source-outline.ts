@@ -111,8 +111,13 @@ function localPath(book:string,url:string) {
   let path:string;
   try { path=decodeURIComponent(url.split(/[?#]/,1)[0]).replaceAll("\\","/").replace(/^\/+/,""); }
   catch { return null; }
-  if (!/\.html?$/i.test(path) || /(^|\/)\.\.(\/|$)|[:\0]/.test(path)) return;
-  return posix.join(book,path);
+  if (!/\.html?$/i.test(path)) return;
+  // Normalize within the book before adding its archive prefix. A broken
+  // link cannot establish that another page was deliberately unlisted.
+  if (/[:\0]/.test(path)) return null;
+  const relative=posix.normalize(path);
+  if (relative.startsWith("../")) return null;
+  return posix.join(book,relative);
 }
 
 // A book can be at the archive root. Use the logical archive name without

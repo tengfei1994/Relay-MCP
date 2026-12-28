@@ -5,7 +5,7 @@ import { apiTopic, apiTopicPath, guidePath, referencePath } from "./wiki-api-top
 import { readingPaths, wikiSourceContext } from "./wiki-topics.js";
 import { WikiReadConflict, wikiReadEpoch } from "./wiki-access.js";
 import { outlineVolume, readingSection, sharedSection } from "./wiki-outline-plans.js";
-import { wikiCatalog } from "./wiki-plans.js";
+import { wikiCatalog, WIKI_SOURCE_MEMBER_SQL } from "./wiki-plans.js";
 import type { SourceOutline } from "./wiki-source-outline.js";
 
 export const WIKI_DIRECTORY_TAXONOMY_VERSION = 4;
@@ -152,7 +152,7 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
   if (refs.size) {
     if (withOutline) {
       const sourceRows=store.db.prepare(`SELECT p.id,p.version,p.language,p.source_path AS path,d.solution,d.module,d.project_name_snapshot AS product,o.entry_json,c.classification,
-        COALESCE(NULLIF(p.topic_group_id,''),p.document_family_id) AS member
+        ${WIKI_SOURCE_MEMBER_SQL} AS member
         FROM json_each(?) j
         CROSS JOIN knowledge_product_documents p INDEXED BY idx_wiki_source_products ON p.id=j.value
         CROSS JOIN knowledge_documents d INDEXED BY idx_wiki_source_documents ON d.id=p.id

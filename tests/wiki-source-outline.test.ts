@@ -91,6 +91,17 @@ test("separate root manuals cannot share a chapter while edition folders retain 
   assert.equal(wikiCatalog(store,{}).plans.length,1);
 });
 
+test("TOC paths normalize inside the book and escaping links cannot authorize removal",()=>{
+  const scanned=new Set<string>();
+  const parse=(target:string)=>parseHelpOutlines([script(outline+"toc.js",tree),
+    script(outline+"toc_Chunk0.js",chunk.replace("Content/SM/Add.htm",target))],undefined,scanned);
+  assert.equal(parse("Content/../Content/SM/Add.htm").get("DS_HTML5/Content/SM/Add.htm")?.order,2);
+  assert.equal(scanned.size,1);
+  scanned.clear();
+  assert.equal(parse("Content/%2e%2e/../outside.htm").size,2);
+  assert.equal(scanned.size,0);
+});
+
 test("a malformed link does not discard valid links from the same book",()=>{
   const parsed=parseHelpOutlines([script(outline+"toc.js",tree),
     script(outline+"toc_Chunk0.js",chunk.replace("Edit.htm","100%.htm"))]);
@@ -366,6 +377,23 @@ test("an outline article keeps its current location when only the older edition 
   assert.ok(wikiDirectoryNeedsRepair(store,{}));
   ensureWikiDirectoryAssignments(store);
   assert.equal(listWikiDirectoryAssignments(store)[0].officialOrder,2);
+});
+
+test("the directory follows the latest chapter for editions linked by an active binding",t=>{
+  const {store,add,chapter,write}=fixture(t);
+  add("early",{version:"21.1"});add("late");
+  store.db.exec(`UPDATE knowledge_product_documents SET topic_group_id='';
+    INSERT INTO knowledge_topics(id,canonical_key,canonical_title,created_at,updated_at) VALUES ('linked','linked','Guide','now','now');
+    INSERT INTO knowledge_product_document_bindings(id,topic_id,document_id,product_version,source_path,created_at,updated_at)
+      SELECT id,'linked',id,version,source_path,'now','now' FROM knowledge_product_documents;`);
+  write("early",{...chapter,book:"21.1 Docs/User/DS_HTML5",parent:"former",path:["Legacy"]});
+  write("late",chapter);
+  assert.equal(wikiCatalog(store,{}).plans.length,1);
+  new WikiService(store).upsertGenerated({topicGroupId:"linked",pageKey:"linked",title:"Guide",body:"Body",fingerprint:"linked",
+    sourceRefs:["early","late"],supportedVersions:["21.1","21.3"],sections:[{key:"main",kind:"common",title:"Overview",body:"Body",
+      citations:["early","late"].map(documentId=>({documentId,chunkIds:[documentId+":chunk:0"]})),sortOrder:0}]});
+  ensureWikiDirectoryAssignments(store);
+  assert.deepEqual(listWikiDirectoryAssignments(store)[0].displayPath,["SampleManager",...chapter.path]);
 });
 
 test("an unindexed subject stays independent and indexed siblings follow official order within a family",t=>{

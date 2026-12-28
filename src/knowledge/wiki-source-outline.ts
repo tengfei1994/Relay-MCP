@@ -35,23 +35,24 @@ function madcap(files:OutlineScript[]) {
   const start = text.indexOf("tree:");
   if (start === -1 || !text.endsWith("});")) throw Error("Invalid MadCap tree");
   const tree = JSON.parse(text.slice(start+5,-3).replace(/([{,])\s*([inc])\s*:/g,'$1"$2":'));
-  const entries = new Map<string,{title:string;url:string}>();
+  const entries = new Map<string,{title:string;url:string;chunk:number}>();
   for (const file of files) {
     if (file === main) continue;
+    const chunkId=Number(file.path.match(/_Chunk(\d+)\.js$/i)?.[1]);
     const chunk = file.read();
     for (const [,url,ids,titles] of chunk.matchAll(/'([^'\r\n]+)':\{i:\[([\d, ]+)\],t:\[((?:'(?:\\.|[^'\\])*'[,]?\s*)+)\],b:\[/g)) {
       const names = Array.from(titles.matchAll(/'((?:\\.|[^'\\])*)'/g), m=>m[1].replace(/\\(['\\])/g,"$1"));
       ids.split(",").forEach((id,index)=>{
         if (entries.has(id.trim()) || entries.size>=MAX_NODES) throw Error("Invalid MadCap index");
-        entries.set(id.trim(),{url,title:names[index] ?? names[0]});
+        entries.set(id.trim(),{url,title:names[index] ?? names[0],chunk:chunkId});
       });
     }
   }
   const nodes = new Map<string,Node>();
-  type Branch = {i:number;n?:Branch[]};
+  type Branch = {i:number;c?:number;n?:Branch[]};
   function visit(branch:Branch, depth:number):string {
     const id=String(branch.i), entry=entries.get(id);
-    if (!entry || depth>24 || nodes.has(id)) throw Error("Incomplete MadCap tree");
+    if (!entry || (branch.c!=null && branch.c!==entry.chunk) || depth>24 || nodes.has(id)) throw Error("Incomplete MadCap tree");
     const node = {id,...entry,children:[] as string[]};
     nodes.set(id,node);
     node.children=(branch.n ?? []).map(child=>visit(child,depth+1));
@@ -63,21 +64,27 @@ function madcap(files:OutlineScript[]) {
 
 function innovasys(files:OutlineScript[]) {
   const nodes = new Map<string,Node>(), groups = new Map<string,string[]>();
-  const required=new Set<string>();
+  const required=new Map<string,{file:string;parent:string}>();
+  const locations=new Map<string,{file:string;link:string|null}>();
   let root: string | undefined;
   for (const file of files) {
+    const name=posix.basename(outlineSourcePath(file.path)).replace(/\.js$/i,"").toLowerCase();
     const text=file.read();
     let count=0;
     for (const [,id,chunk,rows] of text.matchAll(/injectNodeInfo\(\s*"([^"]+)",\s*(null|"[^"]+"),\s*\[([\s\S]*?)\]\s*\)\s*}/g)) {
       if (groups.has(id) || (chunk==="null" && root!==undefined)) throw Error("Duplicate TOC root or group");
       count++;
-      if (chunk==="null") root=id;
+      if (chunk==="null") {
+        if (name!=="c0") throw Error("Misplaced Innovasys root");
+        root=id;
+      }
+      locations.set(id,{file:name,link:JSON.parse(chunk)?.toLowerCase() ?? null});
       const children:string[]=[];
       groups.set(id,children);
       for (const item of JSON.parse("["+rows.trim().replace(/,$/,"")+"]")) {
         if (typeof item.id!=="string" || typeof item.t!=="string" || nodes.has(item.id) || nodes.size>=MAX_NODES)
           throw Error("Invalid Innovasys node");
-        if (item.cc) required.add(item.id);
+        if (item.cc) required.set(item.id,{file:item.cc.toLowerCase(),parent:name});
         children.push(item.id);
         nodes.set(item.id,{id:item.id,title:item.t,url:item.u,children:[]});
       }
@@ -85,7 +92,14 @@ function innovasys(files:OutlineScript[]) {
     if (!count || count!==text.split("injectNodeInfo").length-1) throw Error("Invalid Innovasys chunk");
   }
   if (root===undefined || nodes.has(root)) throw Error("Missing Innovasys root");
-  for (const id of required) if (!groups.has(id)) throw Error("Missing Innovasys child chunk");
+  // cc identifies the file that defines this group. The second argument
+  // to injectNodeInfo can name the declaring file, e.g. c0 inside c1.js.
+  for (const [id,expected] of required) {
+    const actual=locations.get(id);
+    if (actual?.file!==expected.file || (actual.link!==expected.parent && actual.link!==expected.file))
+      throw Error("Missing or misplaced Innovasys child chunk");
+  }
+  if (locations.size!==required.size+1) throw Error("Unexpected Innovasys group");
   for (const node of nodes.values()) node.children=groups.get(node.id) ?? [];
   return {roots:groups.get(root)!,nodes};
 }
@@ -149,7 +163,8 @@ export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>
       for(const [key,item] of found) {
         const old=targets.get(key);
         if (old===undefined) targets.set(key,item);
-        else if (old?.parent!==item.parent || old.book!==item.book) targets.set(key,null);
+        else if (!old || old.parent!==item.parent || old.book!==item.book || old.library!==item.library ||
+          JSON.stringify(old.path)!==JSON.stringify(item.path)) targets.set(key,null);
       }
     } catch { warn("Ignored incomplete help outline in "+folder); }
   }

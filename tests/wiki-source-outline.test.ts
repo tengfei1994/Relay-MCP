@@ -148,6 +148,15 @@ test("a partial archive removes obsolete links only from the book with an update
   assert.equal(repaired.changed,1);
   assert.equal(repaired.warnings.length,1);
   assert.deepEqual(books.all(),["A/DS_HTML5","B/DS_HTML5"]);
+  writeFileSync(file,zipSync({
+    "Data/Tocs/toc.js":strToU8(tree),
+    "Data/Tocs/toc_Chunk0.js":strToU8(chunk.replace("/Content/SM/Add.htm","/B/DS_HTML5/Content/SM/Add.htm")),
+    "B/DS_HTML5/Content/SM/Add.htm":strToU8("<h1>Plan an experiment</h1>"),
+  }));
+  const external=backfillWikiOutline(store,file,"21.3",true);
+  assert.equal(external.matched,1);
+  assert.equal(external.changed,0);
+  assert.deepEqual(books.all(),["A/DS_HTML5","B/DS_HTML5"]);
   writeFileSync(file,zipSync({["B/"+outline+"toc.js"]:strToU8(tree)}));
   assert.throws(()=>backfillWikiOutline(store,file,"21.3",true),/Ignored incomplete help outline/);
   assert.deepEqual(books.all(),["A/DS_HTML5","B/DS_HTML5"]);
@@ -178,6 +187,7 @@ test("root libraries with identical parent IDs keep their own plans and localize
     ...chapter,book:".",library,order:i+1,path:[i===2 ? "Connect" : "Getting started"],
   }));
   assert.equal(sharedSection(entries.slice(0,2).map(entry=>({version:"21.3",entry})),s=>s.entry),undefined);
+  assert.equal(sharedSection([entries[0],entries[2]].map(entry=>({version:"21.3",entry})),s=>s.entry),undefined);
   for(const [i,entry] of entries.entries()) {
     const id="guide"+i;
     add(id,{lang:"fr"});
@@ -332,6 +342,11 @@ test("a missing child chunk never turns an index page into a leaf and localized 
   const warnings:string[]=[];
   assert.equal(parseHelpOutlines([missing],w=>warnings.push(w)).size,0);
   assert.equal(warnings.length,1);
+  const scriptBody=(link:string)=>`(function () { Innovasys.DynamicToc.injectNodeInfo("n1","${link}",[{"id":"n2","t":"Example","u":"item.htm"}])})();`;
+  assert.equal(parseHelpOutlines([missing,script("VGL/_toc/c2.js",scriptBody("c2"))]).size,0);
+  assert.equal(parseHelpOutlines([missing,script("VGL/_toc/c3.js",scriptBody("c2"))]).size,0);
+  assert.equal(parseHelpOutlines([missing,script("VGL/_toc/c3.js",scriptBody("c0"))]).size,2);
+  assert.equal(parseHelpOutlines([script(outline+"toc.js",tree),script(outline+"toc_Chunk1.js",chunk)]).size,0);
   const entry={book:"Test",library:"",order:1,path:["Actions"],parent:"p"};
   readingSection(entry)[0]+=" (fr)";
   assert.deepEqual(readingSection(entry),["Actions"]);

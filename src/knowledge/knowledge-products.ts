@@ -383,11 +383,11 @@ export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, versi
         if (entry) matched++;
         else unlisted++;
         if (!write) continue;
-        if (!entry) {
-          const old=previous?.get(doc.id);
-          if (typeof old!=="string" || !scannedBooks.has(outlineBookKey(JSON.parse(old)))) continue;
-        }
-        changed+=write(doc.id,entry);
+        // A valid outer book might also link into a missing or corrupt
+        // nested book. Don't transfer its existing links to the outer book.
+        const old=previous?.get(doc.id);
+        if (typeof old==="string" && !scannedBooks.has(outlineBookKey(JSON.parse(old)))) continue;
+        if (entry || old) changed+=write(doc.id,entry);
       }
       return {version,applied:apply,matched,changed,unlisted,unmatched:docs.length-matched-unlisted,warnings};
     });

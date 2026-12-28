@@ -18,7 +18,8 @@ export function sharedSection<T extends {version:string}>(sources:T[], lookup:(s
   for(const source of sources) {
     if (source.version!==version) continue;
     const item=lookup(source);
-    if (!item || (entry && (entry.book!==item.book || entry.library!==item.library || entry.parent!==item.parent))) return;
+    if (!item || (entry && (entry.book!==item.book || entry.library!==item.library || entry.parent!==item.parent ||
+        JSON.stringify(entry.path)!==JSON.stringify(item.path)))) return;
     if (!entry || item.order<entry.order) entry=item;
   }
   if (!entry) return;

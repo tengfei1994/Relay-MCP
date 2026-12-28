@@ -73,8 +73,12 @@ CREATE TRIGGER wiki_read_refs_delete AFTER DELETE ON knowledge_wiki_pages BEGIN
   DELETE FROM knowledge_wiki_read_refs WHERE page_id=OLD.id;
 END;
 ${watch("wiki_pages", ["id","project_id","environment","status","current_revision","source_refs_json","topic_group_id",
-    "title","topic_id","product_version","supported_versions_json","directory_path","solution","module"],
+    "title","topic_id","product_version","supported_versions_json","directory_path","solution","module","generation_status","created_by"],
   rows => rows.map(row => bump(`VALUES(${scope(row)},1)`)).join("\n"))}
+${watch("wiki_article_revisions", ["page_id","revision","member_topics_json"],
+  rows => bumpPages(rows.map(row => `SELECT ${row}.page_id`).join(" UNION ")))}
+${watch("wiki_page_revisions", ["page_id","revision","author_id"],
+  rows => bumpPages(rows.map(row => `SELECT ${row}.page_id`).join(" UNION ")))}
 ${watch("wiki_directory_assignments", ["scope_project_id","scope_environment","identity_key","page_id","topic_group_id",
     "display_path","directory_context","raw_path","classification_source","taxonomy_version"],
   rows => rows.map(row => bump(`VALUES(${row}.scope_project_id,${row}.scope_environment,1)`)).join("\n"))}

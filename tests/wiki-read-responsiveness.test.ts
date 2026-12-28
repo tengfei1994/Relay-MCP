@@ -172,6 +172,27 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
     assert.equal(result.pages[0].directoryPath, "New path");
     assert.ok(!spy.mock.calls.some(call => String(call.arguments[0]).includes("AS __wiki_rowid")), "never rebuild the catalog on Web");
   });
+  await t.test("draft coverage changes invalidate the whole outline", async () => {
+    store.db.exec(`
+      UPDATE knowledge_wiki_pages SET title='Coverage '||id WHERE id IN ('p70','p71');
+      UPDATE knowledge_wiki_pages SET generation_status='manual',source_refs_json='["doc70"]' WHERE id='p71';
+      INSERT INTO knowledge_wiki_page_revisions(id,page_id,revision,title,body,change_reason,author_id,created_at)
+        VALUES('r70','p70',1,'Page 70','Body','test',0,'now'),('r71','p71',1,'Page 71','Body','test',0,'now');
+      INSERT INTO knowledge_wiki_article_revisions(page_id,revision,member_topics_json,layout_json,sections_json)
+        VALUES ('p70',1,'["t71"]','{}','[]');
+    `);
+    const query = outline + "?search=Coverage";
+    const includesDraft = async () => ((await (await fetch(query)).json() as any).pages as Array<{id:string}>).some(row => row.id === "p71");
+    onSnapshot = () => {};
+    assert.equal(await includesDraft(), true);
+    onSnapshot = () => store.db.exec("UPDATE knowledge_wiki_pages SET generation_status='succeeded' WHERE id='p71'");
+    assert.equal(await includesDraft(), false);
+    onSnapshot = () => store.db.exec("UPDATE knowledge_wiki_page_revisions SET author_id=7 WHERE id='r71'");
+    assert.equal(await includesDraft(), true);
+    store.db.exec("UPDATE knowledge_wiki_page_revisions SET author_id=0 WHERE id='r71'");
+    onSnapshot = () => store.db.exec("UPDATE knowledge_wiki_article_revisions SET member_topics_json='[]' WHERE page_id='p70'");
+    assert.equal(await includesDraft(), true);
+  });
   await t.test("repeated source withdrawals result in a bounded conflict", async () => {
     let changes = 0;
     onSnapshot = () => prepare("UPDATE knowledge_documents SET lifecycle='draft' WHERE id=?").run("doc" + (30 + ++changes));

@@ -1,4 +1,5 @@
 import type { KnowledgeStore } from "./store.js";
+import type { Statement } from "better-sqlite3";
 import type { WikiPageListQuery, WikiPageSummary } from "./wiki.js";
 
 type Row = Record<string, unknown>;
@@ -9,16 +10,20 @@ function sourceLookup(store: KnowledgeStore) {
   const local = store.db.prepare(`SELECT d.id,COALESCE(d.project_id,(SELECT s.source_project_id FROM knowledge_scope_bindings s WHERE s.document_id=d.id AND s.source_project_id IS NOT NULL ORDER BY s.updated_at DESC LIMIT 1)) AS project_id,d.lifecycle,c.classification FROM knowledge_documents d
     LEFT JOIN knowledge_product_classifications c ON c.document_id=d.id WHERE d.id=? AND d.kind='product_document'`);
   const cache = new Map<string, Row | undefined>();
+  let engineById: Statement | undefined, mapping: Statement | undefined, classificationById: Statement | undefined;
   const lookup = (ref: string) => {
     const source = local.get(ref) as Row | undefined;
     if (source) return source;
-    const engine = store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE id=? OR external_document_id=? LIMIT 1").get(ref, ref) as Row | undefined;
+    engineById ??= store.db.prepare("SELECT id,status,upstream_verified_at,project_id FROM knowledge_weknora_documents WHERE id=? OR external_document_id=? LIMIT 1");
+    const engine = engineById.get(ref, ref) as Row | undefined;
     if (!engine || engine.status !== "published" || !engine.upstream_verified_at) return undefined;
-    const mapped = store.db.prepare(`SELECT d.id,COALESCE(d.project_id,(SELECT s.source_project_id FROM knowledge_scope_bindings s WHERE s.document_id=d.id AND s.source_project_id IS NOT NULL ORDER BY s.updated_at DESC LIMIT 1)) AS project_id,d.lifecycle,c.classification FROM knowledge_migration_documents m
+    mapping ??= store.db.prepare(`SELECT d.id,COALESCE(d.project_id,(SELECT s.source_project_id FROM knowledge_scope_bindings s WHERE s.document_id=d.id AND s.source_project_id IS NOT NULL ORDER BY s.updated_at DESC LIMIT 1)) AS project_id,d.lifecycle,c.classification FROM knowledge_migration_documents m
       JOIN knowledge_documents d ON d.id=m.local_document_id LEFT JOIN knowledge_product_classifications c ON c.document_id=d.id
-      WHERE m.document_id=? ORDER BY (m.status='published') DESC LIMIT 1`).get(engine.id) as Row | undefined;
+      WHERE m.document_id=? ORDER BY (m.status='published') DESC LIMIT 1`);
+    const mapped = mapping.get(engine.id) as Row | undefined;
     if (mapped) return mapped;
-    const classification = store.db.prepare("SELECT classification FROM knowledge_product_classifications WHERE document_id=?").get(engine.id) as Row | undefined;
+    classificationById ??= store.db.prepare("SELECT classification FROM knowledge_product_classifications WHERE document_id=?");
+    const classification = classificationById.get(engine.id) as Row | undefined;
     return { project_id: engine.project_id, lifecycle: "approved", classification: classification?.classification };
   };
   return (ref: string) => {
@@ -91,7 +96,7 @@ export type WikiAccessSnapshot = ReturnType<typeof wikiAccessSnapshot>;
 /** Recheck just the returned window after the worker and any engine pagination.
  * A provider can supply additional refs, including citations absent from the
  * local page. Check both sets against the same fresh document cache. */
-export function assertWikiWindowAccess(store: KnowledgeStore, input: WikiPageListQuery, canProduct: boolean, items: WikiPageSummary[], snapshot: WikiAccessSnapshot, validateEngine?: () => void) {
+export function assertWikiWindowAccess(store: KnowledgeStore, input: WikiPageListQuery, canProduct: boolean, items: WikiPageSummary[], snapshot: WikiAccessSnapshot, validateEngine?: (canProduct: boolean) => void) {
   const { projectId, environment } = input;
   store.db.transaction(() => {
     const current = wikiAccessSnapshot(store, input, canProduct);
@@ -99,7 +104,7 @@ export function assertWikiWindowAccess(store: KnowledgeStore, input: WikiPageLis
         (snapshot.projectReview && !current.projectReview)) throw new Error("Wiki draft access changed");
     if (snapshot.epoch !== current.epoch)
       throw new WikiReadConflict("Wiki visibility changed. Refresh the page.");
-    validateEngine?.();
+    validateEngine?.(canProduct);
     if (!items.length) return;
     const rows = store.db.prepare(`SELECT id,project_id,environment,status,current_revision,source_refs_json
       FROM knowledge_wiki_pages WHERE id IN (SELECT value FROM json_each(?))`)

@@ -69,14 +69,16 @@ export class ActiveWikiService {
   async list(input: ScopedListInput, readLocal?: (merge: boolean) => Promise<{
     local: WikiPageListResult;
     visiblePageIds: string[];
-    onEngineRead?: (validate: () => void) => void;
-  }>): Promise<WikiPageListResult> {
+    onEngineRead?: (validate: (canProduct: boolean) => void) => void;
+  }>, signal?: AbortSignal): Promise<WikiPageListResult> {
+    signal?.throwIfAborted();
     const localInput = this.localListInput(input);
     const limit = Math.max(1, Math.min(200, Math.trunc(input.limit ?? 50)));
     const offset = Math.max(0, Math.trunc(input.offset ?? 0));
     // HTTP reads use one background snapshot for the local catalog and
     // engine allow-list, even if pagination spans many provider windows.
     const snapshot = await readLocal?.(Boolean(this.engine));
+    signal?.throwIfAborted();
     if (!this.engine) return snapshot?.local ?? this.local.list({ ...localInput, limit, offset });
     if (snapshot) input = { ...input, visiblePageIds: snapshot.visiblePageIds };
 
@@ -92,10 +94,12 @@ export class ActiveWikiService {
       load: (offset: number) => Promise<WikiPageListResult & { items: T[] }>,
     ): Promise<T[]> => {
       const first = await load(0);
+      signal?.throwIfAborted();
       const items: T[] = [...first.items];
       let cursor = items.length;
       while (cursor < first.total) {
         const page = await load(cursor);
+        signal?.throwIfAborted();
         items.push(...page.items);
         if (!page.items.length) break;
         const nextCursor = cursor + page.items.length;
@@ -108,15 +112,17 @@ export class ActiveWikiService {
     const local = snapshot?.local.items ?? await collect(offsetValue => Promise.resolve(this.local.list({ ...localInput, limit: window, offset: offsetValue })));
     let engine: WikiPageListResult["items"];
     try {
-      engine = await collect(offsetValue => this.engine!.list({ ...input, limit: window, offset: offsetValue }));
+      engine = await collect(offsetValue => this.engine!.list({ ...input, limit: window, offset: offsetValue, signal }));
     } catch (error) {
+      signal?.throwIfAborted();
       if (!(error instanceof EngineWikiError) || error.code !== "unavailable") throw error;
       // An unavailable engine must never expose a partially merged result.
       if (snapshot) return { items: local.slice(offset, offset + limit), total: local.length, limit, offset };
       return this.local.list({ ...localInput, limit, offset });
     }
 
-    snapshot?.onEngineRead?.(() => this.engine!.assertListSources(engine));
+    signal?.throwIfAborted();
+    snapshot?.onEngineRead?.(canProduct => this.engine!.assertListSources(engine, canProduct));
     const merged = [...local, ...engine.filter(item => !this.enginePageShadowed(item, local))];
     const identity = (item: WikiPageListResult["items"][number]) => {
       const raw = item as unknown as Record<string, unknown>;

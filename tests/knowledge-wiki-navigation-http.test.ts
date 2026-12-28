@@ -134,11 +134,13 @@ test('Wiki key resolution and ID deep links enforce exact current project/enviro
   store.db.exec(`INSERT INTO knowledge_weknora_documents(id,external_document_id,external_knowledge_base_id,title,
       normalized_content_sha256,parser_version,status,idempotency_key,created_at,updated_at,upstream_verified_at)
     VALUES('remote-doc','remote-ref','private-fixture-kb','Source','hash','1','published','fixture','now','now','now')`);
-  let withdraw = false;
+  store.db.exec("INSERT INTO knowledge_product_classifications(document_id,classification,updated_at) VALUES ('remote-doc','product','now')");
+  let withdraw = false, reclassify = false;
   manager.request=async(_method, path)=>{
     if(new URL(path,"http://fixture").searchParams.get("page")==="1")
       return {pages:[{slug:"entity/samplemanager-pims",title:"Example",content:"Example",version:1,source_refs:["remote-ref"]}],total_pages:2};
     if(withdraw) store.db.exec("UPDATE knowledge_weknora_documents SET status='deprecated' WHERE id='remote-doc'");
+    if(reclassify) store.db.exec("UPDATE knowledge_product_classifications SET classification='project' WHERE document_id='remote-doc'");
     return {pages:[],total_pages:2};
   };
   const emptyWindow={url:"/api/knowledge/wiki?offset=10",headers:{"x-other":"1"}};
@@ -146,10 +148,36 @@ test('Wiki key resolution and ID deep links enforce exact current project/enviro
   assert.equal(allowed.statusCode,200,allowed.body);
   assert.equal(allowed.json().total,1);
   assert.deepEqual(allowed.json().items,[]);
+  reclassify=true;
+  const restricted=await app.inject(emptyWindow);
+  assert.equal(restricted.statusCode,403,restricted.body);
+  assert.equal(restricted.json().total,undefined);
+  store.db.exec("UPDATE knowledge_product_classifications SET classification='product' WHERE document_id='remote-doc'");
+  reclassify=false;
   withdraw=true;
   const withdrawn=await app.inject(emptyWindow);
   assert.equal(withdrawn.statusCode,403,withdrawn.body);
   assert.equal(withdrawn.json().total,undefined);
+
+  // Close the HTTP socket after local enumeration, during remote pagination.
+  const base=await app.listen({host:"127.0.0.1",port:0});
+  const controller=new AbortController();
+  let calls=0;
+  let stopped!:()=>void;
+  const aborted=new Promise<void>(resolve=>{stopped=resolve;});
+  manager.request=async(_method,_path,_body,signal)=>{
+    calls++;
+    assert.ok(signal);
+    controller.abort();
+    await new Promise<void>((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(new Error("upstream cancellation timed out")),3000);
+      signal.addEventListener("abort",()=>{clearTimeout(timer);stopped();resolve();},{once:true});
+    });
+    return {pages:[],total_pages:3};
+  };
+  await assert.rejects(fetch(base+emptyWindow.url,{signal:controller.signal}),{name:"AbortError"});
+  await Promise.race([aborted, new Promise((_,reject)=>setTimeout(()=>reject(new Error("disconnect did not reach engine")),4000).unref())]);
+  assert.equal(calls,1);
  } finally {
   await app.close();store.close();(db as any).session.client.close();
   for(const [key,value]of Object.entries(previous)){if(value===undefined)delete process.env[key];else process.env[key]=value;}

@@ -2,11 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { createTwoFilesPatch } from "diff";
 import { scanCandidateContent } from "./candidate-insight.js";
 import type { KnowledgeStore } from "./store.js";
+import { wikiSourcesVisible } from "./wiki-access.js";
 import type { WikiPage, WikiPageListQuery, WikiPageRevision, WikiPageStatus } from "./wiki.js";
 import { canonicalWikiRow, isCanonicalWikiRow } from "./wiki-identity.js";
 
 /** Auth is owned by the managed engine; this callback must return the raw parsed JSON. */
-export type EngineWikiTransport = (method: "GET" | "POST" | "PUT", path: string, body?: unknown) => Promise<unknown>;
+export type EngineWikiTransport = (method: "GET" | "POST" | "PUT", path: string, body?: unknown, signal?: AbortSignal) => Promise<unknown>;
 export interface EngineWikiOptions { knowledgeBaseId: string; request: EngineWikiTransport; maxListPages?: number; }
 export interface EngineWikiCitation {
   documentId: string; title: string; sourceLocator?: string; sourceSha256?: string;
@@ -65,14 +66,17 @@ export class EngineWikiService {
     this.base = "/api/v1/knowledgebase/" + encodeURIComponent(options.knowledgeBaseId) + "/wiki";
   }
 
-  private async request(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<Row> {
+  private async request(method: "GET" | "POST" | "PUT", path: string, body?: unknown, signal?: AbortSignal): Promise<Row> {
+    signal?.throwIfAborted();
     let result: unknown;
-    try { result = await this.options.request(method, this.base + path, body); }
+    try { result = await this.options.request(method, this.base + path, body, signal); }
     catch (error) {
+      signal?.throwIfAborted();
       const status = error && typeof error === "object" ? (error as { status?: unknown }).status : undefined;
       if (status === 409) throw new EngineWikiError("conflict", "Wiki was changed concurrently; reload and retry");
       throw new EngineWikiError("unavailable", "Knowledge engine Wiki is unavailable; retry when the engine is healthy");
     }
+    signal?.throwIfAborted();
     return object(result);
   }
   private scope(row: Row): Scope {
@@ -145,14 +149,24 @@ export class EngineWikiService {
   }
   /** Remote pages can add citations absent from the local Wiki mapping.
    * Revalidate even off-window sources that contributed to a merged total. */
-  assertListSources(items: Array<Scope & { sourceRefs: string[] }>): void {
+  assertListSources(items: Array<Scope & { sourceRefs: string[] }>, canProduct: boolean): void {
     const ids = [...new Set(items.flatMap(item => item.sourceRefs))];
     if (!ids.length) return;
     const rows = this.store.db.prepare(`SELECT id,status,upstream_verified_at,external_knowledge_base_id,project_id,
       environment,product_version,topic_id,solution,module FROM knowledge_weknora_documents
       WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)) as Row[];
     const loaded = new Map(rows.map(row => [String(row.id), row]));
-    for (const item of items) this.sources(item.sourceRefs, item, false, loaded);
+    const byProject = new Map<string | undefined, Set<string>>();
+    for (const item of items) {
+      this.sources(item.sourceRefs, item, false, loaded);
+      const refs = byProject.get(item.projectId) ?? new Set<string>();
+      for (const ref of item.sourceRefs) refs.add(ref);
+      byProject.set(item.projectId, refs);
+    }
+    for (const [projectId, refs] of byProject) {
+      if (!wikiSourcesVisible(this.store, [...refs], projectId, canProduct))
+        throw new WikiSourceError("Wiki source access changed");
+    }
   }
   private hydrate(row: Row, remote: Row, actorId: number, isAdmin = false): EngineWikiPage {
     const current = this.store.db.prepare("SELECT * FROM knowledge_wiki_pages WHERE id=?").get(row.id) as Row | undefined;
@@ -426,7 +440,8 @@ export class EngineWikiService {
     this.recordChange(input, row, changed, "wiki.rollback", changeReason, { rolledBackTo: input.revision });
     return changed;
   }
-  async list(input: WikiPageListQuery & { environment?: string }): Promise<{ items: EngineWikiPageSummary[]; total: number; limit: number; offset: number }> {
+  async list(input: WikiPageListQuery & { signal?: AbortSignal }): Promise<{ items: EngineWikiPageSummary[]; total: number; limit: number; offset: number }> {
+    input.signal?.throwIfAborted();
     const limit = Math.max(1, Math.min(200, Math.trunc(input.limit ?? 50))), offset = Math.max(0, Math.min(1_000_000, Math.trunc(input.offset ?? 0)));
     const candidates = this.store.db.prepare("SELECT rowid AS __wiki_rowid,* FROM knowledge_wiki_pages WHERE id LIKE ?").all(this.prefix + "%") as Row[];
     const knownSlugs = new Set(candidates.map(row => this.slug(row)));
@@ -443,7 +458,7 @@ export class EngineWikiService {
     for (let page = 1; page <= maxPages; page++) {
       const params = new URLSearchParams({ page: String(page), page_size: "100", sort_by: "updated_at", sort_order: "desc" });
       if (input.search?.trim()) params.set("query", input.search.trim());
-      const result = await this.request("GET", "/pages?" + params);
+      const result = await this.request("GET", "/pages?" + params, undefined, input.signal);
       if (!this.canRead(input.actorId, input.projectId)) throw new Error("Knowledge access denied");
       if (!Array.isArray(result.pages) || !Number.isSafeInteger(result.total_pages) || Number(result.total_pages) < 0) throw new EngineWikiError("invalid_response", "Knowledge engine returned invalid Wiki pagination");
       for (const value of result.pages) {

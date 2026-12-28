@@ -52,14 +52,14 @@ export function activeWikiService(store:KnowledgeStore):ActiveWikiService{
   const local=new WikiService(store),provider=new MigrationController(store).activeProductProvider();
   if(provider!=="relay_local"){
     const {manager,knowledgeBaseId}=managedControlPlane(store);
-    const engine=new EngineWikiService(store,{knowledgeBaseId,request:(method,path,body)=>manager.request(method,path,body)});
+    const engine=new EngineWikiService(store,{knowledgeBaseId,request:(method,path,body,signal)=>manager.request(method,path,body,signal)});
     return new ActiveWikiService(store,local,engine,true);
   }
   const manager=getEngineManager(store),status=manager.status();
   if(status.phase!=="ready")return new ActiveWikiService(store,local);
   const control=manager.control();
   const engine=control.knowledgeBaseId
-    ? new EngineWikiService(store,{knowledgeBaseId:control.knowledgeBaseId,request:(method,path,body)=>manager.request(method,path,body)})
+    ? new EngineWikiService(store,{knowledgeBaseId:control.knowledgeBaseId,request:(method,path,body,signal)=>manager.request(method,path,body,signal)})
     : undefined;
   return new ActiveWikiService(store,local,engine);
 }

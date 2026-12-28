@@ -434,15 +434,19 @@ function captureHealth(store: ReturnType<typeof getKnowledgeStore>) {
   };
 }
 
-async function knowledgeRead(reply: FastifyReply, store: ReturnType<typeof getKnowledgeStore>, statements: KnowledgeReadStatement[] | WikiRead): Promise<unknown[]> {
+function readCancellation(reply: FastifyReply) {
   const controller = new AbortController();
   const onClose = () => { if (!reply.raw.writableFinished) controller.abort(); };
   if (reply.raw.destroyed) controller.abort();
   reply.raw.once("close", onClose);
-  try { return await readKnowledgeInWorker(store.db, statements, controller.signal); }
-  finally { reply.raw.removeListener("close", onClose); }
+  return { signal: controller.signal, dispose: () => reply.raw.removeListener("close", onClose) };
 }
 
+async function knowledgeRead(reply: FastifyReply, store: ReturnType<typeof getKnowledgeStore>, statements: KnowledgeReadStatement[] | WikiRead): Promise<unknown[]> {
+  const read = readCancellation(reply);
+  try { return await readKnowledgeInWorker(store.db, statements, read.signal); }
+  finally { read.dispose(); }
+}
 
 function assertWikiActor({ actorId, projectId, isAdmin }: WikiRead["input"], canProduct: boolean) {
   const actor = db.select({ status: users.accountStatus, enabled: users.knowledgeEnabled, admin: users.isAdmin })
@@ -456,9 +460,10 @@ function assertWikiActor({ actorId, projectId, isAdmin }: WikiRead["input"], can
   }
 }
 
-async function wikiRead(reply: FastifyReply, store: ReturnType<typeof getKnowledgeStore>, job: WikiRead) {
+async function wikiRead(signal: AbortSignal, store: ReturnType<typeof getKnowledgeStore>, job: WikiRead) {
   for (let attempt = 0; attempt < 2; attempt++) {
-    const [result] = await knowledgeRead(reply, store, job) as [WikiSnapshot];
+    const [result] = await readKnowledgeInWorker(store.db, job, signal) as [WikiSnapshot];
+    signal.throwIfAborted();
     assertWikiActor(job.input, job.canProduct);
     // A source update may change aggregate folder names and counts beyond
     // the returned page window. Retry once, never classify catalog churn as a denial.
@@ -2250,6 +2255,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     const environment = queryValue(query, "environment");
     if (!projectId && environment) return reply.status(400).send({ error: "environment requires projectId" });
     const status = typeof query.status === "string" && WIKI_PAGE_STATUSES.includes(query.status as never) ? query.status as never : undefined;
+    const read = readCancellation(reply);
     try {
       const store = getKnowledgeStore();
       const canProduct = knowledgeUserEnabled(request.user.id);
@@ -2260,18 +2266,20 @@ export async function knowledgeRoutes(app: FastifyInstance) {
         limit: parseBoundedInt(query.limit, 50, 1, 200), offset: parseBoundedInt(query.offset, 0, 0, 1_000_000),
       };
       let access: WikiAccessSnapshot | undefined;
-      let validateEngine: (() => void) | undefined;
+      let validateEngine: ((canProduct: boolean) => void) | undefined;
       const result = await activeWikiService(store).list(input, async merge => {
-        const snapshot = await wikiRead(reply, store, { kind: "list", input, canProduct, merge });
+        const snapshot = await wikiRead(read.signal, store, { kind: "list", input, canProduct, merge });
         if (!("local" in snapshot)) throw new Error("Invalid Wiki list result");
         access = snapshot.access;
         return { ...snapshot, onEngineRead: check => { validateEngine = check; } };
-      });
+      }, read.signal);
+      read.signal.throwIfAborted();
       assertWikiActor(input, canProduct);
       if (!access) throw new Error("Missing Wiki access snapshot");
       assertWikiWindowAccess(store, input, canProduct, result.items, access, validateEngine);
       return reply.send(result);
-    } catch (error) { return sendError(reply, error, error instanceof WikiReadConflict ? 409 : 403); }
+    } catch (error) { if (!read.signal.aborted) return sendError(reply, error, error instanceof WikiReadConflict ? 409 : 403); }
+    finally { read.dispose(); }
   });
 
   const wikiOutline = (directory: boolean) => async (request: FastifyRequest, reply: FastifyReply) => {
@@ -2279,6 +2287,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     const projectId = queryValue(query, "projectId"), environment = queryValue(query, "environment");
     if (!projectId && environment) return reply.status(400).send({ error: "environment requires projectId" });
     const status = typeof query.status === "string" && WIKI_PAGE_STATUSES.includes(query.status as never) ? query.status as never : undefined;
+    const read = readCancellation(reply);
     try {
       const store = getKnowledgeStore();
       const canProduct = knowledgeUserEnabled(request.user.id);
@@ -2289,7 +2298,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
         solution: queryValue(query, "solution"), module: queryValue(query, "module"), search: queryValue(query, "search"),
         limit: parseBoundedInt(query.limit, 50, 1, 100), offset: parseBoundedInt(query.offset, 0, 0, 1_000_000),
       } };
-      let result = await wikiRead(reply, store, job);
+      let result = await wikiRead(read.signal, store, job);
       if ("plan" in result) {
         // The worker classified the directory. Never overwrite a newer repair.
         const { plan, directoryEpoch } = result;
@@ -2297,7 +2306,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
           if (directoryEpoch === wikiReadEpoch(store, job.input, true))
             applyWikiDirectoryPlan(store, job.input, plan);
         }).immediate();
-        result = await wikiRead(reply, store, job);
+        result = await wikiRead(read.signal, store, job);
       }
       if (!("navigation" in result)) throw new WikiReadConflict("Wiki directory changed. Refresh the page.");
       const { navigation } = result;
@@ -2307,7 +2316,8 @@ export async function knowledgeRoutes(app: FastifyInstance) {
       return reply.send(directory ? {
         ...navigation, items: navigation.pages, directoryVersion: WIKI_DIRECTORY_TAXONOMY_VERSION, directory: navigation.nodes,
       } : navigation);
-    } catch (error) { return sendError(reply, error, error instanceof WikiReadConflict ? 409 : 403); }
+    } catch (error) { if (!read.signal.aborted) return sendError(reply, error, error instanceof WikiReadConflict ? 409 : 403); }
+    finally { read.dispose(); }
   };
   app.get("/api/knowledge/wiki/navigation", { onRequest: [app.authenticate] }, wikiOutline(false));
   app.get("/api/knowledge/wiki/directory", { onRequest: [app.authenticate] }, wikiOutline(true));

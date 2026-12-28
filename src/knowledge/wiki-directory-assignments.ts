@@ -144,11 +144,12 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
   // translated the title. Use covering indexes, never the document bodies.
   const refs = new Set(base.flatMap(item => item.sourceRefs));
   const apiPaths = new Map<string, string[]>();
-  const official = new Map<string,{version:string;entry?:SourceOutline;product:string;language:string;boundary:string}>();
+  const official = new Map<string,{version:string;member:string;entry?:SourceOutline;product:string;language:string;boundary:string}>();
   const withOutline=store.db.prepare("SELECT 1 FROM knowledge_wiki_source_outline LIMIT 1").get();
   if (refs.size) {
     if (withOutline) {
-      const sourceRows=store.db.prepare(`SELECT p.id,p.version,p.language,p.source_path AS path,d.solution,d.module,d.project_name_snapshot AS product,o.entry_json,c.classification
+      const sourceRows=store.db.prepare(`SELECT p.id,p.version,p.language,p.source_path AS path,d.solution,d.module,d.project_name_snapshot AS product,o.entry_json,c.classification,
+        COALESCE(NULLIF(p.topic_group_id,''),p.document_family_id) AS member
         FROM json_each(?) j
         CROSS JOIN knowledge_product_documents p INDEXED BY idx_wiki_source_products ON p.id=j.value
         CROSS JOIN knowledge_documents d INDEXED BY idx_wiki_source_documents ON d.id=p.id
@@ -159,7 +160,7 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
       for(const doc of sourceRows) {
         const product=wikiSourceContext(doc.path,doc.solution).product || doc.product || doc.solution;
         const boundary=JSON.stringify([product,doc.product,doc.solution,doc.module,doc.language,doc.classification==="product"]);
-        official.set(doc.id,{version:doc.version,entry:doc.entry_json ? JSON.parse(doc.entry_json) : undefined,product,language:doc.language,boundary});
+        official.set(doc.id,{version:doc.version,member:doc.member,entry:doc.entry_json ? JSON.parse(doc.entry_json) : undefined,product,language:doc.language,boundary});
       }
     }
     const documents = store.db.prepare(`SELECT p.id,p.document_family_id AS family,p.language,p.source_path AS path,

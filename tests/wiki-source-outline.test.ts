@@ -314,20 +314,37 @@ test("large documents split before a combined evidence pass can exceed its budge
 
 test("reviewed chapters do not mark newly inserted members as generated",async t=>{
   const {store,add,chapter,write}=fixture(t);
-  for(const id of ["old1","old2"]) {add(id);write(id,chapter);}
+  const original=Array.from({length:12},(_,i)=>"old"+(i+1));
+  for(const [i,id] of original.entries()) {add(id);write(id,{...chapter,order:i+1});}
   const driver=new WikiGenerationService(store,undefined,{chat:async()=>({text:JSON.stringify({sections:[
-    {key:"main",title:"Read",kind:"common",body:"Notes",sourceRefs:["old1","old2"]},
+    {key:"main",title:"Read",kind:"common",body:"Notes",sourceRefs:original},
   ]})})} as ManagedProviderHandle);
   const generated=await driver.generate({topicGroupId:"topic-old1"});
   const wiki=new WikiService(store),actor={actorId:0,isAdmin:true,id:generated.pageId};
   wiki.edit({...actor,reason:"Reviewed",body:"Reviewed version"});
   add("new");write("new",{...chapter,order:0});
   const plans=wikiCatalog(store,{});
-  assert.equal(plans.byId.get("topic-old2")?.topicGroupId,generated.topicGroupId);
+  for (const id of original) assert.equal(plans.byId.get("topic-"+id)?.topicGroupId,generated.topicGroupId);
   assert.equal(plans.byId.get("topic-new")?.topicGroupId,"topic-new");
   const state=listWikiTopicGenerationStatuses(store);
   assert.equal(state.find(s=>s.topicGroupId==="topic-new")?.generationStatus,"not_started");
   assert.equal(wiki.get(actor).body,"Reviewed version");
+});
+
+test("a previous edition's independent family has to agree with the chapter of the current family",t=>{
+  const {store,add,chapter,write}=fixture(t);
+  add("a",{title:"Reports overview"});
+  add("b",{title:"Creating a report",version:"21.1"});
+  add("c",{title:"Procedures"});
+  write("a",chapter);
+  write("b",{...chapter,book:"21.1 Docs/User/DS_HTML5",path:["Administration"]});
+  write("c",chapter);
+  const plans=wikiCatalog(store,{});
+  assert.equal(plans.byId.get("topic-a")!.sources.length,2);
+  assert.equal(plans.byId.get("topic-a")!.outlinePath,undefined);
+  assert.equal(plans.plans.length,2);
+  write("b",{...chapter,book:"21.1 Docs/User/DS_HTML5"});
+  assert.equal(wikiCatalog(store,{}).plans.length,1);
 });
 
 test("a guide completed before the archive is linked follows its scoped source into the chapter",async t=>{

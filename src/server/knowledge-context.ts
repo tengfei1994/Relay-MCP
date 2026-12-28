@@ -1,6 +1,6 @@
 import { join } from "path";
 import Database from "better-sqlite3";
-import { createKnowledgeStore, type KnowledgeStore } from "../knowledge/store.js";
+import { createKnowledgeStore, enableWebKnowledgeWal, type KnowledgeStore } from "../knowledge/store.js";
 
 let store: KnowledgeStore | undefined;
 
@@ -24,6 +24,7 @@ export function getKnowledgeStore(): KnowledgeStore {
     },
     onClose: () => { controlDb?.close(); controlDb = undefined; },
   });
+  enableWebKnowledgeWal(store.db);
   return store;
 }
 

@@ -8,6 +8,7 @@ import {MigrationController} from "./migration-control.js";
 import {WikiService} from "./wiki.js";
 import {EngineWikiService} from "./engine-wiki.js";
 import {ActiveWikiService} from "./active-wiki.js";
+import {WikiReadConflict} from "./wiki-access.js";
 /** Finalizing includes remote summary/Wiki jobs; a two-minute window can time out after successful indexing. */
 export function engineReadinessTimeout(value=process.env.KNOWLEDGE_ENGINE_READINESS_TIMEOUT_MS):number {
   if(value===undefined||value.trim()==="")return 600_000;
@@ -48,18 +49,43 @@ export function managedControlPlane(store:KnowledgeStore){
   };
   return {manager,client,knowledgeBaseId,ingestor:new WeKnoraIngestor(store,new WeKnoraClientDocumentWriter(client,knowledgeBaseId,{modelProvenance,deferSynthesis:profile==="bulk",assertCurrentConfiguration,readiness:{timeoutMs:engineReadinessTimeout(),...(profile==="bulk"?{pollIntervalMs:250}:{})}}))};
 }
-export function activeWikiService(store:KnowledgeStore):ActiveWikiService{
-  const local=new WikiService(store),provider=new MigrationController(store).activeProductProvider();
-  if(provider!=="relay_local"){
-    const {manager,knowledgeBaseId}=managedControlPlane(store);
-    const engine=new EngineWikiService(store,{knowledgeBaseId,request:(method,path,body)=>manager.request(method,path,body)});
-    return new ActiveWikiService(store,local,engine,true);
+function wikiBinding(store: KnowledgeStore) {
+  const provider = new MigrationController(store).activeProductProvider();
+  const manager = getEngineManager(store);
+  const runtime = manager.runtime();
+  if (provider !== "relay_local") {
+    const { knowledgeBaseId } = managedControlPlane(store);
+    return { manager, provider, knowledgeBaseId, endpoint: runtime?.baseUrl ?? process.env.WEKNORA_BASE_URL, managed: !!runtime };
   }
-  const manager=getEngineManager(store),status=manager.status();
-  if(status.phase!=="ready")return new ActiveWikiService(store,local);
-  const control=manager.control();
-  const engine=control.knowledgeBaseId
-    ? new EngineWikiService(store,{knowledgeBaseId:control.knowledgeBaseId,request:(method,path,body)=>manager.request(method,path,body)})
-    : undefined;
-  return new ActiveWikiService(store,local,engine);
+  const knowledgeBaseId = manager.status().phase === "ready" ? manager.control().knowledgeBaseId : undefined;
+  return { manager, provider, knowledgeBaseId, endpoint: runtime?.baseUrl, managed: !!runtime };
+}
+
+function wikiForBinding(store: KnowledgeStore, binding: ReturnType<typeof wikiBinding>, assertCurrent?: () => void) {
+  const { manager, provider, knowledgeBaseId } = binding;
+  const engine = knowledgeBaseId ? new EngineWikiService(store, {
+    knowledgeBaseId, assertCurrent,
+    request: (method, path, body, signal) => manager.request(method, path, body, signal),
+  }) : undefined;
+  return new ActiveWikiService(store, new WikiService(store), engine, provider !== "relay_local");
+}
+
+export function activeWikiService(store: KnowledgeStore): ActiveWikiService {
+  return wikiForBinding(store, wikiBinding(store));
+}
+
+/** A queued local snapshot and all remote windows must use one Wiki binding. */
+export function wikiListService(store: KnowledgeStore) {
+  const binding = wikiBinding(store);
+  const assertCurrent = () => {
+    try {
+      const current = wikiBinding(store);
+      if (current.provider === binding.provider && current.knowledgeBaseId === binding.knowledgeBaseId &&
+          current.endpoint === binding.endpoint && current.managed === binding.managed) return;
+    } catch {
+      // The engine can become unavailable during reconfiguration.
+    }
+    throw new WikiReadConflict("Wiki provider changed. Refresh the page.");
+  };
+  return { service: wikiForBinding(store, binding, assertCurrent), assertCurrent };
 }

@@ -211,12 +211,15 @@ function parseStrings(value: unknown): string[] {
 // Hide a former machine draft only when this reader can open a replacement
 // covering all its sources. Explicit lookups and revision history still work.
 function withoutCoveredDrafts(store: KnowledgeStore, rows: Record<string, unknown>[]) {
+  if (rows.length === 0) return rows;
   const ids = JSON.stringify(rows.map(row => row.id));
+  // SQLite preserves CROSS JOIN order. Expand current article memberships
+  // before comparing sources, never every draft against every visible page.
   const covered = store.db.prepare(`SELECT DISTINCT old.id
-    FROM knowledge_wiki_article_revisions r
-    JOIN knowledge_wiki_pages p ON p.id=r.page_id AND p.current_revision=r.revision
-    JOIN json_each(r.member_topics_json) m
-    JOIN knowledge_wiki_pages old ON old.topic_group_id=m.value
+    FROM knowledge_wiki_pages p
+    CROSS JOIN knowledge_wiki_article_revisions r ON r.page_id=p.id AND r.revision=p.current_revision
+    CROSS JOIN json_each(r.member_topics_json) m
+    CROSS JOIN knowledge_wiki_pages old INDEXED BY idx_wiki_article_topic ON old.topic_group_id=m.value
       AND old.project_id IS p.project_id AND old.environment IS p.environment
     WHERE p.id IN (SELECT value FROM json_each(?)) AND p.status<>'deprecated'
       AND old.id<>p.id AND old.status='draft' AND old.created_by=0 AND old.generation_status='succeeded'
@@ -349,7 +352,12 @@ export class WikiService {
   }
 
   private duplicateOf(row: Record<string, unknown>): string | undefined {
-    const canonical = canonicalWikiRow(this.localRows(), row);
+    // A page detail request only needs identity and rank, never the bodies
+    // of all other articles. Keep the same canonical key for legacy pages.
+    const rows = this.store.db.prepare(`SELECT rowid AS __wiki_rowid,id,page_key,project_id,environment,status,created_at,
+      topic_group_id,topic_id,external_slug,source_refs_json,title,product_version,solution,module
+      FROM knowledge_wiki_pages WHERE id NOT LIKE 'engine-wiki:%'`).all() as Record<string, unknown>[];
+    const canonical = canonicalWikiRow(rows, row);
     return String(canonical.id) === String(row.id) ? undefined : String(canonical.id);
   }
 
@@ -416,8 +424,17 @@ export class WikiService {
 
   /** Server-side pagination, filtering and title/body search with ACL. */
   list(input: WikiPageListQuery): WikiPageListResult {
+    return this.selectPages(input, false);
+  }
+
+  /** Internal full local result for a cross-provider merge. Public pages remain capped. */
+  listForMerge(input: WikiPageListQuery): WikiPageListResult {
+    return this.selectPages(input, true);
+  }
+
+  private selectPages(input: WikiPageListQuery, merge: boolean): WikiPageListResult {
     const limit = Math.max(1, Math.min(200, Math.trunc(input.limit ?? 50)));
-    const offset = Math.max(0, Math.trunc(input.offset ?? 0));
+    const offset = merge ? 0 : Math.max(0, Math.trunc(input.offset ?? 0));
     const projectId = optionalText(input.projectId, 200);
     const environment = optionalText(input.environment, 200);
     if (projectId) this.assertReader(input.actorId, projectId, "published", input.isAdmin, environment);
@@ -489,22 +506,28 @@ export class WikiService {
         .all(JSON.stringify(canonical.map(row => String(row.id))), pattern.toLocaleLowerCase(), pattern.toLocaleLowerCase()) as Array<{ id: unknown }>).map(row => String(row.id)));
       canonical = canonical.filter(row => matchingIds.has(String(row.id)));
     }
-    const selected = canonical.slice(offset, offset + limit).map(summaryFromRow);
+    const selected = (merge ? canonical : canonical.slice(offset, offset + limit)).map(summaryFromRow);
     const persisted = (() => {
       try { return assignmentsByPage(this.store, { projectId, environment }); } catch { return new Map(); }
     })();
-    const directoryPaths = buildWikiDirectoryPaths(this.store, selected.map((item) => ({ title: item.title, sourceRefs: item.sourceRefs, solution: item.solution, module: item.module })));
+    const missing = selected.filter(item => !persisted.has(item.id));
+    const directoryPaths = new Map<string, string>();
+    for (let start = 0; start < missing.length; start += 200) {
+      const batch = missing.slice(start, start + 200);
+      const paths = buildWikiDirectoryPaths(this.store, batch);
+      batch.forEach((item, index) => directoryPaths.set(item.id, paths[index]));
+    }
     return {
-      items: selected.map((item, index) => {
+      items: selected.map(item => {
         const assignment = persisted.get(String(item.id));
         return {
           ...item,
-          directoryPath: assignment?.displayPath.join("/") ?? directoryPaths[index],
+          directoryPath: assignment?.displayPath.join("/") ?? directoryPaths.get(item.id),
           ...(assignment?.directoryContext ? { directoryContext: assignment.directoryContext } : {}),
         };
       }),
       total: canonical.length,
-      limit,
+      limit: merge ? selected.length : limit,
       offset,
     };
   }

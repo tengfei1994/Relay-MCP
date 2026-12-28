@@ -56,6 +56,7 @@ import { MEMORY_INTAKE_MIGRATION } from "./migrations/059-memory-intake.js";
 import { PROVIDER_MODELS_MIGRATION } from "./migrations/061-provider-models.js";
 import { PROJECT_MEMORY_MIGRATION } from "./migrations/062-project-memory.js";
 import { WIKI_ARTICLES_MIGRATION } from "./migrations/063-wiki-articles.js";
+import { WIKI_READ_VISIBILITY_MIGRATION } from "./migrations/064-wiki-read-visibility.js";
 import { PROVIDER_CONNECTIONS_MIGRATION } from "./migrations/060-provider-connections.js";
 import { localChunkRanges } from "./product-chunks.js";
 import { PROVIDER_SECRETS_MIGRATION } from "./migrations/039-provider-secrets.js";
@@ -147,6 +148,7 @@ const KNOWLEDGE_MIGRATIONS: Array<{ version: string; sql: string; requiresForeig
   PROVIDER_MODELS_MIGRATION,
   PROJECT_MEMORY_MIGRATION,
   WIKI_ARTICLES_MIGRATION,
+  WIKI_READ_VISIBILITY_MIGRATION,
 ];
 
 const KNOWLEDGE_BUSY_TIMEOUT_MS = parseBoundedNumber(
@@ -176,9 +178,38 @@ function isSqliteLockError(error: unknown): boolean {
     || /(?:database|table) is locked|sqlite_busy|sqlite_locked/i.test(error instanceof Error ? error.message : String(error));
 }
 
+function migrationRetryDelay(attempt: number): number {
+  return Math.min(2_000, KNOWLEDGE_MIGRATION_RETRY_BASE_MS * (2 ** attempt));
+}
+
 function waitForMigrationRetry(attempt: number): void {
-  const delay = Math.min(2_000, KNOWLEDGE_MIGRATION_RETRY_BASE_MS * (2 ** attempt));
-  Atomics.wait(migrationWaitBuffer, 0, 0, delay);
+  Atomics.wait(migrationWaitBuffer, 0, 0, migrationRetryDelay(attempt));
+}
+
+/** Web can also open a migrated rollback-journal file while another process
+ * is reading it. Defer the mode change instead of blocking Web on that reader. */
+export function enableWebKnowledgeWal(db: Database.Database): void {
+  const attempt = (index: number) => {
+    if (!db.open || db.memory) return;
+    try {
+      const timeout = Number(db.pragma("busy_timeout", { simple: true }));
+      db.pragma("busy_timeout = 0");
+      try {
+        if (db.pragma("journal_mode = WAL", { simple: true }) === "wal") return;
+      } finally {
+        db.pragma(`busy_timeout = ${timeout}`);
+      }
+    } catch (error) {
+      if (!isSqliteLockError(error)) {
+        console.warn("Knowledge database could not enable WAL. Continuing in the current journal mode.");
+        return;
+      }
+    }
+    if (index + 1 < KNOWLEDGE_MIGRATION_RETRY_LIMIT)
+      setTimeout(() => attempt(index + 1), migrationRetryDelay(index)).unref();
+    else console.warn("Knowledge database remains in its original journal mode after WAL retries.");
+  };
+  attempt(0);
 }
 
 function withMigrationRetry<T>(operation: () => T): T {
@@ -281,6 +312,9 @@ export class KnowledgeStore {
       opened.pragma(`busy_timeout = ${KNOWLEDGE_BUSY_TIMEOUT_MS}`);
       this.db = opened;
       this.db.pragma("foreign_keys = ON");
+      // SQLite otherwise skips DELETE triggers for rows displaced by REPLACE.
+      // Wiki snapshots must also invalidate the displaced identity and scope.
+      this.db.pragma("recursive_triggers = ON");
       this.casebookRoot = options.casebookRoot;
       this.evidenceRoot = options.evidenceRoot;
       this.now = options.clock ?? (() => new Date());

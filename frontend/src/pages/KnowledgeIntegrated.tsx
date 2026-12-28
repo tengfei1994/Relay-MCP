@@ -662,11 +662,16 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
   const [sourceRefs, setSourceRefs] = useState<string[]>([]);
   const [create, setCreate] = useState({ pageKey: "", title: "", body: "", productVersion: "", reason: "" });
   // Expanding one branch must not discard a sibling's pending response.
-  const requests = useRef(new Map<string, symbol>());
+  const requests = useRef(new Map<string, AbortController>());
+  const cancelLevels = () => {
+    requests.current.forEach(request => request.abort());
+    requests.current.clear();
+  };
 
   const loadLevel = async (path = "", reset = false, previous?: WikiNavigationLevel, readTopic = path === selectedTopic) => {
-    if (reset) requests.current.clear();
-    const id = Symbol();
+    if (reset) cancelLevels();
+    else requests.current.get(path)?.abort();
+    const id = new AbortController();
     requests.current.set(path, id);
     const loadingLevel: WikiNavigationLevel = {
       path: path.split("/").filter(Boolean), nodes: [], pages: [], articles: [], total: 0, descendantTotal: 0, versions: [], limit: 50, offset: 0,
@@ -683,7 +688,7 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
         ...scope, path: path || undefined, search: filters.search.trim() || undefined, status: filters.status || undefined,
         view: readTopic && path && !filters.search.trim() ? "reader" : undefined,
         productVersion: filters.version || undefined, limit: 50, offset: previous?.pages.length ?? 0,
-      }));
+      }, { signal: id.signal }));
       const value: WikiNavigationLevel = {
         path: Array.isArray(response.path) ? response.path.map((item) => text(item)).filter(Boolean) : path.split("/").filter(Boolean),
         nodes: records(response.nodes).map((node) => ({
@@ -710,26 +715,30 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
     const timer = window.setTimeout(() => setFilters((current) => current.search === searchInput ? current : { ...current, search: searchInput }), 260);
     return () => window.clearTimeout(timer);
   }, [searchInput]);
-  useEffect(() => { void loadLevel("", true); }, [scope.projectId, scope.environment, filters.search, filters.status, filters.version]);
+  useEffect(() => {
+    void loadLevel("", true);
+    return cancelLevels;
+  }, [scope.projectId, scope.environment, filters.search, filters.status, filters.version]);
   useEffect(() => {
     if (!selectedTopic) return;
     if (!requests.current.has(selectedTopic)) void loadLevel(selectedTopic);
   }, [selectedTopic, scope.projectId, scope.environment, filters.search, filters.status, filters.version]);
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     setError("");
     if (!selectedPage && !selectedKey) { setPage(undefined); return; }
     setPage(undefined);
     (async () => {
       try {
-        const data = selectedKey ? await api.knowledgeWikiResolve(selectedKey, scope) : await api.knowledgeWikiPage(selectedPage!, scope);
+        const options = { signal: controller.signal };
+        const data = selectedKey ? await api.knowledgeWikiResolve(selectedKey, scope, options) : await api.knowledgeWikiPage(selectedPage!, scope, options);
         const detail = asRecord(data.page);
-        if (!cancelled) setPage(detail);
+        if (!controller.signal.aborted) setPage(detail);
       } catch (err) {
-        if (!cancelled) setError(errText(err, "Unable to load Wiki page"));
+        if (!controller.signal.aborted) setError(errText(err, "Unable to load Wiki page"));
       }
     })();
-    return () => { cancelled = true; };
+    return () => controller.abort();
   }, [selectedPage, selectedKey, scope.projectId, scope.environment]);
   useEffect(() => {
     if (!showCreate) return;

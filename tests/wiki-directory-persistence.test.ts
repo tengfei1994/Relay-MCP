@@ -115,6 +115,61 @@ test("directory backfill replaces legacy raw paths with the normalized source hi
   }
 });
 
+test("project backfill removes a legacy noncanonical assignment and preserves real global topics", t => {
+  const root = mkdtempSync(join(tmpdir(), "relay-wiki-project-upgrade-"));
+  const store = createKnowledgeStore({ dbPath: join(root, "knowledge.db") });
+  t.after(() => { store.close(); cleanup(root); });
+  const scope = {projectId:"p"};
+  store.db.exec(`
+    INSERT INTO knowledge_wiki_pages(id,page_key,title,body,status,project_id,topic_group_id,created_by,created_at,updated_at)
+    VALUES ('old','old','Old','Text','draft','p','T',7,'1','1'),
+           ('new','new','New','Text','published','p','T',7,'2','2'),
+           ('global','global','Global','Text','published',NULL,'G',7,'3','3');
+    INSERT INTO knowledge_wiki_directory_assignments(scope_project_id,identity_key,page_id,topic_group_id,display_path,taxonomy_version,created_at,updated_at)
+    VALUES ('p','topic:T','old','T','Old',3,'now','now'),('p','topic:G','global','G','Global',3,'now','now');`);
+  backfillWikiDirectoryAssignments(store, scope);
+  const entries = () => listWikiDirectoryAssignments(store, scope).map(row => row.identityKey + "/" + row.pageId).sort();
+  assert.deepEqual(entries(), ["project-topic:T/new","topic:G/global"]);
+  store.db.exec(`INSERT INTO knowledge_wiki_directory_assignments(scope_project_id,identity_key,page_id,topic_group_id,display_path,taxonomy_version,created_at,updated_at)
+    VALUES ('p','topic:T','old','T','Old',3,'now','now')`);
+  ensureWikiDirectoryAssignments(store, scope);
+  assert.deepEqual(entries(), ["project-topic:T/new","topic:G/global"]);
+});
+
+test("backfill rejects a stale plan when generation commits a new assignment before the writer lock", t => {
+  const root = mkdtempSync(join(tmpdir(), "relay-backfill-race-"));
+  const dbPath = join(root, "knowledge.db");
+  const store = createKnowledgeStore({dbPath}), other = createKnowledgeStore({dbPath});
+  t.after(() => { other.close(); store.close(); cleanup(root); });
+  const transaction = store.db.transaction.bind(store.db);
+  let prepared = false;
+  const spy = t.mock.method(store.db, "transaction", (fn: () => unknown) => {
+    if (prepared && !store.db.inTransaction) {
+      prepared = false;
+      other.db.exec(`INSERT INTO knowledge_wiki_pages(id,page_key,title,body,created_by,created_at,updated_at)
+        VALUES('fresh','fresh','New','Text',0,'now','now');
+        INSERT INTO knowledge_wiki_directory_assignments(identity_key,page_id,display_path,raw_path,taxonomy_version,created_at,updated_at)
+        VALUES('page:fresh','fresh','New','Normalized/New',3,'now','now');`);
+    } else if (!store.db.inTransaction) prepared = true;
+    return transaction(fn);
+  });
+  try { assert.throws(() => backfillWikiDirectoryAssignments(store), /directory changed/); }
+  finally { spy.mock.restore(); }
+  assert.equal(listWikiDirectoryAssignments(store)[0].rawPath,"Normalized/New");
+});
+
+test("directory backfill retains key and slug identities when titles have no ASCII tokens", t => {
+  const root = mkdtempSync(join(tmpdir(), "relay-directory-identities-"));
+  const store = createKnowledgeStore({dbPath:join(root,"knowledge.db")});
+  t.after(() => { store.close(); cleanup(root); });
+  store.db.exec(`INSERT INTO knowledge_wiki_pages(id,page_key,external_slug,title,body,created_by,created_at,updated_at)
+    VALUES('one','page/one',NULL,'样品','Text',0,'now','now'),('two','page/two',NULL,'仪器','Text',0,'now','now'),
+          ('three','第一','slug/a','样品','Text',0,'now','now'),('four','第二','slug/b','样品','Text',0,'now','now')`);
+  assert.equal(backfillWikiDirectoryAssignments(store).total,4);
+  assert.equal(listWikiDirectoryAssignments(store).length,4);
+  assert.equal(new WikiService(store).list({actorId:7,isAdmin:true}).total,4);
+});
+
 test("same topic group keeps its persisted assignment when a new version is added", () => {
   const root = mkdtempSync(join(tmpdir(), "relay-wiki-directory-persist-"));
   const store = createKnowledgeStore({ dbPath: join(root, "knowledge.db") });

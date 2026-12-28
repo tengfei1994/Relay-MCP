@@ -1,6 +1,6 @@
 import { completeVerifiedEngineReindex } from "../../knowledge/engine-reindex.js";
 import { assertProductScope, searchProductBackend, getProductBackend, listEngineProductBackend, diffProductBackend, productCatalogVisibility } from "../../knowledge/product-backend.js";
-import { managedControlPlane, activeWikiService, getEngineManager } from "../../knowledge/engine-service.js";
+import { managedControlPlane, activeWikiService, getEngineManager, wikiListService } from "../../knowledge/engine-service.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { eq } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
@@ -8,7 +8,7 @@ import { z } from "zod";
 import { db } from "../db/index.js";
 import { projects, users } from "../db/schema.js";
 import { getKnowledgeStore } from "../knowledge-context.js";
-import { readKnowledgeInWorker, type KnowledgeReadStatement } from "../knowledge-read-worker.js";
+import { readKnowledgeInWorker, repairWikiDirectoryInWorker, type KnowledgeReadStatement } from "../knowledge-read-worker.js";
 import { EvidenceStore } from "../../knowledge/evidence-store.js";
 import { KnowledgeRepository } from "../../knowledge/repository.js";
 import { importCasebook, importContextFacts } from "../../knowledge/importer.js";
@@ -19,7 +19,7 @@ import { enqueueArtifactImport, enqueueProductImport, enqueueProductMigration, e
 import { controlWikiGenerationJob, WikiGenerationControlError } from "../../knowledge/ingest-controls.js";
 import { wikiFailureMessage, wikiJobView } from "../../knowledge/wiki-job-view.js";
 import { listWikiTopicGenerationStatuses } from "../../knowledge/wiki-generation.js";
-import { ensureWikiDirectoryAssignments, WIKI_DIRECTORY_TAXONOMY_VERSION } from "../../knowledge/wiki-directory-assignments.js";
+import { WIKI_DIRECTORY_TAXONOMY_VERSION } from "../../knowledge/wiki-directory-assignments.js";
 import { attachWikiFigures } from "../../knowledge/wiki-figures.js";
 import { compareSourceBaselines, type SourceManifest } from "../../knowledge/source-baseline.js";
 import { compareSourceUpgradeWithSymbols } from "../../knowledge/source-symbol.js";
@@ -58,8 +58,9 @@ import { BackfillUnavailable, enqueueImageBackfill, latestImageBackfill } from "
 import { orphanImages, StaleImageScan } from "../../knowledge/product-image-maintenance.js";
 import { matchesCatalogText, publicSourceLocation } from "../../knowledge/source-display.js";
 import { enqueueCandidateInsight, getCandidateInsightJob } from "../../knowledge/candidate-worker.js";
-import { WikiService, WIKI_PAGE_STATUSES } from "../../knowledge/wiki.js";
-import { visibleWikiPageIds, wikiPageVisible, wikiRevisionVisible, wikiSourcesVisible } from "../../knowledge/wiki-access.js";
+import { WIKI_PAGE_STATUSES } from "../../knowledge/wiki.js";
+import type { WikiRead, WikiSnapshot } from "../wiki-read.js";
+import { assertWikiWindowAccess, type WikiEngineSnapshot, type WikiAccessSnapshot, WikiReadConflict, wikiReadEpoch, wikiPageVisible, wikiRevisionVisible, wikiSourcesVisible } from "../../knowledge/wiki-access.js";
 import { WeKnoraError } from "../../knowledge/weknora.js";
 import { WeKnoraIngestor } from "../../knowledge/weknora-ingest.js";
 import {
@@ -433,12 +434,43 @@ function captureHealth(store: ReturnType<typeof getKnowledgeStore>) {
   };
 }
 
-async function knowledgeRead(reply: FastifyReply, store: ReturnType<typeof getKnowledgeStore>, statements: KnowledgeReadStatement[]): Promise<unknown[]> {
+function readCancellation(reply: FastifyReply) {
   const controller = new AbortController();
   const onClose = () => { if (!reply.raw.writableFinished) controller.abort(); };
+  if (reply.raw.destroyed) controller.abort();
   reply.raw.once("close", onClose);
-  try { return await readKnowledgeInWorker(store.db, statements, controller.signal); }
-  finally { reply.raw.removeListener("close", onClose); }
+  return { signal: controller.signal, dispose: () => reply.raw.removeListener("close", onClose) };
+}
+
+async function knowledgeRead(reply: FastifyReply, store: ReturnType<typeof getKnowledgeStore>, statements: KnowledgeReadStatement[] | WikiRead): Promise<unknown[]> {
+  const read = readCancellation(reply);
+  try { return await readKnowledgeInWorker(store.db, statements, read.signal); }
+  finally { read.dispose(); }
+}
+
+function assertWikiActor({ actorId, projectId, isAdmin }: WikiRead["input"], canProduct: boolean) {
+  const actor = db.select({ status: users.accountStatus, enabled: users.knowledgeEnabled, admin: users.isAdmin })
+    .from(users).where(eq(users.id, actorId)).get();
+  if (actor?.status !== "active" || (isAdmin && !actor.admin)) throw new Error("Wiki access changed");
+  if ((canProduct || !projectId) && !actor.enabled && !actor.admin) throw new Error("Product Knowledge access denied");
+  if (projectId) {
+    // The pre-handler already mirrored ownership. Revalidation must not grant access.
+    const project = db.select({ owner: projects.userId }).from(projects).where(eq(projects.id, Number(projectId))).get();
+    if (!project || (!actor.admin && project.owner !== actorId)) throw new Error("Project access denied");
+  }
+}
+
+async function wikiRead(signal: AbortSignal, store: ReturnType<typeof getKnowledgeStore>, job: WikiRead) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const [result] = await readKnowledgeInWorker(store.db, job, signal) as [WikiSnapshot];
+    signal.throwIfAborted();
+    assertWikiActor(job.input, job.canProduct);
+    // A source update may change aggregate folder names and counts beyond
+    // the returned page window. Retry once, never classify catalog churn as a denial.
+    if (result.access.epoch === wikiReadEpoch(store, job.input, job.canProduct, result.access.includeEngine))
+      return result;
+  }
+  throw new WikiReadConflict("Wiki sources are changing. Refresh the page.");
 }
 
 function fullHealth(store: ReturnType<typeof getKnowledgeStore>, fts: number, vectors: number) {
@@ -1724,13 +1756,14 @@ export async function knowledgeRoutes(app: FastifyInstance) {
 
   app.get("/api/knowledge/operations/index", { onRequest: [app.authenticate] }, async (_request, reply) => {
     const store = getKnowledgeStore();
-    const [fts, other] = await knowledgeRead(reply, store, [
+    const [fts, other, lastRebuild] = await knowledgeRead(reply, store, [
       { sql: "SELECT COUNT(*) AS indexedRows,COUNT(DISTINCT document_id) AS indexedDocuments FROM knowledge_fts", mode: "get", fallback: { indexedRows: 0, indexedDocuments: 0 } },
       { sql: "SELECT (SELECT COUNT(*) FROM knowledge_documents) AS documents,(SELECT COUNT(*) FROM knowledge_facts) AS facts,(SELECT COUNT(DISTINCT fact_id) FROM knowledge_facts_fts) AS indexedFacts,(SELECT COUNT(*) FROM knowledge_embeddings) AS vectors", mode: "get", fallback: { documents: 0, facts: 0, indexedFacts: 0, vectors: 0 } },
-    ]) as Array<Record<string, number>>;
+      { sql: "SELECT occurred_at,details_json FROM knowledge_audit WHERE action IN ('knowledge.reindex','knowledge.operations.index_rebuild') ORDER BY occurred_at DESC LIMIT 1", mode: "get", fallback: undefined },
+    ]) as [Record<string, number>, Record<string, number>, KnowledgeRow | undefined];
     const coverage = { documents: other.documents, indexedDocuments: fts.indexedDocuments, facts: other.facts, indexedFacts: other.indexedFacts };
     const health = fullHealth(store, fts.indexedRows, other.vectors);
-    return reply.send({ index: { ...coverage, stale: Number((coverage as any).documents) !== Number((coverage as any).indexedDocuments) || Number((coverage as any).facts) !== Number((coverage as any).indexedFacts), lastRebuild: safeRows(() => store.db.prepare("SELECT occurred_at,details_json FROM knowledge_audit WHERE action IN ('knowledge.reindex','knowledge.operations.index_rebuild') ORDER BY occurred_at DESC LIMIT 1").get(), undefined) }, providers: knowledgeProviderSummary(store), health });
+    return reply.send({ index: { ...coverage, stale: Number(coverage.documents) !== Number(coverage.indexedDocuments) || Number(coverage.facts) !== Number(coverage.indexedFacts), lastRebuild }, providers: knowledgeProviderSummary(store), health });
   });
 
   app.get("/api/knowledge/operations/providers", { onRequest: [app.authenticate] }, async (_request, reply) => reply.send({ providers: knowledgeProviderSummary(getKnowledgeStore()) }));
@@ -2222,14 +2255,42 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     const environment = queryValue(query, "environment");
     if (!projectId && environment) return reply.status(400).send({ error: "environment requires projectId" });
     const status = typeof query.status === "string" && WIKI_PAGE_STATUSES.includes(query.status as never) ? query.status as never : undefined;
+    const read = readCancellation(reply);
     try {
       const store = getKnowledgeStore();
-      const result=await activeWikiService(store).list({ actorId: request.user.id, isAdmin: request.user.isAdmin, visiblePageIds: visibleWikiPageIds(store, knowledgeUserEnabled(request.user.id), projectId), projectId, environment, status, productVersion: queryValue(query, "productVersion"), topicId: queryValue(query, "topicId"), topicGroupId: queryValue(query, "topicGroupId"), solution: queryValue(query, "solution"), module: queryValue(query, "module"), search: queryValue(query, "search"), limit: parseBoundedInt(query.limit, 50, 1, 200), offset: parseBoundedInt(query.offset, 0, 0, 1_000_000) });
-      if (projectId && !canReadProject(request.user.id,projectId)) throw new Error("Project access denied");
-      if (!projectId && !knowledgeUserEnabled(request.user.id)) throw new Error("Product Knowledge access denied");
-      for (const item of result.items) assertCurrentWikiAccess(request.user.id,item.id,projectId,item);
+      const canProduct = knowledgeUserEnabled(request.user.id);
+      const input = {
+        actorId: request.user.id, isAdmin: request.user.isAdmin, projectId, environment, status,
+        productVersion: queryValue(query, "productVersion"), topicId: queryValue(query, "topicId"), topicGroupId: queryValue(query, "topicGroupId"),
+        solution: queryValue(query, "solution"), module: queryValue(query, "module"), search: queryValue(query, "search"),
+        limit: parseBoundedInt(query.limit, 50, 1, 200), offset: parseBoundedInt(query.offset, 0, 0, 1_000_000),
+      };
+      let access: WikiAccessSnapshot | undefined;
+      let engine: WikiEngineSnapshot | undefined;
+      const provider = wikiListService(store);
+      const result = await provider.service.list(input, async merge => {
+        const snapshot = await wikiRead(read.signal, store, { kind: "list", input, canProduct, merge });
+        provider.assertCurrent();
+        if (!("local" in snapshot)) throw new Error("Invalid Wiki list result");
+        access = snapshot.access;
+        return {
+          ...snapshot,
+          onEngineRead: async (check, rejected) => {
+            const validation = await wikiRead(read.signal, store, { kind: "engine", input, canProduct, check, rejected, initial: snapshot.access });
+            if (!("allowed" in validation)) throw new Error("Missing Wiki citation snapshot");
+            engine = validation.engine;
+            return validation.allowed;
+          },
+        };
+      }, read.signal);
+      read.signal.throwIfAborted();
+      assertWikiActor(input, canProduct);
+      provider.assertCurrent();
+      if (!access) throw new Error("Missing Wiki access snapshot");
+      assertWikiWindowAccess(store, input, canProduct, result.items, access, engine);
       return reply.send(result);
-    } catch (error) { return sendError(reply, error, 403); }
+    } catch (error) { if (!read.signal.aborted) return sendError(reply, error, error instanceof WikiReadConflict ? 409 : 403); }
+    finally { read.dispose(); }
   });
 
   const wikiOutline = (directory: boolean) => async (request: FastifyRequest, reply: FastifyReply) => {
@@ -2237,25 +2298,37 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     const projectId = queryValue(query, "projectId"), environment = queryValue(query, "environment");
     if (!projectId && environment) return reply.status(400).send({ error: "environment requires projectId" });
     const status = typeof query.status === "string" && WIKI_PAGE_STATUSES.includes(query.status as never) ? query.status as never : undefined;
+    const read = readCancellation(reply);
     try {
       const store = getKnowledgeStore();
-      ensureWikiDirectoryAssignments(store, { projectId, environment });
       const canProduct = knowledgeUserEnabled(request.user.id);
-      const navigation = new WikiService(store).listNavigation({
-        actorId: request.user.id, isAdmin: request.user.isAdmin, visiblePageIds: visibleWikiPageIds(store, canProduct, projectId), projectId, environment, path: queryValue(query, "path"),
+      const job: WikiRead = { kind: "navigation", canProduct, input: {
+        actorId: request.user.id, isAdmin: request.user.isAdmin, projectId, environment, path: queryValue(query, "path"),
         readTopic: !directory && query.view === "reader",
         status, productVersion: queryValue(query, "productVersion"), topicId: queryValue(query, "topicId"), topicGroupId: queryValue(query, "topicGroupId"),
         solution: queryValue(query, "solution"), module: queryValue(query, "module"), search: queryValue(query, "search"),
         limit: parseBoundedInt(query.limit, 50, 1, 100), offset: parseBoundedInt(query.offset, 0, 0, 1_000_000),
-      });
-      for (const article of navigation.articles ?? []) {
-        assertCurrentWikiAccess(request.user.id, article.id, projectId, article);
-        if (canProduct) attachWikiFigures(store, article);
+      } };
+      let result = await wikiRead(read.signal, store, job);
+      if ("directoryEpoch" in result) {
+        const { directoryEpoch } = result;
+        if (directoryEpoch === wikiReadEpoch(store, job.input, true)) {
+          await repairWikiDirectoryInWorker(store.db, {
+            kind: "directoryRepair", scope: {projectId, environment}, directoryEpoch,
+          }, read.signal);
+        }
+        result = await wikiRead(read.signal, store, job);
       }
+      if (!("navigation" in result)) throw new WikiReadConflict("Wiki directory changed. Refresh the page.");
+      const { navigation } = result;
+      const pages = navigation.articles ?? navigation.pages;
+      assertWikiWindowAccess(store, job.input, canProduct, pages, result.access);
+      if (canProduct) for (const article of navigation.articles ?? []) attachWikiFigures(store, article);
       return reply.send(directory ? {
         ...navigation, items: navigation.pages, directoryVersion: WIKI_DIRECTORY_TAXONOMY_VERSION, directory: navigation.nodes,
       } : navigation);
-    } catch (error) { return sendError(reply, error, 403); }
+    } catch (error) { if (!read.signal.aborted) return sendError(reply, error, error instanceof WikiReadConflict ? 409 : 403); }
+    finally { read.dispose(); }
   };
   app.get("/api/knowledge/wiki/navigation", { onRequest: [app.authenticate] }, wikiOutline(false));
   app.get("/api/knowledge/wiki/directory", { onRequest: [app.authenticate] }, wikiOutline(true));
@@ -2376,15 +2449,18 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     const query = z.object({ pageKey: z.string().min(1).max(300).regex(/^(?:engine-wiki:[a-f0-9]{16}:)?[\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+)*$/u), projectId: z.string().trim().min(1).optional(), environment: z.string().trim().min(1).optional() }).safeParse(request.query);
     if (!query.success) return reply.status(400).send({ error: "A valid Wiki key is required" });
     if (query.data.environment && !query.data.projectId) return reply.status(400).send({ error: "environment requires projectId" });
+    const read = readCancellation(reply);
     try {
-      const input = { actorId: request.user.id, isAdmin: request.user.isAdmin, ...query.data };
+      const input = { actorId: request.user.id, isAdmin: request.user.isAdmin, ...query.data, signal: read.signal };
       assertWikiNavigationScope(input.actorId, "page_key", input.pageKey, input.projectId, input.environment);
       const page = await activeWikiService(getKnowledgeStore()).getByKey(input);
+      read.signal.throwIfAborted();
       assertWikiNavigationScope(input.actorId, "page_key", input.pageKey, input.projectId, input.environment);
       assertCurrentWikiAccess(input.actorId,page.id,input.projectId,page);
       if (knowledgeUserEnabled(request.user.id)) attachWikiFigures(getKnowledgeStore(), page);
       return reply.send({ page });
-    } catch (error) { return sendError(reply, error, 404); }
+    } catch (error) { if (!read.signal.aborted) return sendError(reply, error, 404); }
+    finally { read.dispose(); }
   });
   app.get("/api/knowledge/wiki/:id", { onRequest: [app.authenticate] }, async (request, reply) => {
     const query = request.query as Record<string, unknown>;
@@ -2392,14 +2468,17 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     const projectId = queryValue(query, "projectId");
     const environment = queryValue(query, "environment");
     if (environment && !projectId) return reply.status(400).send({ error: "environment requires projectId" });
+    const read = readCancellation(reply);
     try {
       assertWikiNavigationScope(request.user.id, "id", id, projectId, environment);
-      const page = await activeWikiService(getKnowledgeStore()).get({ actorId: request.user.id, isAdmin: request.user.isAdmin, id, projectId, environment });
+      const page = await activeWikiService(getKnowledgeStore()).get({ actorId: request.user.id, isAdmin: request.user.isAdmin, id, projectId, environment, signal: read.signal });
+      read.signal.throwIfAborted();
       assertWikiNavigationScope(request.user.id, "id", id, projectId, environment);
       assertCurrentWikiAccess(request.user.id,page.id,projectId,page);
       if (knowledgeUserEnabled(request.user.id)) attachWikiFigures(getKnowledgeStore(), page);
       return reply.send({ page });
-    } catch (error) { return sendError(reply, error, 404); }
+    } catch (error) { if (!read.signal.aborted) return sendError(reply, error, 404); }
+    finally { read.dispose(); }
   });
   app.patch("/api/knowledge/wiki/:id", { onRequest: [app.authenticate] }, async (request, reply) => {
     const body = z.object({ projectId: z.string().optional(), environment: z.string().optional(), title: z.string().min(1).max(500).optional(), body: z.string().min(1).optional(), reason: z.string().min(1).max(2_000) }).safeParse(request.body ?? {});

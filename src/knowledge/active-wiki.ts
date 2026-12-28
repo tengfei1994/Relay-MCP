@@ -1,5 +1,6 @@
 import type { KnowledgeStore } from "./store.js";
-import { EngineWikiError, EngineWikiService, type EngineWikiPage } from "./engine-wiki.js";
+import type { WikiEngineSnapshot } from "./wiki-access.js";
+import { EngineWikiError, EngineWikiService, type EngineWikiPage, type EngineListCheck } from "./engine-wiki.js";
 import { WikiService } from "./wiki.js";
 import type { WikiPage, WikiPageListQuery, WikiPageListResult, WikiPageRevision } from "./wiki.js";
 import { canonicalWikiRow, wikiCanonicalKey } from "./wiki-identity.js";
@@ -66,47 +67,47 @@ export class ActiveWikiService {
     throw new EngineWikiError("unavailable", "Knowledge engine Wiki is unavailable; retry when the engine is healthy");
   }
 
-  async list(input: ScopedListInput): Promise<WikiPageListResult> {
+  async list(input: ScopedListInput, readLocal?: (merge: boolean) => Promise<{
+    local: WikiPageListResult;
+    visiblePageIds: string[];
+    onEngineRead?: (check: EngineListCheck, rejected: WikiEngineSnapshot[]) => Promise<number[]>;
+  }>, signal?: AbortSignal): Promise<WikiPageListResult> {
+    signal?.throwIfAborted();
     const localInput = this.localListInput(input);
     const limit = Math.max(1, Math.min(200, Math.trunc(input.limit ?? 50)));
     const offset = Math.max(0, Math.trunc(input.offset ?? 0));
-    if (!this.engine) return this.local.list({ ...localInput, limit, offset });
+    // HTTP reads use one background snapshot for the local catalog and
+    // engine allow-list, even if pagination spans many provider windows.
+    const snapshot = await readLocal?.(Boolean(this.engine));
+    signal?.throwIfAborted();
+    if (!this.engine) return snapshot?.local ?? this.local.list({ ...localInput, limit, offset });
+    if (snapshot) input = { ...input, visiblePageIds: snapshot.visiblePageIds };
 
-    // Each provider owns its own filtering and canonicalization. Fetching only
-    // the requested window from each provider is not sufficient: duplicates
-    // can occur at different offsets, and the merged total would then be
-    // based on truncated provider arrays. Both providers have bounded windows
-    // (the engine also enforces its safe remote page cap), so enumerate those
-    // windows before applying the merged page. This can make several bounded
-    // upstream requests, but keeps the merged total exact.
-    const window = 200;
-    const collect = async <T extends WikiPageListResult["items"][number]>(
-      load: (offset: number) => Promise<WikiPageListResult & { items: T[] }>,
-    ): Promise<T[]> => {
-      const first = await load(0);
-      const items: T[] = [...first.items];
-      let cursor = items.length;
-      while (cursor < first.total) {
-        const page = await load(cursor);
-        items.push(...page.items);
-        if (!page.items.length) break;
-        const nextCursor = cursor + page.items.length;
-        if (nextCursor <= cursor) break;
-        cursor = nextCursor;
-      }
-      return items;
-    };
-
-    const local = await collect(offsetValue => Promise.resolve(this.local.list({ ...localInput, limit: window, offset: offsetValue })));
+    // Both providers return one filtered catalog for the merge. Replaying the
+    // engine listing with offsets would shift page boundaries as grants change.
+    const local = snapshot?.local.items ?? this.local.listForMerge(localInput).items;
     let engine: WikiPageListResult["items"];
+    let rejected: WikiEngineSnapshot[];
     try {
-      engine = await collect(offsetValue => this.engine!.list({ ...input, limit: window, offset: offsetValue }));
+      const catalog = await this.engine.listForMerge({ ...input, signal });
+      engine = catalog.items;
+      rejected = catalog.rejected;
     } catch (error) {
+      signal?.throwIfAborted();
       if (!(error instanceof EngineWikiError) || error.code !== "unavailable") throw error;
       // An unavailable engine must never expose a partially merged result.
+      if (snapshot) return { items: local.slice(offset, offset + limit), total: local.length, limit, offset };
       return this.local.list({ ...localInput, limit, offset });
     }
 
+    signal?.throwIfAborted();
+    // A mapping change may hide a retained page or unhide a suppressed one.
+    // Capture both sides before applying the first suppression rule.
+    if (snapshot?.onEngineRead && (engine.length || rejected.length)) {
+      const allowed = await snapshot.onEngineRead(this.engine.listSourceCheck(engine), rejected);
+      signal?.throwIfAborted();
+      engine = allowed.map(index => engine[index]);
+    }
     const merged = [...local, ...engine.filter(item => !this.enginePageShadowed(item, local))];
     const identity = (item: WikiPageListResult["items"][number]) => {
       const raw = item as unknown as Record<string, unknown>;

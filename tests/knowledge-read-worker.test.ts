@@ -6,8 +6,92 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
+import { Worker } from "node:worker_threads";
 import Database from "better-sqlite3";
-import { readKnowledgeInWorker } from "../src/server/knowledge-read-worker.js";
+import { readKnowledgeInWorker, repairWikiDirectoryInWorker } from "../src/server/knowledge-read-worker.js";
+import { createKnowledgeStore, enableWebKnowledgeWal } from "../src/knowledge/store.js";
+import { wikiReadEpoch } from "../src/knowledge/wiki-access.js";
+
+test("WAL initialization defers a contested upgrade without blocking the Web connection", async () => {
+  const root = mkdtempSync(join(tmpdir(), "knowledge-wal-"));
+  const db = new Database(join(root,"test.db"));
+  db.exec("CREATE TABLE sample(value INTEGER); INSERT INTO sample VALUES (7)");
+  const reader = new Database(db.name, {readonly:true});
+  try {
+    db.pragma("busy_timeout = 4000");
+    reader.exec("BEGIN; SELECT * FROM sample");
+    const start = performance.now();
+    enableWebKnowledgeWal(db);
+    assert.ok(performance.now()-start < 1000);
+    assert.equal(db.pragma("busy_timeout",{simple:true}),4000);
+    assert.equal(db.prepare("SELECT value FROM sample").pluck().get(),7);
+    reader.exec("ROLLBACK");
+    for (let i=0; i<60 && db.pragma("journal_mode",{simple:true}) !== "wal"; i++)
+      await new Promise(resolve => setTimeout(resolve,50));
+    assert.equal(db.pragma("journal_mode",{simple:true}),"wal");
+    assert.equal(db.pragma("busy_timeout",{simple:true}),4000);
+  } finally {
+    reader.close();
+    db.close();
+    rmSync(root,{ recursive:true, force:true });
+  }
+});
+
+test("directory repair shares a single writer but cancellation is per reader", { timeout: 15000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "knowledge-repair-"));
+  const store = createKnowledgeStore({ dbPath: join(root, "knowledge.db") });
+  const db = store.db;
+  const first = new AbortController(), second = new AbortController();
+  let workers = 0;
+  const track = () => { workers++; };
+  try {
+    db.exec(`INSERT INTO knowledge_wiki_pages(id,page_key,title,body,created_by,created_at,updated_at)
+      VALUES('page','key','Test','Example',0,'now','now')`);
+    const repair = { kind:"directoryRepair" as const, scope:{}, directoryEpoch:wikiReadEpoch(store, {}, true) };
+    db.exec("BEGIN IMMEDIATE");
+    // Drain the startup event for the test runner's TypeScript loader.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    process.on("worker", track);
+    const online = new Promise<void>(resolve => process.once("worker", worker => worker.once("online", resolve)));
+    const left = assert.rejects(repairWikiDirectoryInWorker(db, repair, first.signal), { name:"AbortError" });
+    const remaining = repairWikiDirectoryInWorker(db, repair, second.signal);
+    await online;
+    first.abort();
+    await left;
+    db.exec("ROLLBACK");
+    await remaining;
+    assert.equal(workers, 1);
+    assert.equal(db.prepare("SELECT page_id FROM knowledge_wiki_directory_assignments").pluck().get(), "page");
+  } finally {
+    process.off("worker", track);
+    first.abort();
+    second.abort();
+    if (db.inTransaction) db.exec("ROLLBACK");
+    store.close();
+    await rm(root, { recursive:true, force:true, maxRetries:10, retryDelay:100 });
+  }
+});
+
+test("disconnecting the last reader terminates a planner before it takes the write lock", { timeout:15000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "knowledge-cancel-plan-"));
+  const store = createKnowledgeStore({ dbPath: join(root, "knowledge.db") });
+  const controller = new AbortController();
+  try {
+    const terminate = t.mock.method(Worker.prototype, "terminate");
+    const started = new Promise<void>(resolve => process.once("worker", () => resolve()));
+    const repair = {kind:"directoryRepair" as const, scope:{}, directoryEpoch:wikiReadEpoch(store,{},true)};
+    const left = assert.rejects(repairWikiDirectoryInWorker(store.db, repair, controller.signal), {name:"AbortError"});
+    await started;
+    controller.abort();
+    await left;
+    assert.equal(terminate.mock.callCount(), 1);
+    await terminate.mock.calls[0].result;
+  } finally {
+    controller.abort();
+    store.close();
+    await rm(root, { recursive:true, force:true, maxRetries:10, retryDelay:100 });
+  }
+});
 
 test("long Knowledge reads leave the event loop responsive and cancellation releases the worker", async () => {
   const root = mkdtempSync(join(tmpdir(), "knowledge-read-worker-"));

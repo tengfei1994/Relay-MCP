@@ -9,6 +9,7 @@ import { INTEGRATION_ROUTING_MIGRATION } from "../src/knowledge/migrations/038-i
 import { WeKnoraIngestor, type WeKnoraDocumentWriter } from "../src/knowledge/weknora-ingest.ts";
 import { runReleaseGates } from "../src/knowledge/release-gates.ts";
 import { invalidateEngineProductMappings } from "../src/knowledge/knowledge-products.ts";
+import { removeWikiReadMigration } from "./fixtures/wiki-visibility.ts";
 
 test("043 upgrades a real 042 database and preserves mapping identity and migration history", async () => {
   const root = mkdtempSync(join(tmpdir(), "relay-withdraw-upgrade-")); const path = join(root,"knowledge.db");
@@ -19,12 +20,14 @@ test("043 upgrades a real 042 database and preserves mapping identity and migrat
     controller.publish(migration.id,7);
     const history=store.db.prepare("SELECT * FROM knowledge_migrations WHERE id=?").get(migration.id);
     const before=store.db.prepare("SELECT * FROM knowledge_migration_documents").get() as Record<string,unknown>;
+    removeWikiReadMigration(store);
     for (const trigger of store.db.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'knowledge_migration_%'").all() as {name:string}[]) store.db.exec(`DROP TRIGGER ${trigger.name}`);
     store.db.exec("CREATE TEMP TABLE old_mappings AS SELECT migration_id,local_document_id,document_id,idempotency_key,external_document_id,status,failure_code,failure_message,content_sha256,parser_version,created_at,updated_at FROM knowledge_migration_documents; DROP TABLE knowledge_migration_documents;");
     store.db.exec(INTEGRATION_ROUTING_MIGRATION.sql);
     store.db.exec("INSERT INTO knowledge_migration_documents SELECT * FROM old_mappings; DROP TABLE old_mappings; DELETE FROM schema_migrations WHERE version='043-migration-withdrawal'; UPDATE knowledge_weknora_documents SET status='deprecated';");
     assert.throws(()=>store.db.prepare("UPDATE knowledge_migration_documents SET status='withdrawn'").run(),/CHECK/);
     store.close(); store=createKnowledgeStore({dbPath:path});
+    assert.ok(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='wiki_read_migration_documents_UPDATE'").get());
     const after=store.db.prepare("SELECT * FROM knowledge_migration_documents").get() as Record<string,unknown>;
     assert.equal(after.status,"withdrawn"); assert.equal(after.withdrawal_reason,"schema043_source_deprecated"); assert.ok(after.withdrawn_at);
     for (const key of ["migration_id","local_document_id","document_id","idempotency_key","external_document_id","content_sha256","parser_version","created_at"]) assert.equal(after[key],before[key]);

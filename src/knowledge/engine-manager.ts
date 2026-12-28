@@ -32,23 +32,25 @@ export class KnowledgeEngineManager {
       rerankProviderId:state.bindings.find(b=>b.kind==="rerank")?.providerId,
       bindings:state.bindings.map(({engineModelId:_id,...binding})=>binding)};
   }
-  private async raw(method:string,path:string,body?:unknown,jwt?:string):Promise<any>{
+  private async raw(method:string,path:string,body?:unknown,jwt?:string,signal?:AbortSignal):Promise<any>{
     const runtime=this.runtime();if(!runtime)throw new EngineError("engine_not_installed");
     if(!path.startsWith("/api/v1/")||path.includes(".."))throw new EngineError("invalid_engine_path",400);
     const headers:Record<string,string>={"content-type":"application/json"};
     if(jwt)headers.authorization="Bearer "+jwt;
     else {const key=this.control().apiKey;if(key)headers["X-API-Key"]=key;}
     let response:Response;
-    try{response=await this.fetchImpl(runtime.baseUrl+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(60_000)});}
-    catch{throw new EngineError("engine_unavailable");}
+    const timeout = AbortSignal.timeout(60_000);
+    try{response=await this.fetchImpl(runtime.baseUrl+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),redirect:"error",signal:signal ? AbortSignal.any([signal,timeout]) : timeout});}
+    catch{signal?.throwIfAborted();throw new EngineError("engine_unavailable");}
     if(!response.ok)throw new EngineError("engine_http_"+response.status,response.status);
     let value:any;try{value=await response.json();}catch{throw new EngineError("engine_invalid_response");}
     if(value?.success===false)throw new EngineError("engine_request_failed");
     return value;
   }
-  async request(method:"GET"|"POST"|"PUT"|"DELETE",path:string,body?:unknown):Promise<unknown>{
+  async request(method:"GET"|"POST"|"PUT"|"DELETE",path:string,body?:unknown,signal?:AbortSignal):Promise<unknown>{
+    signal?.throwIfAborted();
     if(this.status().phase!=="ready")throw new EngineError("engine_not_ready");
-    return this.raw(method,path,body);
+    return this.raw(method,path,body,undefined,signal);
   }
   async inspect(){
     const status=this.status();if(status.phase!=="ready")return status;

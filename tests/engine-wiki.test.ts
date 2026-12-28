@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createKnowledgeStore, type KnowledgeStore } from "../src/knowledge/store.ts";
 import { ActiveWikiService } from "../src/knowledge/active-wiki.ts";
-import { EngineWikiService, type EngineWikiTransport } from "../src/knowledge/engine-wiki.ts";
+import { authorizedEngineEntries, EngineWikiService, type EngineWikiTransport } from "../src/knowledge/engine-wiki.ts";
 import { WikiService } from "../src/knowledge/wiki.ts";
 
 const NOW = "2026-10-25T00:00:00.000Z";
@@ -347,6 +347,44 @@ test("source-verified generated Wiki pages are discovered as drafts for reviewer
   assert.equal((store.db.prepare("SELECT COUNT(*) n FROM knowledge_audit WHERE action='wiki.discover'").get() as any).n, 1);
 }));
 
+test("final validation reads a shared chunk catalog once and checks every page scope", t => fixture(async ({ store, wiki }) => {
+  document(store);
+  const page = await create(wiki);
+  const access = {epoch:1, drafts:true, globalReview:false, projectReview:true};
+  const chunks = JSON.stringify(["chunk-doc-1", ...Array.from({length:1000}, (_, i) => "other-" + i)]);
+  store.db.prepare("UPDATE knowledge_weknora_documents SET external_chunk_ids_json=? WHERE id='doc-1'").run(chunks);
+  const current = await wiki.get({actorId:7,id:page.id,projectId:"p1"});
+  const pages = Array.from({length:250}, (_, i) => ({ ...current, id: "engine-wiki:" + i }));
+  const parse = t.mock.method(JSON, "parse");
+  try {
+    assert.equal(authorizedEngineEntries(store, wiki.listSourceCheck(pages), true, access).length,250);
+    assert.equal(parse.mock.calls.filter(call => call.arguments[0] === chunks).length, 1);
+  } finally { parse.mock.restore(); }
+  pages[249].environment = "foreign";
+  assert.throws(() => authorizedEngineEntries(store, wiki.listSourceCheck(pages), true, access), /authorized scope/);
+}));
+
+test("cancelling a reviewer list during discovery stops the upstream read and leaves no draft", () => fixture(async ({ store, remote }) => {
+  document(store);
+  const controller = new AbortController();
+  remote.pages.set("concept/pump", { slug: "concept/pump", title: "Pump", content: "Guide", version: 1,
+    source_refs: ["external-doc-1|Source"], chunk_refs: ["chunk-doc-1"] });
+  let discoverySignal: AbortSignal | undefined;
+  const wiki = new EngineWikiService(store, { knowledgeBaseId: KB, request: async (method, path, body, signal) => {
+    const result = await remote.request(method, path, body);
+    if (path.endsWith("/pages/concept%2Fpump")) {
+      discoverySignal = signal;
+      controller.abort();
+    }
+    // A transport can still complete an in-flight response after cancellation.
+    return result;
+  } });
+  await assert.rejects(wiki.list({ actorId: 7, projectId: "p1", signal: controller.signal }), {name:"AbortError"});
+  assert.equal(discoverySignal, controller.signal);
+  assert.equal(store.db.prepare("SELECT COUNT(*) FROM knowledge_wiki_pages").pluck().get(), 0);
+  assert.equal(store.db.prepare("SELECT COUNT(*) FROM knowledge_audit WHERE action='wiki.discover'").pluck().get(), 0);
+}));
+
 test("generated Wiki discovery never adopts foreign, missing or unverified source pages", () => fixture(async ({ store, wiki, remote }) => {
   document(store, { id: "foreign", project: "p2" });
   document(store, { id: "unverified", verified: false });
@@ -373,13 +411,106 @@ function generated(remote: ReturnType<typeof upstream>, slug: string, ids: strin
     source_refs: ids.map(id => 'external-' + id + '|Source'), chunk_refs: ids.map(id => 'chunk-' + id), created_at: NOW, updated_at: NOW });
 }
 
-test("generated Wiki slugs converge to one canonical topic while retaining duplicate drafts and citations", () => fixture(async ({ store, wiki, remote }) => {
+test("an engine merge traverses the upstream catalog once across the public 200-page limit", () => fixture(async ({ store, wiki, remote }) => {
+  document(store);
+  const first = await create(wiki);
+  const ids = [first.id];
+  const add = store.db.prepare(`INSERT INTO knowledge_wiki_pages(id,page_key,external_slug,title,body,status,project_id,source_refs_json,created_by,created_at,updated_at)
+    VALUES (?,?,?,'Guide','','draft','p1','["doc-1"]',7,'now','now')`);
+  store.db.transaction(() => {
+    for (let i=0; i<200; i++) {
+      const slug = "entry-" + i, id = first.id + "-" + i;
+      ids.push(id);
+      generated(remote, slug, ["doc-1"]);
+      add.run(id,slug,slug);
+    }
+  })();
+  const engine = new EngineWikiService(store, {knowledgeBaseId:KB, request:remote.request, assertCurrent:()=>{}});
+  const service = new ActiveWikiService(store,new WikiService(store),engine);
+  const result = await service.list({actorId:7,projectId:"p1",offset:200,limit:1},async () => ({
+    local:{items:[],total:0,limit:0,offset:0},visiblePageIds:ids,
+  }));
+  assert.equal(result.total,201);
+  assert.equal(result.items.length,1);
+  assert.deepEqual(remote.calls.filter(c=>c.path.includes("/pages?")).map(c=>new URL(c.path,"http://fixture").searchParams.get("page")),["1","2","3"]);
+  const direct = await engine.list({actorId:7,projectId:"p1",visiblePageIds:ids,limit:500});
+  assert.equal(direct.items.length,200);
+  assert.equal(direct.total,201);
+}));
+
+test("later discoveries refresh the earlier canonical summary before merging", () => fixture(async ({store,wiki,remote}) => {
+  document(store);
+  document(store,{id:"doc-2"});
+  store.db.exec("UPDATE knowledge_weknora_documents SET topic_id='shared'");
+  generated(remote,"first",["doc-1"]);
+  generated(remote,"second",["doc-2"]);
+  const result = await wiki.listForMerge({actorId:7,projectId:"p1"});
+  assert.equal(result.total,1);
+  assert.equal(result.items.length,1);
+  assert.deepEqual(result.items[0].sourceRefs,["doc-1","doc-2"]);
+  assert.deepEqual(result.items[0].citations?.map(c=>c.documentId),["doc-1","doc-2"]);
+  assert.equal(remote.calls.filter(c=>c.path.endsWith("/pages/first")).length,2);
+}));
+
+test("a source withdrawn between discovery and list resumption is never returned", t => fixture(async ({store,wiki,remote}) => {
+  document(store);
+  generated(remote,"first",["doc-1"]);
+  const original = store.db.prepare.bind(store.db);
+  let revoked = false;
+  const spy = t.mock.method(store.db,"prepare",(sql:string)=>{
+    if (!revoked && !store.db.inTransaction && sql.includes("SELECT * FROM knowledge_wiki_pages WHERE id=?") &&
+        original("SELECT 1 FROM knowledge_wiki_pages WHERE external_slug='first'").get()) {
+      revoked = true;
+      store.db.exec("UPDATE knowledge_weknora_documents SET status='deprecated' WHERE id='doc-1'");
+    }
+    return original(sql);
+  });
+  try {
+    await assert.rejects(wiki.list({actorId:7,projectId:"p1"}), /source citation/);
+    assert.ok(revoked);
+  } finally { spy.mock.restore(); }
+}));
+
+test("concurrent reviewer listings reuse a single committed discovery", () => fixture(async ({ store, wiki, remote }) => {
+  document(store);
+  generated(remote,"new-guide",["doc-1"]);
+  const input = {actorId:7,projectId:"p1"};
+  const [first,second] = await Promise.all([wiki.list(input),wiki.list(input)]);
+  assert.equal(first.total,1);
+  assert.deepEqual(second.items,first.items);
+  assert.equal(store.db.prepare("SELECT COUNT(*) FROM knowledge_wiki_pages").pluck().get(),1);
+  assert.equal(store.db.prepare("SELECT COUNT(*) FROM knowledge_audit WHERE action='wiki.discover'").pluck().get(),1);
+}));
+
+test("duplicate discovery uses the committed time when the upstream page omits it", () => fixture(async ({ store, wiki, remote }) => {
+  document(store);
+  store.db.exec("UPDATE knowledge_weknora_documents SET topic_id='shared'");
+  generated(remote,"first",["doc-1"]);
+  generated(remote,"second",["doc-1"]);
+  delete remote.pages.get("first")!.updated_at;
+  const canonical = await wiki.adopt({actorId:7,projectId:"p1",slug:"first",reason:"First"});
+  const later = new Date(Date.parse(NOW)+60000);
+  const service = new EngineWikiService(store,{knowledgeBaseId:KB,request:remote.request},()=>later);
+  const duplicate = await service.adopt({actorId:7,projectId:"p1",slug:"second",reason:"Second"});
+  assert.equal(duplicate.updatedAt,later.toISOString());
+  assert.equal((await service.get({actorId:7,id:canonical.id})).updatedAt,duplicate.updatedAt);
+}));
+
+test("generated Wiki slugs converge to one canonical topic while retaining duplicate drafts and citations", t => fixture(async ({ store, wiki, remote }) => {
   document(store);
   store.db.prepare("UPDATE knowledge_weknora_documents SET topic_id='topic-shared' WHERE id='doc-1'").run();
   generated(remote, "generated/one", ["doc-1"]);
   generated(remote, "generated/two", ["doc-1"]);
   const first = await wiki.adopt({ actorId: 7, slug: "generated/one", projectId: "p1", reason: "Review source" });
+  const prepare = store.db.prepare.bind(store.db);
+  const scans: boolean[] = [];
+  const spy = t.mock.method(store.db, "prepare", (sql: string) => {
+    if (sql.includes("FROM knowledge_wiki_pages WHERE id LIKE")) scans.push(store.db.inTransaction);
+    return prepare(sql);
+  });
   const second = await wiki.adopt({ actorId: 7, slug: "generated/two", projectId: "p1", reason: "Review duplicate source" });
+  spy.mock.restore();
+  assert.deepEqual(scans,[false],"classify once outside the write transaction");
   assert.equal(second.id, first.id);
   const rows = store.db.prepare("SELECT id,status,source_refs_json FROM knowledge_wiki_pages ORDER BY created_at,id").all() as Array<{ id: string; status: string; source_refs_json: string }>;
   assert.equal(rows.length, 2);
@@ -393,6 +524,85 @@ test("generated Wiki slugs converge to one canonical topic while retaining dupli
   await assert.rejects(wiki.publish({ actorId: 7, id: duplicate.id, projectId: "p1", reason: "Must stay draft" }), /duplicate|canonical/i);
   assert.equal((store.db.prepare("SELECT COUNT(*) n FROM knowledge_audit WHERE action='wiki.discover_duplicate'").get() as { n: number }).n, 1);
   assert.equal(remote.calls.filter(call => call.method === "POST").length, 0);
+}));
+
+test("aborted canonical reads during duplicate discovery leave no new draft, audit or source", () => fixture(async ({ store, wiki, remote }) => {
+  document(store);
+  document(store, {id:"doc-2"});
+  store.db.exec("UPDATE knowledge_weknora_documents SET topic_id='shared'");
+  generated(remote, "first", ["doc-1"]);
+  const page = await wiki.adopt({actorId:7, projectId:"p1", slug:"first", reason:"Create canonical"});
+  generated(remote, "second", ["doc-2"]);
+  const controller = new AbortController();
+  const service = new EngineWikiService(store, {knowledgeBaseId: KB, request: async (method, path, body, signal) => {
+    const result = await remote.request(method, path, body);
+    if (path.endsWith("/pages/first")) {
+      assert.equal(signal, controller.signal);
+      controller.abort();
+    }
+    return result;
+  }}, () => new Date(NOW));
+  await assert.rejects(service.list({actorId:7, projectId:"p1", signal:controller.signal}), {name:"AbortError"});
+  assert.equal(store.db.prepare("SELECT COUNT(*) FROM knowledge_wiki_pages").pluck().get(), 1);
+  assert.equal(store.db.prepare("SELECT COUNT(*) FROM knowledge_audit WHERE action='wiki.discover_duplicate'").pluck().get(), 0);
+  assert.equal(store.db.prepare("SELECT source_refs_json FROM knowledge_wiki_pages WHERE id=?").pluck().get(page.id), '["doc-1"]');
+}));
+
+test("global edits and project directory repairs do not invalidate project duplicate discovery", () => fixture(async ({ store, wiki, remote }) => {
+  document(store);
+  store.db.exec("UPDATE knowledge_weknora_documents SET topic_id='shared'");
+  generated(remote, "original", ["doc-1"]);
+  const first = await wiki.adopt({actorId:7, projectId:"p1", slug:"original", reason:"Canonical"});
+  generated(remote, "another", ["doc-1"]);
+  const service = new EngineWikiService(store, {knowledgeBaseId: KB, request: async (method, path, body) => {
+    if (path.endsWith("/pages/original")) store.db.exec(`INSERT INTO knowledge_wiki_pages(id,page_key,title,body,created_by,created_at,updated_at)
+      VALUES('global','global','Global','Body',0,'now','now');
+      INSERT INTO knowledge_wiki_directory_assignments(scope_project_id,identity_key,page_id,display_path,created_at,updated_at)
+        VALUES('p1','page:global','global','Guide','now','now')`);
+    return remote.request(method, path, body);
+  }}, () => new Date(NOW));
+  const duplicate = await service.adopt({actorId:7,projectId:"p1",slug:"another",reason:"Duplicate"});
+  assert.equal(duplicate.id, first.id);
+}));
+
+test("duplicate discovery retries one unrelated edit in the same scope and bounds repeated churn", () => fixture(async ({store,remote,wiki}) => {
+  document(store);
+  store.db.exec(`UPDATE knowledge_weknora_documents SET topic_id='shared';
+    INSERT INTO knowledge_wiki_pages(id,page_key,project_id,title,body,created_by,created_at,updated_at)
+      VALUES('engine-wiki:other','other','p1','Other','Body',0,'now','now')`);
+  generated(remote,"first",["doc-1"]);
+  const input = {actorId:7,projectId:"p1",reason:"Discover"};
+  const first = await wiki.adopt({...input,slug:"first"});
+  let reads = 0, continual = false;
+  const service = new EngineWikiService(store,{knowledgeBaseId:KB,request:async(method,path,body)=>{
+    if (path.endsWith("/pages/first") && (++reads === 1 || continual))
+      store.db.exec("UPDATE knowledge_wiki_pages SET title=title||'!' WHERE id='engine-wiki:other'");
+    return remote.request(method,path,body);
+  }},()=>new Date(NOW));
+  generated(remote,"second",["doc-1"]);
+  assert.equal((await service.adopt({...input,slug:"second"})).id,first.id);
+  assert.equal(reads,2);
+  continual = true;
+  generated(remote,"third",["doc-1"]);
+  await assert.rejects(service.adopt({...input,slug:"third"}),/changed concurrently/);
+  assert.equal(reads,4);
+  assert.equal(store.db.prepare("SELECT COUNT(*) FROM knowledge_audit WHERE action='wiki.discover_duplicate'").pluck().get(),1);
+}));
+
+test("a change to a hydrated source before the discovery write prevents persistence", t => fixture(async ({ store, remote, wiki }) => {
+  document(store);
+  generated(remote,"fresh",["doc-1"]);
+  const other = createKnowledgeStore({dbPath:store.db.name});
+  const transaction = store.db.transaction.bind(store.db);
+  let calls = 0;
+  const spy = t.mock.method(store.db, "transaction", (fn: () => unknown) => {
+    if (++calls === 2) other.db.exec("UPDATE knowledge_weknora_documents SET external_chunk_ids_json='[]' WHERE id='doc-1'");
+    return transaction(fn);
+  });
+  try {
+    await assert.rejects(wiki.adopt({actorId:7,projectId:"p1",slug:"fresh",reason:"Discover"}), /changed concurrently/);
+  } finally { spy.mock.restore(); other.close(); }
+  assert.equal(store.db.prepare("SELECT COUNT(*) FROM knowledge_wiki_pages").pluck().get(),0);
 }));
 
 test("generated Wiki fallback identity keeps distinct upstream slugs separate", () => fixture(async ({ store, wiki, remote }) => {

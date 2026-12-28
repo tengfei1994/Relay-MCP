@@ -182,7 +182,7 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     const path = apiPaths.get(refs[0]);
     return path && refs.every(ref => apiPaths.get(ref)?.join("/") === path.join("/")) ? path : undefined;
   }
-  return base.map((item) => ({
+  const candidates = base.map((item) => ({
     identityKey: item.identityKey,
     pageId: item.pageId,
     topicGroupId: item.topicGroupId,
@@ -192,6 +192,24 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     module: item.module,
     apiPath: sharedApiPath(item.sourceRefs),
   }));
+  // A project outline may contain both public and project pages, even
+  // pages citing exactly the same document. Qualify at page scope.
+  if (rows.some(row=>row.project_id != null)) {
+    const scopes = new Map<string,Set<string>>();
+    candidates.forEach(({apiPath},i)=>{
+      if (!apiPath) return;
+      const key = apiPath.join("/");
+      if (!scopes.has(key)) scopes.set(key,new Set());
+      scopes.get(key)!.add(rows[i].project_id == null ? "Public" : "Project");
+    });
+    candidates.forEach((item,i)=>{
+      const path = item.apiPath;
+      if (!path || scopes.get(path.join("/"))!.size < 2) return;
+      const label = rows[i].project_id == null ? "Public" : "Project";
+      item.apiPath = [...path.slice(0,-1),path.at(-1) + " (" + label + ")"];
+    });
+  }
+  return candidates;
 }
 
 function scopeKey(scope: WikiDirectoryScope): { projectId: string; environment: string } {

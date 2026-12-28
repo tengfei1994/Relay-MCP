@@ -6,7 +6,7 @@ import type { KnowledgeStore } from "./store.js";
 import { readEngineControl, readEngineRuntime } from "./engine-config.js";
 import type { EngineModelBinding } from "./engine-model-gateway.js";
 import { importKnowledgeProductsAsync, type ProductDocumentImportOptions, type ProductDocumentImportReport } from "./knowledge-products.js";
-import { articleLabel, articleTarget, pendingWikiWork, recordWikiAttempt, restoreWikiProgress, wikiCatalog, wikiChapterVersion } from "./wiki-plans.js";
+import { articleLabel, articleTarget, pendingWikiWork, recordWikiAttempt, restoreWikiProgress, wikiCatalog } from "./wiki-plans.js";
 import { listWikiTopicGenerationStatuses, WikiGenerationService, type WikiGenerationResult } from "./wiki-generation.js";
 import { ingestArtifactSet, type ArtifactIngestReport } from "./artifact-ingest.js";
 import { BackfillUnavailable, executeImageBackfill, IMAGE_BACKFILL_KIND } from "./product-image-backfill.js";
@@ -138,30 +138,41 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
     const contributors = new Set<string>();
     const requestedIds = new Set(requested);
     const remaining = new Map(Object.entries({...work.chapterSources,...work.guideMembers}).map(([id,refs])=>[id,new Set(refs)]));
+    // Resolve whole requests before subtracting source pins. Otherwise a
+    // partial overlap depends on which job happened to be updated first.
+    const pins: {id:string; refs:string[]; job:string}[] = [];
+    const sharedParents = new Set<string>();
     for (const row of activeRows) {
       const payload = parseJobJson(row.payload_json);
       if (!wikiJobScopeMatches(payload, input)) continue;
       restoreWikiProgress(payload,row.result_json);
       const active = pendingWikiWork(catalog,payload);
-      for (const topicGroupId of active.topicGroupIds) {
-        if (!requestedIds.has(topicGroupId) || covered.has(topicGroupId)) continue;
-        // A temporary merge does not grant durable coverage of a sibling
-        // guide or another member of a repartitioned API chapter.
-        const pinned = Object.hasOwn(active.guideMembers,topicGroupId)
-          ? active.guideMembers[topicGroupId] : active.chapterSources[topicGroupId];
-        if (Array.isArray(pinned)) {
-          // Even all of today's pins cannot follow a future chapter added
-          // to an explicitly requested type. Only compare like requests.
-          const refs = remaining.get(topicGroupId);
-          if (!refs) continue;
-          const before = refs.size;
-          for (const ref of pinned) refs.delete(ref);
-          if (before !== refs.size) contributors.add(String(row.id));
-          if (refs.size) continue;
+      for (const id of active.topicGroupIds) {
+        if (!requestedIds.has(id) || covered.has(id)) continue;
+        const refs = Object.hasOwn(active.guideMembers,id) ? active.guideMembers[id] : active.chapterSources[id];
+        if (Array.isArray(refs)) {
+          pins.push({id,refs,job:String(row.id)});
+          continue;
         }
+        covered.add(id);
         contributors.add(String(row.id));
-        covered.add(topicGroupId);
+        if (Object.hasOwn(work.chapterParents,id)) sharedParents.add(work.chapterParents[id]);
       }
+    }
+    // When part of a type is already owned by another whole-type job,
+    // constrain this job to the unclaimed sources. Pins alone cannot
+    // cover a new whole-type request, which also follows future members.
+    for (const id of requested) {
+      if (!covered.has(id) && !remaining.has(id) && sharedParents.has(work.chapterParents[id]))
+        remaining.set(id,new Set(catalog.byId.get(id)!.sources.map(source=>source.id)));
+    }
+    for (const pin of pins) {
+      const refs = remaining.get(pin.id);
+      if (!refs || covered.has(pin.id)) continue;
+      const before = refs.size;
+      for (const ref of pin.refs) refs.delete(ref);
+      if (before !== refs.size) contributors.add(pin.job);
+      if (!refs.size) covered.add(pin.id);
     }
     const pending = requested.filter(topicGroupId => !covered.has(topicGroupId));
     const skipped = requested.filter(topicGroupId => covered.has(topicGroupId));
@@ -169,14 +180,6 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
       const coveredByJobId = contributors.size === 1 ? [...contributors][0] : undefined;
       const row = coveredByJobId ? store.db.prepare("SELECT * FROM knowledge_ingest_jobs WHERE id=?").get(coveredByJobId) as Record<string, unknown> | undefined : undefined;
       return { job: row ? wikiJobFromRow(row, triggerKind) : undefined, queuedTopicGroupIds: [], skippedTopicGroupIds: skipped, ...(coveredByJobId ? { coveredByJobId } : {}) };
-    }
-    // A second request can cover just the finished part of a type while
-    // another job still owns the rest. Keep those outstanding sources pinned
-    // so resolving the parent cannot re-enroll the excluded chapters.
-    const sharedParents = new Set(skipped.map(id=>work.chapterParents[id]).filter(Boolean));
-    for (const id of pending) {
-      if (!remaining.has(id) && sharedParents.has(work.chapterParents[id]))
-        remaining.set(id,new Set(catalog.byId.get(id)!.sources.map(source=>source.id)));
     }
     const outstanding = (guides:boolean) => Object.fromEntries(pending
       .filter(id=>remaining.has(id) && Object.hasOwn(work.guideMembers,id) === guides)
@@ -402,7 +405,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         nextCursor++;
         const whole = plan && !attempted && Object.hasOwn(payload.chapterParents ?? {},topicGroupId);
         if (whole) {
-          inBatchVersions[topicGroupId] = wikiChapterVersion(plan);
+          inBatchVersions[topicGroupId] = result?.fingerprint ?? catalog.chapterVersion(plan);
           Object.defineProperty(payload.chapterVersions ??= {},topicGroupId,{value:inBatchVersions[topicGroupId],
             writable:true,enumerable:true,configurable:true});
         }

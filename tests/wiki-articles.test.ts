@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createKnowledgeStore } from "../src/knowledge/store.js";
 import { WikiService } from "../src/knowledge/wiki.js";
-import { pendingWikiWork, restoreWikiProgress, wikiCatalog, wikiChapterVersion } from "../src/knowledge/wiki-plans.js";
+import { pendingWikiWork, restoreWikiProgress, wikiCatalog } from "../src/knowledge/wiki-plans.js";
 import { apiTopic, apiTopicPath } from "../src/knowledge/wiki-api-topic.js";
 import { ensureWikiDirectoryAssignments } from "../src/knowledge/wiki-directory-assignments.js";
 import { WikiGenerationService, listWikiTopicGenerationStatuses as statuses } from "../src/knowledge/wiki-generation.js";
@@ -475,6 +475,7 @@ test("whole-type jobs revisit changed chapters, discover new kinds on the last c
   const [first,second] = initial.queuedTopicGroupIds;
   const calls:string[] = [];
   let partial: string[] | undefined;
+  let repeated: string[] | undefined;
   t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
     calls.push(topicGroupId);
     if (calls.length===2) {
@@ -482,6 +483,7 @@ test("whole-type jobs revisit changed chapters, discover new kinds on the last c
       const payload = JSON.parse(store.db.prepare("SELECT payload_json FROM knowledge_ingest_jobs WHERE id=?")
         .pluck().get(more.job!.id) as string);
       partial = pendingWikiWork(wikiCatalog(store,{}),payload).topicGroupIds;
+      repeated = enqueue().queuedTopicGroupIds;
       store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='item10'");
     }
     if (calls.length===4) {
@@ -494,6 +496,7 @@ test("whole-type jobs revisit changed chapters, discover new kinds on the last c
     .run(process.ppid,job);
   assert.equal((await executeIngestJob(store,job,{ownerToken:"test"})).status,"succeeded");
   assert.deepEqual(partial,[first]);
+  assert.deepEqual(repeated,[]);
   assert.deepEqual(calls,[first,second,first,second,parent+":Properties:1"]);
 });
 
@@ -520,8 +523,15 @@ test("queued chapters collapse into the same reference when editions are withdra
   const current = wikiCatalog(store,{}), id = resumed.topicGroupIds[0];
   const before = current.byId.get(id)!;
   const whole = pendingWikiWork(current,{topicGroupIds:[before.apiParent!]});
-  const state = {...whole,topicGroupIds:whole.topicGroupIds.sort(),cursor:1,chapterVersions:{[id]:wikiChapterVersion(before)}};
+  const state = {...whole,topicGroupIds:whole.topicGroupIds.sort(),cursor:1,chapterVersions:{[id]:current.chapterVersion(before)}};
   assert.equal(state.topicGroupIds[0],id);
+  assert.ok(!pendingWikiWork(current,state).topicGroupIds.includes(id));
+  const chunk = before.sources[0].id+":chunk:0";
+  const previous = store.db.prepare("SELECT content_sha256 FROM knowledge_chunks WHERE id=?").pluck().get(chunk);
+  const edit = store.db.prepare("UPDATE knowledge_chunks SET content_sha256=? WHERE id=?");
+  edit.run("reparsed",chunk);
+  assert.ok(pendingWikiWork(current,state).topicGroupIds.includes(id));
+  edit.run(previous,chunk);
   assert.ok(!pendingWikiWork(current,state).topicGroupIds.includes(id));
   add("zz","Run Method");
   store.db.exec("UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.Box~Run(zz)' WHERE id='zz'");
@@ -631,6 +641,19 @@ test("matching API owners in different product modules have separate readers", t
   assert.equal(areas.readingCount,2);
   assert.deepEqual(areas.nodes.map(n=>n.label.toLowerCase()),["box (qa)","box (qc)"]);
   for (const node of areas.nodes) assert.ok(node.path.includes("API reference (zh)"));
+  store.grantAcl("p1",admin.actorId,true);
+  store.db.exec(`UPDATE knowledge_product_documents SET source_path='SampleManagerDevDocs/Content/Lab/'||id||'.html';
+    UPDATE knowledge_wiki_pages SET project_id='p1' WHERE topic_group_id LIKE 'topic-qc%'`);
+  ensureWikiDirectoryAssignments(store,{projectId:"p1"});
+  const scope = {...admin,projectId:"p1"};
+  const readers = wiki.listNavigation(scope);
+  assert.equal(readers.readingCount,2);
+  assert.deepEqual(readers.nodes.map(node=>node.label),["Box (Project)","Box (Public)"]);
+  for (const node of readers.nodes) {
+    const pages = wiki.listNavigation({...scope,path:node.key,readTopic:true}).articles!;
+    assert.equal(pages.length,2);
+    assert.ok(pages.every(page=>page.projectId === (node.label==="Box (Project)" ? "p1" : undefined)));
+  }
 });
 
 test("API source areas distinguish otherwise identical editions without splitting member folders", t=>{

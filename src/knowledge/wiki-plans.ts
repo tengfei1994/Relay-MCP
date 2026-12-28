@@ -21,6 +21,7 @@ export interface ArticlePlan {
 interface Catalog {
   key: string; plans: ArticlePlan[]; byId: Map<string, ArticlePlan>;
   guideOwners: Map<string,string>;
+  chapterVersion: (plan: ArticlePlan) => string;
   resolveIds: (id: string) => string[];
 }
 const catalogs = new WeakMap<KnowledgeStore, Catalog>();
@@ -205,7 +206,11 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
     }
     return [id];
   };
-  const catalog = { key, plans, byId, resolveIds, guideOwners };
+  // Image analysis and chunk changes do not advance the subject catalog.
+  // Read their live fingerprint only when revisiting completed chapters.
+  let manifest: ReturnType<typeof articleManifest> | undefined;
+  const chapterVersion = (plan:ArticlePlan) => (manifest ??= articleManifest(store))(plan).fingerprint;
+  const catalog = { key, plans, byId, resolveIds, guideOwners, chapterVersion };
   // A transaction can roll back the epoch along with its source changes.
   if (!store.db.inTransaction) catalogs.set(store, catalog);
   return catalog;
@@ -217,12 +222,6 @@ export function recordWikiAttempt(covered: Record<string,string[]>, id: string, 
   const previous = Object.hasOwn(covered,id) ? covered[id] : [];
   Object.defineProperty(covered,id,{value:[...new Set([...previous,...sources])],
     writable:true,enumerable:true,configurable:true});
-}
-
-export function wikiChapterVersion(plan: ArticlePlan) {
-  // A chapter can become "Methods 1" without any of its own sources
-  // changing when a new chapter is added at the end of the type.
-  return digest([plan.topicGroupId,plan.apiType,plan.title,plan.sources]);
 }
 
 /** The plan is persisted at batch boundaries and on catalog changes. The
@@ -286,7 +285,7 @@ export function pendingWikiWork(catalog: Catalog, payload: {
       if (!source && parent) {
         // A whole-type request follows the current edition of each chapter.
         // Preserve historical cursors for old jobs with no chapter snapshot.
-        if (!versions || !Object.hasOwn(versions,id) || versions[id] === wikiChapterVersion(catalog.byId.get(id)!)) return;
+        if (!versions || !Object.hasOwn(versions,id) || versions[id] === catalog.chapterVersion(catalog.byId.get(id)!)) return;
       } else if (!source || !Array.isArray(processed) || processed.includes(source)) return;
     }
     pending.add(id);

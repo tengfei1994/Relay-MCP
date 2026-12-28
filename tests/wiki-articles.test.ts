@@ -92,7 +92,10 @@ test("a legacy job alias splits by declaring type, never across access boundarie
   const catalog=wikiCatalog(store,{});
   assert.equal(catalog.resolveIds("shared").length,2);
   assert.equal(statuses(store).filter(topic=>topic.generationStatus==="paused").length,2);
-  assert.equal(enqueueWikiGenerationDetailed(store,{topicGroupIds:catalog.resolveIds("shared")}).coveredByJobId,"legacy");
+  assert.equal(enqueueWikiGenerationDetailed(store,{topicGroupIds:["shared"]}).coveredByJobId,"legacy");
+  // The legacy alias only pins its existing member in each new type.
+  const fullTypes = catalog.resolveIds("shared");
+  assert.deepEqual(enqueueWikiGenerationDetailed(store,{topicGroupIds:fullTypes}).queuedTopicGroupIds,fullTypes.sort());
   store.db.prepare("UPDATE knowledge_product_documents SET language='zh' WHERE id='b'").run();
   const mixed=wikiCatalog(store,{});
   assert.equal(mixed.byId.has("shared"),false);
@@ -261,11 +264,14 @@ test("only a whole type request follows a replacement for its sole API member", 
   const parent = pendingWikiWork(catalog,{topicGroupIds:[catalog.plans[0].apiParent!]});
   const queued = enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-Name"]});
   store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(queued.job!.id);
+  const whole = enqueueWikiGenerationDetailed(store,{topicGroupIds:[catalog.plans[0].apiParent!]});
+  assert.deepEqual(whole.queuedTopicGroupIds,["topic-Name"]);
+  assert.notEqual(whole.job!.id,queued.job!.id);
   store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='Name'");
   put("Value");
   assert.deepEqual(pendingWikiWork(wikiCatalog(store,{}),parent).topicGroupIds,["topic-Value"]);
   assert.equal(statuses(store).filter(plan=>plan.generationStatus==="paused").length,0);
-  assert.deepEqual(enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-Value"]}).queuedTopicGroupIds,["topic-Value"]);
+  assert.equal(enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-Value"]}).coveredByJobId,whole.job!.id);
 });
 
 test("a paused member request follows its source when an import shifts chapter boundaries", async t => {
@@ -385,6 +391,12 @@ test("a single API member with over 40 editions splits without losing or duplica
   assert.equal(new Set(plans.map(p=>p.topicGroupId)).size,2);
   assert.deepEqual(new Set(resolveIds("box-name")),new Set(plans.map(p=>p.topicGroupId)));
   assert.deepEqual(new Set(plans.flatMap(p=>p.sources.map(s=>s.id))),new Set(ids));
+  const whole = enqueueWikiGenerationDetailed(store,{topicGroupIds:[plans[0].apiParent!]});
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(whole.job!.id);
+  add("run","Run Method");
+  store.db.exec("UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.Box~Run' WHERE id='run'");
+  assert.equal(statuses(store).filter(plan=>plan.generationStatus==="paused").length,3);
+  assert.equal(enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-run"]}).coveredByJobId,whole.job!.id);
 });
 
 test("a paused API plan follows a growing type across the chapter threshold", t => {

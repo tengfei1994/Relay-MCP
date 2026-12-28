@@ -257,6 +257,7 @@ export function pendingWikiWork(catalog: Catalog, payload: {
   const completed = new Set(ids.slice(0,cursor));
   const pending = new Set<string>();
   const unrestricted = new Set<string>();
+  const resolvedParents = new Set<string>();
   const chapters = new Map<string, Set<string>>();
   const owners = new Map<string, Map<string,string>>();
   const parents = payload.chapterParents as Record<string,string> | undefined;
@@ -327,6 +328,10 @@ export function pendingWikiWork(catalog: Catalog, payload: {
       }
       continue;
     }
+    // Several outstanding chapters can carry the same whole-type request.
+    // Expand it once per catalog pass, including newly introduced kinds.
+    if (retained && resolvedParents.has(retained)) continue;
+    if (retained) resolvedParents.add(retained);
     for (const target of catalog.resolveIds(requested)) {
       const plan = catalog.byId.get(target);
       // The absence of an explicitly scoped owner means its last source was
@@ -346,7 +351,7 @@ export function pendingWikiWork(catalog: Catalog, payload: {
       const member = plan.memberTopics.includes(requested);
       // A raw ID may be the canonical ID while the type has just one
       // member. Only an explicit parent may follow future replacements.
-      if (!chapterId.test(target) && !member) {
+      if (requested === plan.apiParent || (!chapterId.test(target) && !member)) {
         add(target,undefined,plan.apiParent);
         continue;
       }

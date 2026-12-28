@@ -150,15 +150,10 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
         const pinned = Object.hasOwn(active.guideMembers,topicGroupId)
           ? active.guideMembers[topicGroupId] : active.chapterSources[topicGroupId];
         if (Array.isArray(pinned)) {
-          // Compare a collapsed parent's full source list against a pinned
-          // member request as well. A union of members may cover it all.
-          if (!remaining.has(topicGroupId)) {
-            const plan = catalog.byId.get(topicGroupId);
-            if (!plan?.apiParent) continue;
-            remaining.set(topicGroupId,new Set(plan.sources.map(source=>source.id)));
-            work.chapterParents[topicGroupId] = plan.apiParent;
-          }
-          const refs = remaining.get(topicGroupId)!;
+          // Even all of today's pins cannot follow a future chapter added
+          // to an explicitly requested type. Only compare like requests.
+          const refs = remaining.get(topicGroupId);
+          if (!refs) continue;
           const before = refs.size;
           for (const ref of pinned) refs.delete(ref);
           if (before !== refs.size) contributors.add(String(row.id));

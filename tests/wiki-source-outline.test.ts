@@ -799,6 +799,15 @@ test("a short guide reads as one chapter list while large sections retain their 
     officialParent:"parent"+i,officialAncestors:["root",i===2?"different":"same","parent"+i]})));
   assert.deepEqual(repeated.get("id0")!.displayPath,repeated.get("id1")!.displayPath);
   assert.notDeepEqual(repeated.get("id0")!.displayPath,repeated.get("id2")!.displayPath);
+  const linked=classifyWikiDirectory(candidates.slice(0,4).map((item,i)=>{
+    const parent=i<2?"A":"B";
+    const trail=i%2?[parent,"sub"+i]:[parent];
+    return {...item,officialBoundary:"book",officialParent:trail.at(-1),officialAncestors:["root",...trail],
+      officialPath:i%2?item.officialPath:item.officialPath.slice(0,3)};
+  }));
+  assert.deepEqual(linked.get("id0")!.displayPath,linked.get("id1")!.displayPath);
+  assert.deepEqual(linked.get("id2")!.displayPath,linked.get("id3")!.displayPath);
+  assert.notDeepEqual(linked.get("id0")!.displayPath,linked.get("id2")!.displayPath);
   const large=classifyWikiDirectory(candidates);
   assert.deepEqual(large.get("id0")!.displayPath,candidates[0].officialPath);
 });

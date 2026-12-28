@@ -411,8 +411,8 @@ export function classifyWikiDirectory(candidates: WikiDirectoryCandidate[], taxo
       // labels in another branch of the same book do not imply ancestry.
       const depth=displayPath[1]==="Specialized applications" ? 0 : 1;
       const ancestor=displayPath.length===3 && !candidate.officialLibrary ? candidate.officialAncestors?.[depth] : undefined;
-      const boundary=(parents.get(original)?.size ?? 0)>1 ? JSON.stringify([original,candidate.officialParent]) :
-        JSON.stringify([candidate.officialBoundary,ancestor]);
+      const owner=ancestor ?? ((parents.get(original)?.size ?? 0)>1 ? candidate.officialParent : undefined);
+      const boundary=JSON.stringify([candidate.officialBoundary,owner]);
       const members=group.get(boundary) ?? [];
       members.push(assignment);
       group.set(boundary,members);

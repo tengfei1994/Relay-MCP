@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createKnowledgeStore } from "../src/knowledge/store.js";
 import { WikiService } from "../src/knowledge/wiki.js";
-import { pendingWikiWork, restoreWikiProgress, wikiCatalog } from "../src/knowledge/wiki-plans.js";
+import { pendingWikiWork, restoreWikiProgress, wikiCatalog, wikiChapterVersion } from "../src/knowledge/wiki-plans.js";
 import { apiTopic, apiTopicPath } from "../src/knowledge/wiki-api-topic.js";
 import { ensureWikiDirectoryAssignments } from "../src/knowledge/wiki-directory-assignments.js";
 import { WikiGenerationService, listWikiTopicGenerationStatuses as statuses } from "../src/knowledge/wiki-generation.js";
@@ -517,6 +517,18 @@ test("queued chapters collapse into the same reference when editions are withdra
   const resumed = pendingWikiWork(wikiCatalog(store,{}),stale);
   assert.equal(resumed.topicGroupIds.length,1);
   assert.match(resumed.topicGroupIds[0],/:Methods:1$/);
+  const current = wikiCatalog(store,{}), id = resumed.topicGroupIds[0];
+  const before = current.byId.get(id)!;
+  const whole = pendingWikiWork(current,{topicGroupIds:[before.apiParent!]});
+  const state = {...whole,topicGroupIds:whole.topicGroupIds.sort(),cursor:1,chapterVersions:{[id]:wikiChapterVersion(before)}};
+  assert.equal(state.topicGroupIds[0],id);
+  assert.ok(!pendingWikiWork(current,state).topicGroupIds.includes(id));
+  add("zz","Run Method");
+  store.db.exec("UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.Box~Run(zz)' WHERE id='zz'");
+  const extended = wikiCatalog(store,{}), after = extended.byId.get(id)!;
+  assert.deepEqual(after.sources,before.sources);
+  assert.notEqual(after.title,before.title);
+  assert.ok(pendingWikiWork(extended,state).topicGroupIds.includes(id));
 });
 
 test("shared topic IDs retain distinct property and method families across editions", t => {

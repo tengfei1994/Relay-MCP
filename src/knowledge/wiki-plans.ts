@@ -220,7 +220,9 @@ export function recordWikiAttempt(covered: Record<string,string[]>, id: string, 
 }
 
 export function wikiChapterVersion(plan: ArticlePlan) {
-  return digest(plan.sources);
+  // A chapter can become "Methods 1" without any of its own sources
+  // changing when a new chapter is added at the end of the type.
+  return digest([plan.topicGroupId,plan.apiType,plan.title,plan.sources]);
 }
 
 /** The plan is persisted at batch boundaries and on catalog changes. The

@@ -567,8 +567,11 @@ test("a previous edition's independent family has to agree with the chapter of t
   assert.equal(plans.plans.length,2);
   write("b",{...chapter,book:"21.1 Docs/User/DS_HTML5",parent:"different"});
   assert.equal(wikiCatalog(store,{}).plans.length,2);
+  write("a",{...chapter,order:15});
+  write("c",{...chapter,order:12});
   write("b",{...chapter,book:"21.1 Docs/User/DS_HTML5"});
   assert.equal(wikiCatalog(store,{}).plans.length,1);
+  assert.equal(wikiCatalog(store,{}).plans[0].sources[0].id,"b");
   write("c",{...chapter,book:"21.1 Docs/User/DS_HTML5"});
   assert.equal(wikiCatalog(store,{}).plans.length,2);
 });
@@ -728,6 +731,16 @@ test("short official API references retain signatures, detail and citations with
   assert.equal(wikiCatalog(store,{}).byId.get("topic-Hide")!.officialReference,undefined);
   await assert.rejects(service.generate({topicGroupId:"topic-Hide"}),/unexpected provider call/);
   assert.deepEqual(new Set(page.sourceRefs),new Set(["Show(String[])","Hide"]));
+});
+
+test("a short API reference with missing text cannot be published as complete",async t=>{
+  const {store,add,chapter,write}=fixture(t);
+  add("Draw",{owner:"View",title:"Draw Method"});
+  write("Draw",{...chapter,library:"Form Designer"});
+  store.db.exec("UPDATE knowledge_documents SET body=body || char(10) || '# Missing' WHERE id='Draw'");
+  const service=new WikiGenerationService(store,undefined,{chat:async()=>{throw Error("unexpected provider call")}} as ManagedProviderHandle);
+  await assert.rejects(service.generate({topicGroupId:"topic-Draw"}),/Incomplete Wiki reference/);
+  assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_wiki_pages").pluck().get(),0);
 });
 
 test("a single-member API reference includes the signature from metadata even when the passage omits it",async t=>{

@@ -44,8 +44,10 @@ export function sharedSection<T extends {version:string;member?:string}>(sources
     const older=lookup(source);
     if (!older || older.archive!==entry.archive || older.library!==entry.library || outlineVolume(older.book,source.version)!==outlineVolume(entry.book,version)) return;
     // A family absent from the newest edition has not demonstrably moved.
-    if (source.version===latestByMember.get(source.member ?? "") &&
-        (older.parent!==entry.parent || JSON.stringify(older.path)!==JSON.stringify(entry.path))) return;
+    if (source.version===latestByMember.get(source.member ?? "")) {
+      if (older.parent!==entry.parent || JSON.stringify(older.path)!==JSON.stringify(entry.path)) return;
+      if (older.order<entry.order) entry={...entry,order:older.order};
+    }
   }
   return entry;
 }

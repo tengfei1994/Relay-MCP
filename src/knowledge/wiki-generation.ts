@@ -9,6 +9,7 @@ import { refreshWikiDirectoryAssignments } from "./wiki-directory-assignments.js
 
 import { articleLabel, articleManifest, articleTarget, describePlan, pendingWikiWork, restoreWikiProgress, wikiCatalog, type ArticlePlan, type ArticleSource, type WikiScope } from "./wiki-plans.js";
 import { articleImages, figurePlanner, type FigurePlacement } from "./wiki-figures.js";
+import { localChunkRanges } from "./product-chunks.js";
 
 type Row = Record<string, unknown>;
 type TopicSource = ArticleSource & { chunks: Array<{ id: string; ordinal: number; content: string }> };
@@ -60,7 +61,7 @@ function loadSources(store: KnowledgeStore, plan: ArticlePlan): TopicSource[] {
 /** Small single-edition Help references already contain exact signatures,
  * examples and Markdown syntax tables. Keep the indexed passages verbatim
  * and run them through the same citation validation as model output. */
-function referenceSections(plan:ArticlePlan, sources:TopicSource[], imageCount:number): Row | undefined {
+function referenceSections(store:KnowledgeStore, plan:ArticlePlan, sources:TopicSource[], imageCount:number): Row | undefined {
   const member=(s:TopicSource)=>s.apiSignature?.split("~").slice(2).join("~");
   if (!plan.officialReference || imageCount || new Set(sources.map(s=>s.version)).size!==1 ||
       !sources.some(member)) return;
@@ -71,6 +72,17 @@ function referenceSections(plan:ArticlePlan, sources:TopicSource[], imageCount:n
     if (chunk.content.length>=2000 || length>48_000 || /!\[[^\]]*\]\(|<img\b/i.test(chunk.content)) return;
   }
   const cell=(value:string)=>value.replace(/[\\|*_~[\]<>&`]/g,"\\$&").replace(/\s+/g," ");
+  // Compare with the canonical splitter. Consecutive ordinals alone
+  // cannot detect a missing final passage. Do not send a partial index
+  // to the provider as a fallback.
+  const body=store.db.prepare("SELECT body FROM knowledge_documents WHERE id=?").pluck();
+  for (const source of sources) {
+    const value=body.get(source.id) as string;
+    const ranges=localChunkRanges(value);
+    if (!value.trim() || ranges.length!==source.chunks.length || ranges.some(({start,end},i)=>
+        source.chunks[i].ordinal!==i || source.chunks[i].content!==value.slice(start,end)))
+      throw Error("Incomplete Wiki reference passages");
+  }
   const signature=(s:TopicSource)=>member(s) || s.title;
   const sections=sources.map(s=>({
     key:"source-"+hash(s.id).slice(0,24), kind:"common", title:s.title,
@@ -256,7 +268,7 @@ export class WikiGenerationService {
       let sources = loadSources(this.store, plan);
       let images = imageCount ? await articleImages(this.store, sources) : [];
       const subject = { ...plan, title: text(plan.title) ?? text(existing?.title) ?? articleLabel(plan) };
-      const reference=referenceSections(plan,sources,imageCount);
+      const reference=referenceSections(this.store,plan,sources,imageCount);
       let prompt = reference ? "" : promptFor(subject, sources, images);
       if (prompt.length > 120_000) {
         sources = await condenseSources(sources, provider, verify);

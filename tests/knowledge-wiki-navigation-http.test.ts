@@ -224,6 +224,21 @@ test('Wiki key resolution and ID deep links enforce exact current project/enviro
   manager.request=oldRequest;
   store.db.exec("UPDATE knowledge_product_classifications SET classification='product' WHERE document_id='remote-doc'");
   reclassify=false;
+  // A rejected upstream-only alias is absent from both the local scope
+  // and the hydrated items. Its publication still changes the merged total.
+  store.db.exec("UPDATE knowledge_weknora_documents SET status='deprecated' WHERE id='remote-doc'");
+  const hidden=await app.inject(emptyWindow);
+  assert.equal(hidden.statusCode,200,hidden.body);
+  assert.equal(hidden.json().total,0);
+  manager.request=async(method,path,...args)=>{
+    if(new URL(path,"http://fixture").searchParams.get("page")==="2")
+      store.db.exec("UPDATE knowledge_weknora_documents SET status='published' WHERE id='remote-doc'");
+    return oldRequest(method,path,...args);
+  };
+  const published=await app.inject(emptyWindow);
+  assert.equal(published.statusCode,403,published.body);
+  assert.equal(published.json().total,undefined);
+  manager.request=oldRequest;
   reprocess=true;
   assert.equal((await app.inject(emptyWindow)).statusCode,403);
   reprocess=false;

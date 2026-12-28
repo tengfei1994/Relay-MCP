@@ -7,7 +7,44 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import Database from "better-sqlite3";
-import { readKnowledgeInWorker } from "../src/server/knowledge-read-worker.js";
+import { readKnowledgeInWorker, repairWikiDirectoryInWorker } from "../src/server/knowledge-read-worker.js";
+import { createKnowledgeStore } from "../src/knowledge/store.js";
+import { wikiReadEpoch } from "../src/knowledge/wiki-access.js";
+
+test("directory repair shares a single writer but cancellation is per reader", { timeout: 15000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "knowledge-repair-"));
+  const store = createKnowledgeStore({ dbPath: join(root, "knowledge.db") });
+  const db = store.db;
+  const first = new AbortController(), second = new AbortController();
+  let workers = 0;
+  const track = () => { workers++; };
+  try {
+    db.exec(`INSERT INTO knowledge_wiki_pages(id,page_key,title,body,created_by,created_at,updated_at)
+      VALUES('page','key','Test','Example',0,'now','now')`);
+    const repair = { kind:"directoryRepair" as const, scope:{}, directoryEpoch:wikiReadEpoch(store, {}, true) };
+    db.exec("BEGIN IMMEDIATE");
+    // Drain the startup event for the test runner's TypeScript loader.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    process.on("worker", track);
+    const online = new Promise<void>(resolve => process.once("worker", worker => worker.once("online", resolve)));
+    const left = assert.rejects(repairWikiDirectoryInWorker(db, repair, first.signal), { name:"AbortError" });
+    const remaining = repairWikiDirectoryInWorker(db, repair, second.signal);
+    await online;
+    first.abort();
+    await left;
+    db.exec("ROLLBACK");
+    await remaining;
+    assert.equal(workers, 1);
+    assert.equal(db.prepare("SELECT page_id FROM knowledge_wiki_directory_assignments").pluck().get(), "page");
+  } finally {
+    process.off("worker", track);
+    first.abort();
+    second.abort();
+    if (db.inTransaction) db.exec("ROLLBACK");
+    store.close();
+    await rm(root, { recursive:true, force:true, maxRetries:10, retryDelay:100 });
+  }
+});
 
 test("long Knowledge reads leave the event loop responsive and cancellation releases the worker", async () => {
   const root = mkdtempSync(join(tmpdir(), "knowledge-read-worker-"));

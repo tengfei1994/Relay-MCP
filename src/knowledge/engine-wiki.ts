@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createTwoFilesPatch } from "diff";
 import { scanCandidateContent } from "./candidate-insight.js";
 import type { KnowledgeStore } from "./store.js";
-import { wikiEngineSourceEpoch, wikiReadEpoch, wikiSourceVisible, type WikiAccessSnapshot } from "./wiki-access.js";
+import { wikiEngineSourceEpoch, wikiReadEpoch, wikiSourceVisible, type WikiAccessSnapshot, type WikiEngineSnapshot } from "./wiki-access.js";
 import type { WikiCitation, WikiPage, WikiPageListQuery, WikiPageRevision, WikiPageStatus } from "./wiki.js";
 import { canonicalWikiRow, canonicalWikiRows } from "./wiki-identity.js";
 
@@ -554,10 +554,12 @@ export class EngineWikiService {
     return this.selectPages(input, false);
   }
   /** Internal merge result, bounded by the same upstream page and size caps. */
-  listForMerge(input: WikiPageListQuery & { signal?: AbortSignal }) {
-    return this.selectPages(input, true);
+  async listForMerge(input: WikiPageListQuery & { signal?: AbortSignal }) {
+    const rejected: WikiEngineSnapshot[] = [];
+    const result = await this.selectPages(input, true, rejected);
+    return { ...result, rejected };
   }
-  private async selectPages(input: WikiPageListQuery & { signal?: AbortSignal }, merge: boolean): Promise<{ items: EngineWikiPageSummary[]; total: number; limit: number; offset: number }> {
+  private async selectPages(input: WikiPageListQuery & { signal?: AbortSignal }, merge: boolean, rejected?: WikiEngineSnapshot[]): Promise<{ items: EngineWikiPageSummary[]; total: number; limit: number; offset: number }> {
     input.signal?.throwIfAborted();
     const limit = Math.max(1, Math.min(200, Math.trunc(input.limit ?? 50))), offset = Math.max(0, Math.min(1_000_000, Math.trunc(input.offset ?? 0)));
     const candidates = this.store.db.prepare("SELECT rowid AS __wiki_rowid,* FROM knowledge_wiki_pages WHERE id LIKE ?").all(this.prefix + "%") as Row[];
@@ -580,6 +582,22 @@ export class EngineWikiService {
       input.signal?.throwIfAborted();
       if (!this.canRead(input.actorId, input.projectId)) throw new Error("Knowledge access denied");
       if (!Array.isArray(result.pages) || result.pages.length > 100 || !Number.isSafeInteger(result.total_pages) || Number(result.total_pages) < 0) throw new EngineWikiError("invalid_response", "Knowledge engine returned invalid Wiki pagination");
+      // Observe raw aliases before hydration. An unverified or missing
+      // document cannot contribute a hydrated citation to the final check.
+      let window: WikiEngineSnapshot | undefined;
+      if (rejected && visible && this.options.assertCurrent) {
+        const refs = new Set<string>();
+        for (const value of result.pages) {
+          const remote = object(value), row = bySlug.get(String(remote.slug));
+          if (!row) continue;
+          for (const ref of storedStrings(row.source_refs_json)) refs.add(ref);
+          for (const ref of strings(remote.source_refs)) refs.add(ref.split("|", 1)[0]);
+        }
+        if (refs.size) {
+          const ids = JSON.stringify([...refs]);
+          window = { ids, epoch: wikiEngineSourceEpoch(this.store, ids) };
+        }
+      }
       for (const value of result.pages) {
         const remote = object(value);
         let row = bySlug.get(String(remote.slug));
@@ -603,7 +621,10 @@ export class EngineWikiService {
         try {
           hydrated = discovered ?? this.hydrate(row, this.slug(row) === String(remote.slug) ? remote : await this.readRemote(row, input.signal), input.actorId, input.isAdmin, identity);
         } catch (error) {
-          if (identity && error instanceof WikiSourceError) continue;
+          if (identity && error instanceof WikiSourceError) {
+            if (window) { rejected?.push(window); window = undefined; }
+            continue;
+          }
           throw error;
         }
         if (input.status && hydrated.status !== input.status) continue;

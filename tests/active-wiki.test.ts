@@ -26,9 +26,9 @@ function page(id: string, overrides: Record<string, unknown> = {}): WikiPageSumm
 
 function provider(items: WikiPageSummary[], failure?: Error) {
   return {
-    listForMerge(): WikiPageListResult {
+    listForMerge() {
       if (failure) throw failure;
-      return { items, total: items.length, limit: items.length, offset: 0 };
+      return { items, total: items.length, limit: items.length, offset: 0, rejected: [] };
     },
     list(input: WikiPageListQuery): WikiPageListResult {
       if (failure) throw failure;

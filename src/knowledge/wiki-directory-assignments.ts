@@ -232,7 +232,9 @@ export function backfillWikiDirectoryAssignments(store: KnowledgeStore, scope: W
   });
 }
 
-export function planWikiDirectoryAssignments(store: KnowledgeStore, scope: WikiDirectoryScope = {}) {
+function directoryState(store: KnowledgeStore, scope: WikiDirectoryScope): WikiDirectoryRefreshResult | {
+  rows: Row[]; current: WikiDirectoryAssignment[];
+} {
   // A normal outline request should not materialize the entire catalog
   // twice. Fall through to canonicalization for duplicates or stale rows.
   const key = scopeKey(scope);
@@ -256,7 +258,16 @@ export function planWikiDirectoryAssignments(store: KnowledgeStore, scope: WikiD
     return assignment?.pageId === row.id && assignment?.taxonomyVersion === WIKI_DIRECTORY_TAXONOMY_VERSION;
   });
   if (complete) return { total: rows.length, written: 0, taxonomyVersion: WIKI_DIRECTORY_TAXONOMY_VERSION };
-  return { plan: planChanges(store, rows, current) };
+  return { rows, current };
+}
+
+export function wikiDirectoryNeedsRepair(store: KnowledgeStore, scope: WikiDirectoryScope): boolean {
+  return "rows" in directoryState(store, scope);
+}
+
+export function planWikiDirectoryAssignments(store: KnowledgeStore, scope: WikiDirectoryScope = {}) {
+  const state = directoryState(store, scope);
+  return "rows" in state ? { plan: planChanges(store, state.rows, state.current) } : state;
 }
 
 export function ensureWikiDirectoryAssignments(store: KnowledgeStore, scope: WikiDirectoryScope = {}): WikiDirectoryRefreshResult {

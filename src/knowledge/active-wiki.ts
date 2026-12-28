@@ -1,4 +1,5 @@
 import type { KnowledgeStore } from "./store.js";
+import type { WikiEngineSnapshot } from "./wiki-access.js";
 import { EngineWikiError, EngineWikiService, type EngineWikiPage, type EngineListCheck } from "./engine-wiki.js";
 import { WikiService } from "./wiki.js";
 import type { WikiPage, WikiPageListQuery, WikiPageListResult, WikiPageRevision } from "./wiki.js";
@@ -69,8 +70,7 @@ export class ActiveWikiService {
   async list(input: ScopedListInput, readLocal?: (merge: boolean) => Promise<{
     local: WikiPageListResult;
     visiblePageIds: string[];
-    beforeMerge?: (items: WikiPageListResult["items"]) => void;
-    onEngineRead?: (check: EngineListCheck) => Promise<number[]>;
+    onEngineRead?: (check: EngineListCheck, rejected: WikiEngineSnapshot[]) => Promise<number[]>;
   }>, signal?: AbortSignal): Promise<WikiPageListResult> {
     signal?.throwIfAborted();
     const localInput = this.localListInput(input);
@@ -87,8 +87,11 @@ export class ActiveWikiService {
     // engine listing with offsets would shift page boundaries as grants change.
     const local = snapshot?.local.items ?? this.local.listForMerge(localInput).items;
     let engine: WikiPageListResult["items"];
+    let rejected: WikiEngineSnapshot[];
     try {
-      engine = (await this.engine.listForMerge({ ...input, signal })).items;
+      const catalog = await this.engine.listForMerge({ ...input, signal });
+      engine = catalog.items;
+      rejected = catalog.rejected;
     } catch (error) {
       signal?.throwIfAborted();
       if (!(error instanceof EngineWikiError) || error.code !== "unavailable") throw error;
@@ -100,9 +103,8 @@ export class ActiveWikiService {
     signal?.throwIfAborted();
     // A mapping change may hide a retained page or unhide a suppressed one.
     // Capture both sides before applying the first suppression rule.
-    if (engine.length && snapshot?.onEngineRead) {
-      snapshot.beforeMerge?.(engine);
-      const allowed = await snapshot.onEngineRead(this.engine.listSourceCheck(engine));
+    if (snapshot?.onEngineRead && (engine.length || rejected.length)) {
+      const allowed = await snapshot.onEngineRead(this.engine.listSourceCheck(engine), rejected);
       signal?.throwIfAborted();
       engine = allowed.map(index => engine[index]);
     }

@@ -38,10 +38,14 @@ const workerSource = `
       db.pragma('foreign_keys = ON');
       db.pragma('recursive_triggers = ON');
       const deadline = performance.now() + 5000;
+      let apply;
       for (;;) {
         check();
         try {
-          results = [wiki.repairWikiDirectory(db, workerData.statements, check)];
+          // Reuse the same plan while waiting for SQLite's writer lock.
+          // apply() checks the epoch again under the lock.
+          apply ??= wiki.prepareWikiDirectoryRepair(db, workerData.statements, check);
+          results = [apply()];
           break;
         } catch (error) {
           if (error.code !== 'SQLITE_BUSY' || db.inTransaction) throw error;
@@ -140,8 +144,43 @@ export function readKnowledgeInWorker(db: Database.Database, statements: Knowled
   return enqueue(db, statements, signal);
 }
 
-export async function repairWikiDirectoryInWorker(db: Database.Database, repair: WikiRepair, signal: AbortSignal): Promise<void> {
-  await enqueue(db, repair, signal);
+interface PendingRepair {
+  controller: AbortController;
+  waiters: Set<(error?: Error) => void>;
+}
+const repairs = new Map<string, PendingRepair>();
+
+export function repairWikiDirectoryInWorker(db: Database.Database, repair: WikiRepair, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(aborted());
+  if (db.memory) return enqueue(db, repair, signal).then(() => {});
+  const key = JSON.stringify([db.name, repair.scope.projectId?.trim() ?? "", repair.scope.environment?.trim() ?? "", repair.directoryEpoch]);
+  const existing = repairs.get(key);
+  const pending: PendingRepair = existing ?? { controller: new AbortController(), waiters: new Set() };
+  if (!existing) {
+    repairs.set(key, pending);
+    const settle = (error?: Error) => {
+      if (repairs.get(key) === pending) repairs.delete(key);
+      for (const finish of pending.waiters) finish(error);
+    };
+    void enqueue(db, repair, pending.controller.signal).then(() => settle(), settle);
+  }
+  return new Promise<void>((resolve, reject) => {
+    const finish = (error?: Error) => {
+      signal.removeEventListener("abort", cancel);
+      pending.waiters.delete(finish);
+      if (error) reject(error); else resolve();
+    };
+    const cancel = () => {
+      finish(aborted());
+      if (!pending.waiters.size) {
+        repairs.delete(key);
+        pending.controller.abort();
+      }
+    };
+    pending.waiters.add(finish);
+    signal.addEventListener("abort", cancel, { once: true });
+    if (signal.aborted) cancel();
+  });
 }
 
 function enqueue(db: Database.Database, statements: Job["statements"], signal?: AbortSignal): Promise<unknown[]> {
@@ -149,9 +188,9 @@ function enqueue(db: Database.Database, statements: Job["statements"], signal?: 
   // In-memory databases are connection-local; a second connection cannot see
   // them. This path is useful for small tests and preserves their semantics.
   if (db.memory) {
-    if (!Array.isArray(statements)) return import("./wiki-read.js").then(({ readWikiSnapshot, repairWikiDirectory }) => {
+    if (!Array.isArray(statements)) return import("./wiki-read.js").then(({ readWikiSnapshot, prepareWikiDirectoryRepair }) => {
       if (signal?.aborted) throw aborted();
-      if (statements.kind === "directoryRepair") return [repairWikiDirectory(db, statements, () => signal?.throwIfAborted())];
+      if (statements.kind === "directoryRepair") return [prepareWikiDirectoryRepair(db, statements, () => signal?.throwIfAborted())()];
       return db.transaction(() => [readWikiSnapshot(db, statements)])();
     });
     try {

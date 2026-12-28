@@ -126,7 +126,9 @@ ${Object.entries({
     "product_version","topic_id","solution","module","title","source_path","raw_sha256","normalized_content_sha256"],
 }).map(([table, columns]) => watch(table, columns, rows => {
   const ids = table === "weknora_documents" ? ["id","external_document_id"] : [columns[0]];
-  const engineIds = table === "product_documents" ? ["id","engine_external_document_id"] : [columns[0]];
+  // Record both sides of engine rebindings, including a previously unknown
+  // external reference that becomes resolvable during pagination.
+  const engineIds = table === "product_documents" ? ["id","engine_external_document_id"] : ids;
   return bumpSource(rows.flatMap(row => ids.map(id => `SELECT ${row}.${id}`)).join(" UNION ")) +
     bumpEngineSources(table, rows.flatMap(row => engineIds.map(id => `SELECT ${row}.${id}`)).join(" UNION "));
 })).join("\n")}

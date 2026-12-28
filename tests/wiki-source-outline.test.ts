@@ -79,6 +79,8 @@ test("separate root manuals cannot share a chapter while edition folders retain 
   const a=root("Redbook 21.3.zip"),b=root("Bluebook 21.3.zip"),older=root("Redbook 21.1.zip","21.1");
   assert.notEqual(root("Protocol 1.0.zip").archive,root("Protocol 2.0.zip").archive);
   assert.notEqual(root("Lab-A.zip").archive,root("Lab_A.zip").archive);
+  assert.notEqual(root("Lab.zip").archive,root("Lab 21.3.zip").archive);
+  assert.notEqual(root("Lab v21.3.zip").archive,root("Lab 21.3.zip").archive);
   assert.equal(a.book,".");
   assert.notEqual(a.archive,b.archive);
   assert.ok(!JSON.stringify(a).includes("Redbook"));
@@ -413,6 +415,10 @@ test("an outline article keeps its current location when only the older edition 
   }
   ensureWikiDirectoryAssignments(store);
   assert.deepEqual(listWikiDirectoryAssignments(store)[0].displayPath,["SampleManager","Revised"]);
+  store.db.exec("UPDATE knowledge_product_documents SET source_path='OtherUserDocs/Content/Workflows/x.htm' WHERE id='b-next'");
+  write("b-next",{...chapter,book:"21.4 Docs/User/DS_HTML5",parent:"new",path:["Revised"]});
+  ensureWikiDirectoryAssignments(store);
+  assert.equal(listWikiDirectoryAssignments(store)[0].officialOrder,undefined);
 });
 
 test("a standalone guide citing only the previous edition follows the current official heading",t=>{
@@ -793,6 +799,8 @@ test("a missing child chunk never turns an index page into a leaf and localized 
   assert.equal(scanned.size,0);
   const partial=tree.replace("numchunks:1","numchunks:2");
   assert.equal(parseHelpOutlines([script(outline+"toc.js",partial),script(outline+"toc_Chunk0.js",chunk)],undefined,scanned).size,0);
+  for (const damaged of [chunk.replace("New Batch","New' 'Batch"),chunk.replace("b:['']","b:['a''b']")])
+    assert.equal(parseHelpOutlines([script(outline+"toc.js",tree),script(outline+"toc_Chunk0.js",damaged)],undefined,scanned).size,0);
   const shortTree=tree.replace(",{i:2,c:0}","");
   assert.equal(parseHelpOutlines([script(outline+"toc.js",shortTree),script(outline+"toc_Chunk0.js",chunk)],undefined,scanned).size,0);
   assert.equal(scanned.size,0);

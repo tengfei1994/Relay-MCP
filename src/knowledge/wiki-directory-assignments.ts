@@ -246,6 +246,11 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
       const families=scopedFamilies.get(key)!;
       if (ids.every(id=>families.has(id))) {
         const sources=[...new Set(ids.map(id=>families.get(id)!))].flat();
+        for (const s of sources) {
+          const product=wikiSourceContext(s.sourcePath,s.solution ?? undefined).product || s.product || s.solution;
+          const boundary=JSON.stringify([product,s.product,s.solution,s.module,s.language,!!s.publicSource]);
+          if (boundary!==docs[0].boundary) return;
+        }
         return sources.map(s=>{
           const existing=official.get(s.id);
           if (existing) return existing;

@@ -59,7 +59,9 @@ function madcap(files:OutlineScript[]) {
     if (!chunk.startsWith("define({") || !chunk.endsWith("});")) throw Error("Incomplete MadCap chunk");
     const rows=chunk.slice(8,-3).trim();
     if (!rows) throw Error("Empty MadCap chunk");
-    const record=/'((?:\\.|[^'\\\r\n])+)':\{i:\[(\d+(?:,\s*\d+)*)\],t:\[((?:'(?:\\.|[^'\\])*'[,]?\s*)+)\],b:\[(?:'(?:\\.|[^'\\])*'[,]?\s*)*\]\}(?:,\s*|$)/y;
+    const literalPattern=String.raw`'(?:\\.|[^'\\\r\n])*'`;
+    const arrayPattern=literalPattern+String.raw`(?:\s*,\s*${literalPattern})*\s*,?\s*`;
+    const record=new RegExp(String.raw`'((?:\\.|[^'\\\r\n])+)':\{i:\[(\d+(?:,\s*\d+)*)\],t:\[(${arrayPattern})\],b:\[(?:${arrayPattern})?\]\}(?:,\s*|$)`,"y");
     while (record.lastIndex<rows.length) {
       const match=record.exec(rows);
       if (!match) throw Error("Invalid MadCap chunk entry");
@@ -150,10 +152,17 @@ function localPath(book:string,url:string) {
 // A book can be at the archive root. Use the logical archive name without
 // temporary extraction directories or version tokens, never an absolute path.
 function archiveIdentity(source:string,version?:string) {
-  const name=posix.basename(outlineSourcePath(source)).replace(/\.zip$/i,"")
-    .split(/([ _-]+)/).filter(token=>token.replace(/^v/i,"")!==version)
-    .join("").trim();
-  return createHash("sha256").update(name).digest("hex").slice(0,32);
+  const name=posix.basename(outlineSourcePath(source));
+  const suffix=name.match(/\.zip$/i)?.[0] ?? "";
+  // Mark the edition's position instead of dropping it. In one edition
+  // the key retains an injective representation of the whole basename.
+  const parts=name.slice(0,name.length-suffix.length).split(/([ _-]+)/).map(token=>{
+    if (!version) return token;
+    if (token===version) return [""];
+    if (/^v/i.test(token) && token.slice(1)===version) return [token[0]];
+    return token;
+  });
+  return createHash("sha256").update(JSON.stringify([parts,suffix])).digest("hex").slice(0,32);
 }
 
 export function outlineBookKey(entry:Pick<SourceOutline,"archive"|"book"|"library">) {

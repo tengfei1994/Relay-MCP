@@ -208,7 +208,8 @@ export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>
       roots.forEach(root=>walk(root,[]));
       if (seen.size!==nodes.size) throw Error("Unreachable TOC nodes");
       // A broken URL must not be interpreted as an intentional removal.
-      if (unresolved) warn("Unresolved help link in "+folder+"; preserving unlisted mappings");
+      if (!found.length) warn("No supported help links in "+folder+"; preserving unlisted mappings");
+      else if (unresolved) warn("Unresolved help link in "+folder+"; preserving unlisted mappings");
       else scannedBooks.add(outlineBookKey({archive,book,library}));
       for(const [key,item] of found) {
         const old=targets.get(key);

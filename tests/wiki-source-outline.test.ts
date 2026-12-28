@@ -132,6 +132,12 @@ test("a corrected developer library title refreshes an unchanged HTML page in th
   pack("VGL Documentation");
   assert.equal(backfillWikiOutline(store,file,"21.3",true).changed,1);
   assert.equal(library.get(),"VGL");
+  writeFileSync(file,zipSync({
+    "_toc/c0.js":strToU8('(function () { Innovasys.DynamicToc.injectNodeInfo("n0",null,[{"id":"intro","t":"Guide","u":"start.pdf"}])})();'),
+    "start.html":strToU8("<h1>Start</h1>"),
+  }));
+  assert.throws(()=>backfillWikiOutline(store,file,"21.3",true),/No supported help links/);
+  assert.equal(library.get(),"VGL");
 });
 
 test("corrupt or cyclic indexes fall back independently and ambiguous links stay out of the catalog",()=>{
@@ -413,6 +419,12 @@ test("a standalone guide citing only the previous edition follows the current of
   assert.ok(wikiDirectoryNeedsRepair(store,{}));
   ensureWikiDirectoryAssignments(store);
   assert.equal(listWikiDirectoryAssignments(store)[0].officialOrder,3);
+  store.db.exec("DELETE FROM knowledge_product_document_bindings WHERE document_id='old'; UPDATE knowledge_product_documents SET topic_group_id='family:old' WHERE id='a'");
+  ensureWikiDirectoryAssignments(store);
+  write("a",{...chapter,order:2});
+  assert.ok(wikiDirectoryNeedsRepair(store,{}));
+  store.db.exec("UPDATE knowledge_product_documents SET topic_group_id='topic-a' WHERE id IN ('a','old')");
+  write("a",{...chapter,order:3});
   add("peer");write("peer",chapter);
   ensureWikiDirectoryAssignments(store);
   assert.equal(wikiCatalog(store,{}).plans.length,1);

@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useId, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { ArrowUp, Boxes, FileArchive, FileCode2, FileJson, FileSpreadsheet, LayoutGrid, List, Archive, ChevronRight, Eye, Ellipsis, File, FileImage, FileText, Folder, Plus, Server as ServerIcon, Link2, Unlink, Pencil, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowDownAZ, ArrowDownZA, ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronDown, ListTree, Boxes, FileArchive, FileCode2, FileJson, FileSpreadsheet, LayoutGrid, List, Archive, ChevronRight, Eye, Ellipsis, File, FileImage, FileText, Folder, Plus, Server as ServerIcon, Link2, Unlink, Pencil, Trash2 } from "lucide-react";
 import { api } from "../api/client";
 import { useProjectScope, type Project } from "../context/ProjectScope";
 import { Button, Combobox, ConfirmDialog, Dialog, Drawer, EmptyState, Field, Input, Select, useToast } from "../components/ui";
@@ -9,6 +9,7 @@ import { AppPageFrame } from "../components/shell/AppPageFrame";
 import { AgentSetupDialog } from "../components/AgentSetupDialog";
 
 import { DirectorySearch } from "../components/DirectorySearch";
+import { directoryContents, fileSortOptions, orderEntries, type FileSort } from "./project-file-order";
 import "./project-files.css";
 
 type FileTarget = { linkId: number; path?: string; server: string; instance?: string; environment?: string };
@@ -122,11 +123,7 @@ function projectsFrom(value: unknown): Project[] {
 
 function filesFrom(value: unknown): FileEntry[] {
   if (typeof value !== "object" || value === null || !("entries" in value) || !Array.isArray(value.entries)) return [];
-  return value.entries.map(fileFrom).filter(present).sort((left, right) => {
-    const leftDirectory = left.type === "directory";
-    const rightDirectory = right.type === "directory";
-    return leftDirectory === rightDirectory ? left.name.localeCompare(right.name) : leftDirectory ? -1 : 1;
-  });
+  return value.entries.map(fileFrom).filter(present);
 }
 
 function projectServersFrom(value: unknown): ProjectServer[] {
@@ -194,25 +191,60 @@ type FileActions = {
 
 const modifiedDate = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
 
-function FileGlyph({ file, grid }: { file: FileEntry; grid: boolean }) {
+type FileLayout = "list" | "grid" | "tree";
+
+function FileSortControl({ sort, onChange }: { sort: FileSort; onChange: (sort: FileSort) => void }) {
+  const Icon = {
+    name: ArrowDownAZ, nameDesc: ArrowDownZA,
+    newest: ArrowDownWideNarrow, oldest: ArrowUpNarrowWide,
+    largest: ArrowDownWideNarrow, smallest: ArrowUpNarrowWide,
+  }[sort];
+  return <label className="file-sort" title={fileSortOptions[sort]}>
+    <Icon size={17} aria-hidden="true" />
+    <span aria-hidden="true">{fileSortOptions[sort].split(" ")[0]}</span>
+    <ChevronDown size={14} aria-hidden="true" />
+    <select aria-label="Sort by" value={sort} onChange={event => onChange(event.target.value as FileSort)}>
+      {Object.entries(fileSortOptions).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+    </select>
+  </label>;
+}
+
+function DocumentIcon({ extension }: { extension: string }) {
+  const tag = extension === "smpkg" ? "PKG" : /^[a-z0-9]{1,4}$/.test(extension) ? extension.toUpperCase() : "FILE";
+  const archive = ["zip", "gz", "7z", "rar", "tar"].includes(extension);
+  return <span className="file-document" data-extension={extension} aria-hidden="true">
+    <svg width="34" height="36" viewBox="0 0 34 36" fill="none">
+      <path d="M6.5 4.5A3.5 3.5 0 0 1 10 1h11l9 9v21a3.5 3.5 0 0 1-3.5 3.5H10A3.5 3.5 0 0 1 6.5 31z" fill="var(--paper)" stroke="var(--edge)" />
+      <path d="M21 1v6a3 3 0 0 0 3 3h6" fill="var(--fold)" stroke="var(--edge)" strokeLinejoin="round" />
+      {archive ? <>
+        <path d="M13 2h3v2h-3zM16 4h3v2h-3zM13 6h3v2h-3zM16 8h3v2h-3zM13 10h3v2h-3z" fill="currentColor" />
+        <rect x="13.5" y="12" width="5" height="4.5" rx="1.25" stroke="currentColor" strokeWidth="1.3" />
+      </> : <path d="M10 9h7m-7 3h10m-10 3h15" opacity=".6" stroke="currentColor" strokeLinecap="round" strokeWidth="1.5" />}
+    </svg>
+    <span>{tag}</span>
+  </span>;
+}
+
+function FileGlyph({ file, layout }: { file: FileEntry; layout: FileLayout }) {
   if (file.type === "directory") return <span className="file-folder" data-linked={Boolean(file.target)} aria-hidden="true">
-    {file.target && grid && <Link2 size={21} />}
+    {file.target && layout === "grid" && <Link2 size={21} />}
   </span>;
   const extension = fileExtension(file.name);
+  if (layout === "list") return <DocumentIcon extension={extension} />;
   const kind = previewKindFor(file.name);
   const Icon = kind === "image" ? FileImage : kind === "archive" ? FileArchive :
     ["csv", "tsv", "xls", "xlsx"].includes(extension) ? FileSpreadsheet :
     ["json", "jsonl"].includes(extension) ? FileJson :
     ["ts", "tsx", "js", "jsx", "py", "sql", "ps1", "cs", "xml", "sh", "html", "yml", "yaml"].includes(extension) ? FileCode2 : FileText;
-  if (grid) return <span className="file-paper" aria-hidden="true">
+  if (layout === "grid") return <span className="file-paper" aria-hidden="true">
     <Icon size={19} />
     <span>{/^[a-z0-9]{1,5}$/.test(extension) ? extension.toUpperCase() : "FILE"}</span>
   </span>;
   return <Icon className="file-glyph" size={22} strokeWidth={1.7} aria-hidden="true" />;
 }
 
-function FileTreeRow({ file, path, projectId, actions, depth = 0, grid = false }: {
-  file: FileEntry; path: string; projectId: number; actions: FileActions; depth?: number; grid?: boolean;
+function FileRow({ file, path, projectId, actions, layout, sort, depth = 0 }: {
+  file: FileEntry; path: string; projectId: number; actions: FileActions; layout: FileLayout; sort: FileSort; depth?: number;
 }) {
   const id = useId();
   const menu = useRef<HTMLButtonElement>(null);
@@ -223,13 +255,16 @@ function FileTreeRow({ file, path, projectId, actions, depth = 0, grid = false }
   const [attempt, setAttempt] = useState(0);
   const isDirectory = file.type === "directory";
   const target = file.target;
+  const grid = layout === "grid";
+  const tree = layout === "tree";
+  const orderedChildren = useMemo(() => children && orderEntries(children, sort), [children, sort]);
   const targetInfo = target
     ? [target.server, target.instance ?? "No instance", target.environment, file.targetInherited ? "Inherited" : ""].filter(Boolean).join(" · ")
     : "No target assigned";
   const modified = formatDate(file.modifiedAt);
   const dateLabel = modified && file.modifiedAt && modifiedDate.format(new Date(file.modifiedAt));
   useEffect(() => {
-    if (!expanded) return;
+    if (!tree || !expanded) return;
     const controller = new AbortController();
     setChildren(undefined);
     setLoadError("");
@@ -237,7 +272,7 @@ function FileTreeRow({ file, path, projectId, actions, depth = 0, grid = false }
       .then((result) => { if (!controller.signal.aborted) setChildren(filesFrom(result)); })
       .catch((reason) => { if (!controller.signal.aborted) setLoadError(reason instanceof Error ? reason.message : "Could not load this folder."); });
     return () => controller.abort();
-  }, [expanded, projectId, path, attempt]);
+  }, [tree, expanded, projectId, path, attempt]);
 
   function run(action: keyof FileActions) {
     menu.current?.focus();
@@ -246,7 +281,7 @@ function FileTreeRow({ file, path, projectId, actions, depth = 0, grid = false }
   }
 
   return <li className="file-entry">
-    <div className="file-row" data-open={isDirectory && expanded && !grid} data-menu={menuOpen}
+    <div className="file-row" data-open={isDirectory && expanded && tree} data-menu={menuOpen}
       onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMenuOpen(false); }}
       onKeyDown={event => {
         if (event.key === "Escape" && menuOpen) {
@@ -260,14 +295,19 @@ function FileTreeRow({ file, path, projectId, actions, depth = 0, grid = false }
         menu.current?.focus();
         setMenuOpen(true);
       }}>
-      {!grid && (isDirectory ? <button type="button" className="file-toggle"
+      {tree && (isDirectory ? <button type="button" className="file-toggle"
         aria-label={(expanded ? "Collapse " : "Expand ") + file.name} aria-expanded={expanded} aria-controls={expanded ? id + "-children" : undefined}
         onClick={() => setExpanded(!expanded)}>
         <ChevronRight size={15} aria-hidden="true" />
       </button> : <span className="file-spacer" />)}
       <button type="button" className="file-open" aria-describedby={id + "-info"}
         aria-label={(isDirectory ? "Open folder " : "Preview ") + file.name} onClick={() => actions.open(file, path)}>
-        <span className="file-identity"><FileGlyph file={file} grid={grid} /><CompactName name={file.name} tail={isDirectory ? 6 : 9} /></span>
+        <span className="file-identity">
+          <FileGlyph file={file} layout={layout} />
+          {layout === "list" ? <span className="entry-name">{file.name.split("_").map((part, i) =>
+            <Fragment key={i}>{i > 0 && <>_<wbr /></>}{part}</Fragment>)}</span>
+            : <CompactName name={file.name} tail={isDirectory ? 6 : 9} />}
+        </span>
         <span className="file-target" data-linked={Boolean(target)} title={targetInfo}>
           {target ? <><Link2 size={14} aria-hidden="true" /><span>{grid ? target.server : targetInfo}</span></> : "—"}
         </span>
@@ -288,11 +328,11 @@ function FileTreeRow({ file, path, projectId, actions, depth = 0, grid = false }
         <button type="button" onClick={() => run("remove")} aria-label={"Delete " + file.name}><Trash2 size={15} />Delete</button>
       </div>}
     </div>
-    {!grid && expanded && <div id={id + "-children"} className={depth < 5 ? "file-children" : undefined}>
+    {tree && expanded && <div id={id + "-children"} className={depth < 5 ? "file-children" : undefined}>
       {loadError ? <div className="px-3 text-sm text-coral" role="alert">{loadError} <Button variant="ghost" type="button" onClick={() => setAttempt((value) => value + 1)}>Retry</Button></div>
-        : !children ? <p className="px-3 text-sm text-muted" role="status">Loading folder…</p>
-          : children.length === 0 ? <p className="px-3 text-sm text-muted">Empty directory</p>
-            : <ul>{children.map((child) => <FileTreeRow key={child.name} file={child} path={path + "/" + child.name} projectId={projectId} actions={actions} depth={depth + 1} />)}</ul>}
+        : !orderedChildren ? <p className="px-3 text-sm text-muted" role="status">Loading folder…</p>
+          : orderedChildren.length === 0 ? <p className="px-3 text-sm text-muted">Empty directory</p>
+            : <ul>{orderedChildren.map((child) => <FileRow layout={layout} sort={sort} key={child.name} file={child} path={path + "/" + child.name} projectId={projectId} actions={actions} depth={depth + 1} />)}</ul>}
     </div>}
   </li>;
 }
@@ -312,7 +352,8 @@ export default function ProjectsPage() {
   const [projectQuery, setProjectQuery] = useState("");
   const activeProject = useRef<HTMLDivElement>(null);
   const [fileQuery, setFileQuery] = useState("");
-  const [grid, setGrid] = useState(false);
+  const [layout, setLayout] = useState<FileLayout>("list");
+  const [fileSort, setFileSort] = useState<FileSort>("name");
   const [filesLoading, setFilesLoading] = useState(false);
   const [projectSize, setProjectSize] = useState<number>();
   const [projectSizeLoading, setProjectSizeLoading] = useState(false);
@@ -734,10 +775,19 @@ export default function ProjectsPage() {
   const visibleProjects = showProjectSearch && projectNeedle
     ? projects.filter(project => [project.name, project.ownerUsername, project.id].join(" ").toLowerCase().includes(projectNeedle))
     : projects;
-  const needle = fileQuery.trim().toLowerCase();
-  const visibleFiles = needle ? files.filter(file => file.name.toLowerCase().includes(needle)) : files;
-  const folders = visibleFiles.filter(file => file.type === "directory").length;
-  const documents = visibleFiles.length - folders;
+  const { ordered: visibleFiles, folders, files: documents } = useMemo(
+    () => directoryContents(files, fileQuery, fileSort), [files, fileQuery, fileSort],
+  );
+  function renderEntry(file: FileEntry) {
+    if (!selected) return null;
+    const path = pathFor(file.name);
+    return <FileRow key={path} layout={layout} sort={fileSort} file={file} path={path} projectId={selected.id} actions={{
+      open: (item, path) => item.type === "directory" ? openLocation(selected.id, path) : void openPreview(path, item),
+      assign: (item, path) => void editFileTarget(item, path),
+      rename: (item, path) => { setRenameTarget({ path, name: item.name }); setRenameName(item.name); },
+      remove: (item, path) => setDeleteFileTarget({ path, name: item.name, type: item.type }),
+    }} />;
+  }
   function projectActions(project: Project, compact = false) {
     const owner = projectOwner(project);
     const label = owner ? `${project.name} · ${owner}` : project.name;
@@ -880,7 +930,7 @@ export default function ProjectsPage() {
           /* File browser */
           <>
             <div className="project-file-header flex min-w-0 flex-wrap items-center gap-1 border-b border-line px-4 py-3 text-sm text-muted">
-              {currentPath && <button type="button" onClick={goUp} className="directory-action" aria-label="Parent folder" title="Parent folder"><ArrowUp size={17} /></button>}
+              {currentPath && <button type="button" onClick={goUp} className="directory-action file-parent" aria-label="Parent folder" title="Parent folder"><ArrowLeft size={19} /></button>}
               <nav aria-label="Workspace path" className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                 <button
                   type="button"
@@ -904,8 +954,8 @@ export default function ProjectsPage() {
                   </span>
                 ))}
               </nav>
-              <Button type="button" variant="ghost" size="sm" onClick={() => openServerPanel(selected)} className="ml-auto">
-                <ServerIcon size={15} /> Servers
+              <Button type="button" variant="ghost" size="sm" onClick={() => openServerPanel(selected)} aria-label="Servers" className="ml-auto file-servers">
+                <ServerIcon size={15} /> <span>Servers</span>
               </Button>
             </div>
 
@@ -913,26 +963,35 @@ export default function ProjectsPage() {
             <div className="file-browser">
               <div className="file-toolbar">
                 <DirectorySearch label="Filter this folder" value={fileQuery} onChange={setFileQuery} />
+                <FileSortControl sort={fileSort} onChange={setFileSort} />
                 <div className="directory-choice" role="group" aria-label="File layout">
-                  <button type="button" aria-label="List view" title="List view" aria-pressed={!grid} onClick={() => setGrid(false)}><List size={18} /></button>
-                  <button type="button" aria-label="Grid view" title="Grid view" aria-pressed={grid} onClick={() => setGrid(true)}><LayoutGrid size={17} /></button>
+                  <button type="button" aria-label="List view" title="List view" aria-pressed={layout === "list"} onClick={() => setLayout("list")}><List size={18} /></button>
+                  <button type="button" aria-label="Grid view" title="Grid view" aria-pressed={layout === "grid"} onClick={() => setLayout("grid")}><LayoutGrid size={17} /></button>
+                  <button type="button" aria-label="Tree view" title="Tree view" aria-pressed={layout === "tree"} onClick={() => setLayout("tree")}><ListTree size={19} /></button>
                 </div>
               </div>
-              {!grid && <div className="file-columns" aria-hidden="true">
-                <span>Name</span><span className="file-target">Server target</span><span className="file-modified">Modified</span><span className="file-size">Size</span>
-              </div>}
-              <ul aria-label="Project files" className={grid ? "file-grid" : "file-list"}>{visibleFiles.map((file) => (
-                <FileTreeRow key={pathFor(file.name)} grid={grid} file={file} path={pathFor(file.name)} projectId={selected.id} actions={{
-                  open: (item, path) => item.type === "directory" ? openLocation(selected.id, path) : void openPreview(path, item),
-                  assign: (item, path) => void editFileTarget(item, path),
-                  rename: (item, path) => { setRenameTarget({ path, name: item.name }); setRenameName(item.name); },
-                  remove: (item, path) => setDeleteFileTarget({ path, name: item.name, type: item.type }),
-                }} />
-              ))}</ul>
+              {layout === "tree" ? <>
+                <div className="file-columns" aria-hidden="true">
+                  <span>Name</span><span className="file-target">Server target</span><span className="file-modified">Modified</span><span className="file-size">Size</span>
+                </div>
+                <ul className="file-list" aria-label="Project files">{visibleFiles.map(renderEntry)}</ul>
+              </> : <>
+                {folders.length > 0 && <section className="file-group">
+                  <h2>Folders <span>{folders.length}</span></h2>
+                  <ul aria-label="Folders" className={layout === "grid" ? "file-grid" : "folder-tiles"}>{folders.map(renderEntry)}</ul>
+                </section>}
+                {documents.length > 0 && <section className="file-group">
+                  <div className={layout === "list" ? "document-columns" : undefined}>
+                    <h2>Files <span>{documents.length}</span></h2>
+                    {layout === "list" && <><span className="file-modified">Modified</span><span className="file-size">Size</span></>}
+                  </div>
+                  <ul aria-label="Files" className={layout === "grid" ? "file-grid" : "document-list"}>{documents.map(renderEntry)}</ul>
+                </section>}
+              </>}
               {filesLoading ? <p className="file-message" role="status">Loading files…</p> : visibleFiles.length === 0 && !workspaceError &&
-                <p className="file-message">{needle ? "No matching names in this folder." : "This folder is empty."}</p>}
+                <p className="file-message">{fileQuery.trim() ? "No matching names in this folder." : "This folder is empty."}</p>}
               <footer className="file-summary">
-                <span role="status">{!filesLoading && !workspaceError && <>{folders} {folders === 1 ? "folder" : "folders"} · {documents} {documents === 1 ? "file" : "files"}</>}</span>
+                <span role="status">{!filesLoading && !workspaceError && <>{folders.length} {folders.length === 1 ? "folder" : "folders"} · {documents.length} {documents.length === 1 ? "file" : "files"}</>}</span>
                 <span title="Total size of this project folder">Project size · {projectSizeLoading ? "Calculating…" : formatBytes(projectSize) || "Unavailable"}</span>
               </footer>
             </div>

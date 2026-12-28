@@ -166,7 +166,7 @@
   align-items: center;
   padding: 18px 0;
 }
-.file-toolbar .directory-search { flex: 0 1 340px; }
+.file-toolbar .directory-search { flex: 0 1 320px; }
 .file-summary, .file-columns, .file-message {
   font-size: 13px;
   color: rgb(var(--muted));
@@ -410,6 +410,145 @@
   .app-project-sidebar > div:first-child { border-bottom: none; min-height: 0; padding-block: 6px; }
   .project-workbench .project-file-header nav { flex-basis: 100px; }
   .file-toolbar { gap: 8px; padding: 12px 0; }
+}
+/* The default browser shows one directory at a time. Tree rows keep their own columns. */
+.file-parent {
+  width: 34px;
+  height: 34px;
+  color: rgb(var(--fg));
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 2px #192d4110;
+}
+.file-parent + nav { padding-left: 9px; margin-left: 5px; border-left: 1px solid var(--line); }
+.file-toolbar .directory-search { margin-right: auto; background: #f8fafd; border-color: #d6dfeb; }
+.file-toolbar .directory-search:focus-within { background: white; border-color: rgb(var(--brand-blue)); }
+.file-toolbar .directory-choice [aria-pressed=true] { color: rgb(var(--fg)); }
+.file-sort {
+  flex: none;
+  display: flex;
+  align-items: center;
+  position: relative;
+  height: 40px;
+  padding: 0 6px;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 500;
+  color: rgb(var(--muted));
+  border-radius: 8px;
+}
+.file-sort:hover { background: var(--hover); }
+.file-sort:focus-within { outline: 2px solid rgb(var(--brand-blue)); }
+.file-sort select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.file-group { margin: 4px 0 20px; }
+.file-group h2 { display: flex; align-items: baseline; gap: 9px; font-size: 15px; font-weight: 600; }
+.file-group h2 span { font-size: 14px; color: rgb(var(--muted)); font-weight: 400; }
+.file-group .file-grid { margin-top: 11px; padding-bottom: 0; }
+.folder-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 222px), 1fr));
+  gap: 12px;
+  margin-top: 11px;
+}
+.folder-tiles .file-row {
+  height: 100%;
+  min-height: 75px;
+  border: 1px solid #d6e6fc;
+  background: linear-gradient(124deg,#edf5ff,#f8faff 85%);
+  box-shadow: 0 2px 4px #24466e07;
+  border-radius: 14px;
+}
+.folder-tiles .file-row:has([data-linked=true]) { border-color: #ccebe5; background: linear-gradient(124deg,#edfafa,#f8fdfd); }
+.folder-tiles .file-row:is(:hover,:focus-within) { border-color: #abc8ec; box-shadow: 0 4px 12px #1d4ed810; }
+.folder-tiles .file-open {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  align-items: stretch;
+  justify-content: center;
+  padding: 10px 0 10px 16px;
+  gap: 5px;
+}
+.folder-tiles .file-identity { gap: 14px; font-size: 15px; padding-right: 0; }
+.folder-tiles .file-folder { width: 44px; filter: drop-shadow(0 3px 3px #175ab823); }
+.folder-tiles .file-size, .folder-tiles .file-modified,
+.file-group .file-target[data-linked=false] { display: none; }
+.file-group .file-target[data-linked=true] { color: rgb(var(--positive)); padding-right: 0; min-width: 0; }
+.file-group .entry-name { overflow-wrap: anywhere; white-space: pre-wrap; min-width: 0; }
+.file-group .file-actions button { overflow-wrap: anywhere; }
+.folder-tiles .file-actions { width: min(100%, 206px); }
+.document-columns, .document-list .file-open {
+  --doc-columns: minmax(0,1fr) 130px 88px;
+  display: grid;
+  align-items: center;
+  grid-template-columns: var(--doc-columns);
+  gap: 3px 9px;
+}
+.document-columns {
+  margin-bottom: 0;
+  padding: 0 var(--action) 10px 0;
+  font-size: 13px;
+  font-weight: 500;
+  border-bottom: 1px solid var(--line);
+}
+.document-list .file-entry + .file-entry { border-top: 1px solid #ecf0f5; }
+.document-list .file-row:is(:hover,:focus-within,[data-menu=true]) { background: var(--hover); }
+.document-list .file-open { min-height: 58px; padding-block: 9px; }
+.document-list .file-identity { gap: 13px; }
+.document-list .file-target { grid-column: 1; grid-row: 2; margin-left: 47px; }
+.file-document {
+  flex: none;
+  width: 34px;
+  position: relative;
+  --tag: #3067ca;
+  color: var(--tag);
+  --paper: #f1f8ff;
+  --edge: #b5cff6;
+  --fold: #c9deff;
+  filter: drop-shadow(0 2px 2px #1c345413);
+}
+.file-document[data-extension=zip] { --tag: #a85b08; --paper: #fff9ed; --edge: #edcb8c; --fold: #ffe3ae; }
+.file-document:is([data-extension=gz],[data-extension=csv],[data-extension=xlsx],[data-extension=xls]) {
+  --tag: #0b756e; --paper: #edfaf7; --edge: #9cded1; --fold: #aee4de;
+}
+.file-document:is([data-extension=b64],[data-extension=json],[data-extension=jsonl]) {
+  --tag: #7355c5; --paper: #f7f5ff; --edge: #c5b9f1; --fold: #d5ccff;
+}
+.file-document span {
+  position: absolute;
+  left: 1px;
+  bottom: 4px;
+  background: var(--tag);
+  text-align: center;
+  font: 600 10px/13px var(--font-sans);
+  white-space: nowrap;
+  min-width: 23px;
+  padding-inline: 3px;
+  border-radius: 3px;
+  letter-spacing: .025em;
+  color: white;
+}
+@container files (max-width: 740px) {
+  .document-columns, .document-list .file-open { --doc-columns: minmax(0,1fr) 78px; }
+}
+@container files (max-width: 600px) {
+  .file-sort span, .file-sort svg:last-of-type { display: none; }
+  .file-toolbar { gap: 6px; }
+}
+@container files (max-width: 425px) {
+  .file-toolbar { flex-wrap: wrap; }
+  .file-toolbar .directory-search { flex: 1 1 100%; }
+  .file-toolbar .directory-choice { margin-left: auto; }
+  .file-sort span, .file-sort svg:last-of-type { display: block; }
+  .document-columns, .document-list .file-open { --doc-columns: minmax(0,1fr); }
+  .document-columns .file-size { display: none; }
+  .document-list .file-size { margin-left: 42px; text-align: left; }
+  .document-list .file-target { margin-left: 42px; }
+  .document-list .file-identity { gap: 8px; padding-right: 0; }
+}
+@media (max-width: 520px) {
+  .project-file-header .file-servers { padding-inline: 10px; }
+  .file-servers span { display: none; }
+  .file-parent + nav { margin-left: 0; padding-left: 4px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .file-toggle svg, .file-folder::after, .file-paper { transition: transform .18s var(--ease-out); }

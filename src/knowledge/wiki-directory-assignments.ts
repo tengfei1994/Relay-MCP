@@ -4,7 +4,7 @@ import { buildWikiDirectoryPaths } from "./wiki-directory.js";
 import { apiTopic, apiTopicPath, guidePath, referencePath } from "./wiki-api-topic.js";
 import { readingPaths, wikiSourceContext } from "./wiki-topics.js";
 import { WikiReadConflict, wikiReadEpoch } from "./wiki-access.js";
-import { outlineVolume, readingSection, sharedSection } from "./wiki-outline-plans.js";
+import { latestEdition, outlineVolume, readingSection, sharedSection } from "./wiki-outline-plans.js";
 import { wikiCatalog, WIKI_SOURCE_MEMBER_SQL, type ArticleSource } from "./wiki-plans.js";
 import type { SourceOutline } from "./wiki-source-outline.js";
 
@@ -212,7 +212,7 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
   }
   const physicalBooks=new Map<string,Set<string>>();
   const bookKey=(boundary:string,version:string,entry:SourceOutline)=>
-    JSON.stringify([boundary,version,entry.archive,outlineVolume(entry.book),entry.library]);
+    JSON.stringify([boundary,version,entry.archive,outlineVolume(entry.book,version),entry.library]);
   // Index by cited document. Both the old topic ID and chapter ID can
   // disappear when a book is republished. Restrict peers to the same
   // live, scoped subject and never borrow a neighbouring chapter's order.
@@ -275,7 +275,7 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     if (language && language!=="en") path[0]+=" ("+language+")";
     return {officialPath:[cleanLabel(product),...path].filter((value):value is string=>!!value),officialOrder:section.order,
       officialParent:section.parent,officialLibrary:section.library,
-      officialBoundary:JSON.stringify([project,docs[0].boundary,section.archive,ambiguous ? section.book : outlineVolume(section.book),section.library,ambiguous])};
+      officialBoundary:JSON.stringify([project,docs[0].boundary,section.archive,ambiguous ? section.book : outlineVolume(section.book,latestEdition(docs)),section.library,ambiguous])};
   }
   const candidates = base.map((item,i) => ({
     identityKey: item.identityKey,

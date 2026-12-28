@@ -84,6 +84,8 @@ test("separate root manuals cannot share a chapter while edition folders retain 
   assert.ok(!JSON.stringify(a).includes("Redbook"));
   const editions=[{version:"21.1",entry:{...older,book:"21.1 Docs"}},{version:"21.3",entry:{...a,book:"21.3 Docs"}}];
   assert.equal(sharedSection(editions,s=>s.entry),editions[1].entry);
+  const manuals=editions.map((s,i)=>({...s,entry:{...s.entry,book:s.version+" Docs/Protocol/"+(i+1)+".0/Help"}}));
+  assert.equal(sharedSection(manuals,s=>s.entry),undefined);
   add("first");write("first",a);
   add("second");write("second",b);
   assert.equal(wikiCatalog(store,{}).plans.length,2);
@@ -354,7 +356,7 @@ test("12-topic chapters preserve scoped owners, edition pairs, source coverage a
   for(const [id,options] of [["fr",{lang:"fr"}],["private",{project:"lab"}],["other",{module:"Other"}]] as const) {
     add(id,options);write(id,chapter);
   }
-  add("old",{version:"21.1",member:"s0"});write("old",{...chapter,parent:"older",path:["Former category"]});
+  add("old",{version:"21.1",member:"s0"});write("old",{...chapter,book:"21.1 Docs/User/DS_HTML5",parent:"older",path:["Former category"]});
   const scoped=wikiCatalog(store,{projectId:"lab"});
   for(const id of ["fr","private","other"]) assert.equal(scoped.byId.get("topic-"+id)?.sources.length,1);
   const editions=scoped.byId.get("topic-s0")!;
@@ -786,6 +788,9 @@ test("a missing child chunk never turns an index page into a leaf and localized 
     assert.equal(parseHelpOutlines([missing,script("VGL/_toc/c3.js",broken)],undefined,scanned).size,0);
     assert.equal(scanned.size,0);
   }
+  const noUrl=scriptBody("c0").replace(',"u":"item.htm"',"");
+  assert.equal(parseHelpOutlines([missing,script("VGL/_toc/c3.js",noUrl)],undefined,scanned).size,1);
+  assert.equal(scanned.size,0);
   const partial=tree.replace("numchunks:1","numchunks:2");
   assert.equal(parseHelpOutlines([script(outline+"toc.js",partial),script(outline+"toc_Chunk0.js",chunk)],undefined,scanned).size,0);
   const shortTree=tree.replace(",{i:2,c:0}","");

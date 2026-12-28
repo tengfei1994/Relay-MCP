@@ -7,14 +7,22 @@ const versions = new Intl.Collator("en", {numeric:true});
 type Positioned = {plan:ArticlePlan; entry:SourceOutline};
 const maxPlans=12, maxDocuments=40;
 
-export function outlineVolume(book:string) {
-  return book.split("/").filter(part=>!/^v?\d+(?:\.\d+)+(?:[-_ ]+docs?)?$/i.test(part)).join("/") || ".";
+export function outlineVolume(book:string,version:string) {
+  // Strip only the leading release wrapper for this edition. A nested
+  // version may identify a protocol or a separate product manual.
+  const parts=book.split("/");
+  const wrapper=parts[0].match(/^v?(\d+(?:\.\d+)+)(?:[-_ ]+docs?)?$/i);
+  return (wrapper?.[1]===version ? parts.slice(1).join("/") : book) || ".";
+}
+
+export function latestEdition(sources:{version:string}[]) {
+  return sources.reduce((latest,s)=>versions.compare(s.version,latest)>0 ? s.version : latest,"");
 }
 
 /** Use the latest edition's entire set of links. A guide covering several
  * branches, an unlinked document or an ambiguous link keeps its own plan. */
 export function sharedSection<T extends {version:string;member?:string}>(sources:T[], lookup:(source:T)=>SourceOutline|undefined) {
-  const version=sources.reduce((latest,s)=>versions.compare(s.version,latest)>0 ? s.version : latest,"");
+  const version=latestEdition(sources);
   const latestByMember=new Map<string,string>();
   for(const source of sources) {
     const member=source.member ?? "";
@@ -34,7 +42,7 @@ export function sharedSection<T extends {version:string;member?:string}>(sources
   for(const source of sources) {
     if (source.version===version) continue;
     const older=lookup(source);
-    if (!older || older.archive!==entry.archive || older.library!==entry.library || outlineVolume(older.book)!==outlineVolume(entry.book)) return;
+    if (!older || older.archive!==entry.archive || older.library!==entry.library || outlineVolume(older.book,source.version)!==outlineVolume(entry.book,version)) return;
     // A family absent from the newest edition has not demonstrably moved.
     if (source.version===latestByMember.get(source.member ?? "") &&
         (older.parent!==entry.parent || JSON.stringify(older.path)!==JSON.stringify(entry.path))) return;
@@ -56,8 +64,8 @@ function sourceBoundary(source:ArticleSource) {
   return JSON.stringify([source.publicSource,source.language,source.product,product,source.solution,source.module]);
 }
 
-function sectionPrefix(source:ArticleSource,entry:SourceOutline) {
-  const key=[sourceBoundary(source),entry.archive,outlineVolume(entry.book),entry.library,entry.parent,entry.path];
+function sectionPrefix(sources:ArticleSource[],entry:SourceOutline) {
+  const key=[sourceBoundary(sources[0]),entry.archive,outlineVolume(entry.book,latestEdition(sources)),entry.library,entry.parent,entry.path];
   return "outline:"+createHash("sha256").update(JSON.stringify(key)).digest("hex").slice(0,32)+":";
 }
 
@@ -66,7 +74,7 @@ export function reviewedChapter(sources:ArticleSource[],entries:Map<string,Sourc
   if (!owners) return;
   const entry=sharedSection(sources,s=>entries.get(s.id));
   if (!entry) return;
-  const prefix=sectionPrefix(sources[0],entry);
+  const prefix=sectionPrefix(sources,entry);
   return owners.find(id=>id.startsWith(prefix));
 }
 
@@ -108,7 +116,7 @@ export function groupOutlinePlans(
     if (entry.library==="Form Designer" && / Assembly$/i.test(entry.path[0])) continue;
     const context=sourceBoundary(source);
     if (plan.sources.some(s=>sourceBoundary(s)!==context)) continue;
-    const key=sectionPrefix(source,entry);
+    const key=sectionPrefix(plan.sources,entry);
     if (!groups.has(key)) groups.set(key,[]);
     groups.get(key)!.push({plan,entry});
   }
@@ -171,7 +179,7 @@ export function groupOutlinePlans(
       const next=slots[index+1]?.[1][0];
       const end=next ? positions.get(next)!.order : Infinity;
       const batch=protectedChapters.has(slotKey) || !next ? plansInSlot : plansInSlot.filter(plan=>{
-        const latest=plan.sources.reduce((v,s)=>versions.compare(s.version,v)>0 ? s.version : v,"");
+        const latest=latestEdition(plan.sources);
         if (!plan.sources.some(s=>s.version===latest && entries.get(s.id)!.order>=end)) return true;
         plan.outlinePath=path;
         plan.sources=orderedSources([plan],entries);

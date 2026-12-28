@@ -206,6 +206,7 @@ export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>
           if (key===null) unresolved=true;
           if (key) found.push([key,{archive,book,library,parent:owns?id:parent!,path:owns?branch:path,order:seen.size}]);
         }
+        if (!node.url && !node.children.length) unresolved=true;
         for (const child of node.children) walk(child,branch,id);
       }
       roots.forEach(root=>walk(root,[]));

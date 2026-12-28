@@ -8,7 +8,7 @@ import { z } from "zod";
 import { db } from "../db/index.js";
 import { projects, users } from "../db/schema.js";
 import { getKnowledgeStore } from "../knowledge-context.js";
-import { readKnowledgeInWorker, type KnowledgeReadStatement } from "../knowledge-read-worker.js";
+import { readKnowledgeInWorker, repairWikiDirectoryInWorker, type KnowledgeReadStatement } from "../knowledge-read-worker.js";
 import { EvidenceStore } from "../../knowledge/evidence-store.js";
 import { KnowledgeRepository } from "../../knowledge/repository.js";
 import { importCasebook, importContextFacts } from "../../knowledge/importer.js";
@@ -19,7 +19,7 @@ import { enqueueArtifactImport, enqueueProductImport, enqueueProductMigration, e
 import { controlWikiGenerationJob, WikiGenerationControlError } from "../../knowledge/ingest-controls.js";
 import { wikiFailureMessage, wikiJobView } from "../../knowledge/wiki-job-view.js";
 import { listWikiTopicGenerationStatuses } from "../../knowledge/wiki-generation.js";
-import { applyWikiDirectoryPlan, WIKI_DIRECTORY_TAXONOMY_VERSION } from "../../knowledge/wiki-directory-assignments.js";
+import { WIKI_DIRECTORY_TAXONOMY_VERSION } from "../../knowledge/wiki-directory-assignments.js";
 import { attachWikiFigures } from "../../knowledge/wiki-figures.js";
 import { compareSourceBaselines, type SourceManifest } from "../../knowledge/source-baseline.js";
 import { compareSourceUpgradeWithSymbols } from "../../knowledge/source-symbol.js";
@@ -2315,10 +2315,11 @@ export async function knowledgeRoutes(app: FastifyInstance) {
       if ("plan" in result) {
         // The worker classified the directory. Never overwrite a newer repair.
         const { plan, directoryEpoch } = result;
-        store.db.transaction(() => {
-          if (directoryEpoch === wikiReadEpoch(store, job.input, true))
-            applyWikiDirectoryPlan(store, job.input, plan);
-        }).immediate();
+        if (directoryEpoch === wikiReadEpoch(store, job.input, true)) {
+          await repairWikiDirectoryInWorker(store.db, {
+            kind: "directoryRepair", input: job.input, canProduct, directoryEpoch, plan,
+          }, read.signal);
+        }
         result = await wikiRead(read.signal, store, job);
       }
       if (!("navigation" in result)) throw new WikiReadConflict("Wiki directory changed. Refresh the page.");

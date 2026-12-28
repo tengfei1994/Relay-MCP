@@ -241,4 +241,45 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
     assert.equal(result.status, 409);
     assert.equal(changes, 2);
   });
+  await t.test("a blocked directory writer leaves health responsive and rolls back on disconnect", {timeout:15000}, async () => {
+    onSnapshot = () => {};
+    store.db.exec("DELETE FROM knowledge_wiki_directory_assignments");
+    spy.mock.resetCalls();
+    const blocked = new AbortController();
+    let generation = 0;
+    let started!: () => void, finished!: () => void, closed!: () => void;
+    const online = new Promise<void>(resolve => { started = resolve; });
+    const exited = new Promise<void>(resolve => { finished = resolve; });
+    const disconnected = new Promise<void>(resolve => { closed = resolve; });
+    const track = (worker: Worker) => {
+      if (++generation === 2) {
+        worker.once("online", started);
+        worker.once("exit", finished);
+      }
+    };
+    const socket = (request: import("node:http").IncomingMessage, response: import("node:http").ServerResponse) => {
+      if (request.headers["x-blocked-repair"]) response.once("close", closed);
+    };
+    app.server.on("request", socket);
+    process.on("worker", track);
+    store.db.exec("BEGIN IMMEDIATE");
+    try {
+      const cancelled = assert.rejects(fetch(outline, {headers:{"x-blocked-repair":"1"}, signal:blocked.signal}), {name:"AbortError"});
+      await online;
+      const ping = await fetch(base + "/api/health", {signal:AbortSignal.timeout(2000)});
+      assert.equal(ping.status, 200);
+      blocked.abort();
+      await Promise.all([cancelled, disconnected]);
+    } finally {
+      blocked.abort();
+      process.off("worker", track);
+      app.server.off("request", socket);
+      store.db.exec("ROLLBACK");
+    }
+    await exited;
+    assert.equal(prepare("SELECT COUNT(*) FROM knowledge_wiki_directory_assignments").pluck().get(), 0);
+    assert.equal((await fetch(outline)).status, 200);
+    assert.ok(Number(prepare("SELECT COUNT(*) FROM knowledge_wiki_directory_assignments").pluck().get()) > 900);
+    assert.ok(!spy.mock.calls.some(call => /(?:INSERT INTO|DELETE FROM) knowledge_wiki_directory_assignments/.test(String(call.arguments[0]))));
+  });
 });

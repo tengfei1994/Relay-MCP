@@ -75,7 +75,7 @@ export function visibleWikiPageIds(store: KnowledgeStore, canReadProduct: boolea
 
 export class WikiReadConflict extends Error {}
 
-export function wikiReadEpoch(store: KnowledgeStore, input: WikiPageListQuery, canProduct: boolean): number {
+export function wikiReadEpoch(store: KnowledgeStore, input: Pick<WikiPageListQuery,"projectId" | "environment">, canProduct: boolean): number {
   return Number(store.db.prepare(`SELECT COALESCE(SUM(epoch),0) FROM knowledge_wiki_read_epochs
     WHERE (project_id='' AND environment='' AND ?=1) OR (project_id=? AND environment=?)`)
     .pluck().get(canProduct ? 1 : 0, input.projectId ?? null, input.environment?.trim() ?? ""));

@@ -371,8 +371,7 @@ export class EngineWikiService {
       current_revision: remote.version, created_by: input.actorId, created_at: now, updated_at: now };
     // Classify outside the writer lock. Verify the scope version under the
     // lock before reusing that identity for the two hydrated pages.
-    const scopeVersion = () => wikiReadEpoch(this.store, { actorId: input.actorId,
-      projectId: binding.projectId, environment: binding.environment }, true);
+    const scopeVersion = () => wikiReadEpoch(this.store, binding, !binding.projectId);
     const epoch = scopeVersion();
     const canonical = canonicalWikiRow(this.engineRows(), row);
     const duplicateOf = String(canonical.id) === id ? undefined : String(canonical.id);

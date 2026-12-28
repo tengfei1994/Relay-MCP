@@ -136,6 +136,28 @@ test("project backfill removes a legacy noncanonical assignment and preserves re
   assert.deepEqual(entries(), ["project-topic:T/new","topic:G/global"]);
 });
 
+test("backfill rejects a stale plan when generation commits a new assignment before the writer lock", t => {
+  const root = mkdtempSync(join(tmpdir(), "relay-backfill-race-"));
+  const dbPath = join(root, "knowledge.db");
+  const store = createKnowledgeStore({dbPath}), other = createKnowledgeStore({dbPath});
+  t.after(() => { other.close(); store.close(); cleanup(root); });
+  const transaction = store.db.transaction.bind(store.db);
+  let prepared = false;
+  const spy = t.mock.method(store.db, "transaction", (fn: () => unknown) => {
+    if (prepared && !store.db.inTransaction) {
+      prepared = false;
+      other.db.exec(`INSERT INTO knowledge_wiki_pages(id,page_key,title,body,created_by,created_at,updated_at)
+        VALUES('fresh','fresh','New','Text',0,'now','now');
+        INSERT INTO knowledge_wiki_directory_assignments(identity_key,page_id,display_path,raw_path,taxonomy_version,created_at,updated_at)
+        VALUES('page:fresh','fresh','New','Normalized/New',3,'now','now');`);
+    } else if (!store.db.inTransaction) prepared = true;
+    return transaction(fn);
+  });
+  try { assert.throws(() => backfillWikiDirectoryAssignments(store), /directory changed/); }
+  finally { spy.mock.restore(); }
+  assert.equal(listWikiDirectoryAssignments(store)[0].rawPath,"Normalized/New");
+});
+
 test("same topic group keeps its persisted assignment when a new version is added", () => {
   const root = mkdtempSync(join(tmpdir(), "relay-wiki-directory-persist-"));
   const store = createKnowledgeStore({ dbPath: join(root, "knowledge.db") });

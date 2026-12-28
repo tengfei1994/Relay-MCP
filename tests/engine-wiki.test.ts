@@ -462,6 +462,21 @@ test("aborted canonical reads during duplicate discovery leave no new draft, aud
   assert.equal(store.db.prepare("SELECT source_refs_json FROM knowledge_wiki_pages WHERE id=?").pluck().get(page.id), '["doc-1"]');
 }));
 
+test("a global page edit does not invalidate project duplicate discovery", () => fixture(async ({ store, wiki, remote }) => {
+  document(store);
+  store.db.exec("UPDATE knowledge_weknora_documents SET topic_id='shared'");
+  generated(remote, "original", ["doc-1"]);
+  const first = await wiki.adopt({actorId:7, projectId:"p1", slug:"original", reason:"Canonical"});
+  generated(remote, "another", ["doc-1"]);
+  const service = new EngineWikiService(store, {knowledgeBaseId: KB, request: async (method, path, body) => {
+    if (path.endsWith("/pages/original")) store.db.exec(`INSERT INTO knowledge_wiki_pages(id,page_key,title,body,created_by,created_at,updated_at)
+      VALUES('global','global','Global','Body',0,'now','now')`);
+    return remote.request(method, path, body);
+  }}, () => new Date(NOW));
+  const duplicate = await service.adopt({actorId:7,projectId:"p1",slug:"another",reason:"Duplicate"});
+  assert.equal(duplicate.id, first.id);
+}));
+
 test("generated Wiki fallback identity keeps distinct upstream slugs separate", () => fixture(async ({ store, wiki, remote }) => {
   document(store);
   document(store, { id: "doc-2" });

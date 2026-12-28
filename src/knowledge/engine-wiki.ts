@@ -164,6 +164,9 @@ export class EngineWikiService {
   // Keep the upstream binding with the hydrated citation through pagination
   // without exposing engine identifiers in the response.
   private readonly citationOrigins = new WeakMap<WikiCitation, string>();
+  // Preserve the upstream response only until list discovery resumes. It
+  // can then recheck local state without another remote call after commit.
+  private readonly discoveryResponses = new WeakMap<EngineWikiPage, Row>();
   constructor(private readonly store: KnowledgeStore, private readonly options: EngineWikiOptions, private readonly clock: () => Date = () => new Date()) {
     if (!options.knowledgeBaseId.trim()) throw new Error("Managed Wiki knowledge base is required");
     this.prefix = "engine-wiki:" + createHash("sha256").update(options.knowledgeBaseId).digest("hex").slice(0, 16) + ":";
@@ -446,7 +449,9 @@ export class EngineWikiService {
         .run(JSON.stringify(combinedRefs), now, duplicateOf);
       return canonicalRemote && !optional(canonicalRemote.updated_at) ? { ...retained, updatedAt: now } : retained;
     }).immediate();
-    return saved ?? resolveConcurrentDiscovery();
+    if (!saved) return resolveConcurrentDiscovery();
+    if (fromList) this.discoveryResponses.set(saved, canonicalRemote ?? remote);
+    return saved;
   }
 
   async edit(input: ChangeInput & { title?: string; body?: string }): Promise<EngineWikiPage> {
@@ -600,7 +605,8 @@ export class EngineWikiService {
     }).map(row => [this.slug(row), row]));
     const items: EngineWikiPageSummary[] = [];
     let total = 0;
-    const seenCanonical = new Set<string>();
+    // -1 denotes an earlier result outside the requested public window.
+    const seenCanonical = new Map<string, number>();
     const maxPages = Math.max(1, Math.min(1000, this.options.maxListPages ?? 100));
     for (let page = 1; page <= maxPages; page++) {
       const params = new URLSearchParams({ page: String(page), page_size: "100", sort_by: "updated_at", sort_order: "desc" });
@@ -641,12 +647,15 @@ export class EngineWikiService {
         }
         if (!row) continue;
         if (!this.canRead(input.actorId, input.projectId)) throw new Error("Knowledge access denied");
-        if (seenCanonical.has(String(row.id))) continue;
+        const previous = seenCanonical.get(String(row.id));
+        if (previous !== undefined && !discovered) continue;
         // The HTTP snapshot rechecks its catalog version before serialization.
         const identity = visible && this.options.assertCurrent ? {} : undefined;
         let hydrated: EngineWikiPage;
         try {
-          hydrated = discovered ?? this.hydrate(row, this.slug(row) === String(remote.slug) ? remote : await this.readRemote(row, input.signal), input.actorId, input.isAdmin, identity);
+          const source = discovered && this.discoveryResponses.get(discovered);
+          const live = source ?? (this.slug(row) === String(remote.slug) ? remote : await this.readRemote(row, input.signal));
+          hydrated = this.hydrate(row, live, input.actorId, input.isAdmin, identity);
         } catch (error) {
           if (identity && error instanceof WikiSourceError) {
             if (window) { rejected?.push(window); window = undefined; }
@@ -654,10 +663,19 @@ export class EngineWikiService {
           }
           throw error;
         }
-        if (input.status && hydrated.status !== input.status) continue;
-        seenCanonical.add(String(row.id));
+        if (input.status && hydrated.status !== input.status) {
+          if (previous !== undefined) throw new EngineWikiError("conflict", "Wiki review state changed during discovery");
+          continue;
+        }
         const { body: _body, ...summary } = hydrated;
-        if (merge || (total >= offset && items.length < limit)) items.push(summary);
+        // A new slug can extend the citations of an earlier canonical page.
+        if (previous !== undefined) {
+          if (previous >= 0) items[previous] = summary;
+          continue;
+        }
+        const include = merge || (total >= offset && items.length < limit);
+        seenCanonical.set(String(row.id), include ? items.length : -1);
+        if (include) items.push(summary);
         total++;
       }
       input.signal?.throwIfAborted();

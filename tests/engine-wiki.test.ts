@@ -438,6 +438,39 @@ test("an engine merge traverses the upstream catalog once across the public 200-
   assert.equal(direct.total,201);
 }));
 
+test("later discoveries refresh the earlier canonical summary before merging", () => fixture(async ({store,wiki,remote}) => {
+  document(store);
+  document(store,{id:"doc-2"});
+  store.db.exec("UPDATE knowledge_weknora_documents SET topic_id='shared'");
+  generated(remote,"first",["doc-1"]);
+  generated(remote,"second",["doc-2"]);
+  const result = await wiki.listForMerge({actorId:7,projectId:"p1"});
+  assert.equal(result.total,1);
+  assert.equal(result.items.length,1);
+  assert.deepEqual(result.items[0].sourceRefs,["doc-1","doc-2"]);
+  assert.deepEqual(result.items[0].citations?.map(c=>c.documentId),["doc-1","doc-2"]);
+  assert.equal(remote.calls.filter(c=>c.path.endsWith("/pages/first")).length,2);
+}));
+
+test("a source withdrawn between discovery and list resumption is never returned", t => fixture(async ({store,wiki,remote}) => {
+  document(store);
+  generated(remote,"first",["doc-1"]);
+  const original = store.db.prepare.bind(store.db);
+  let revoked = false;
+  const spy = t.mock.method(store.db,"prepare",(sql:string)=>{
+    if (!revoked && !store.db.inTransaction && sql.includes("SELECT * FROM knowledge_wiki_pages WHERE id=?") &&
+        original("SELECT 1 FROM knowledge_wiki_pages WHERE external_slug='first'").get()) {
+      revoked = true;
+      store.db.exec("UPDATE knowledge_weknora_documents SET status='deprecated' WHERE id='doc-1'");
+    }
+    return original(sql);
+  });
+  try {
+    await assert.rejects(wiki.list({actorId:7,projectId:"p1"}), /source citation/);
+    assert.ok(revoked);
+  } finally { spy.mock.restore(); }
+}));
+
 test("concurrent reviewer listings reuse a single committed discovery", () => fixture(async ({ store, wiki, remote }) => {
   document(store);
   generated(remote,"new-guide",["doc-1"]);

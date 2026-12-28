@@ -71,7 +71,11 @@ export function readWikiSnapshot(db: Database.Database, job: WikiRead): WikiSnap
     const index = wiki.navigationIndex({ ...job.input, visiblePageIds });
     const path = (job.input.path ?? "").split(/[\\/]+/).map(part => part.trim()).filter(Boolean).join("/");
     const navigation = wiki.navigationWindow(job.input, index.get(path)!);
-    return { access, navigation, ...(job.buildIndex ? {index} : {}) };
+    // Keep oversized outlines in the worker. Transferring a discarded index
+    // would still deserialize every branch on the Web event loop.
+    const cacheable = job.buildIndex && index.size <= 10_000 &&
+      (index.get("")?.descendantTotal ?? Infinity) <= 100_000;
+    return { access, navigation, ...(cacheable ? {index} : {}) };
   }
   const input = { ...job.input, visiblePageIds };
   const local = job.merge ? wiki.listForMerge(input) : wiki.list(input);

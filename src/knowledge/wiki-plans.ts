@@ -51,7 +51,7 @@ const chapterLimit = 40;
 function chapters(families: Family[], key: string) {
   const api = families[0].api;
   const size = (items: Family[]) => items.reduce((n, item) => n + item.sources.length, 0);
-  if (!api || size(families) <= chapterLimit) return [{ key, families, chapter: "" }];
+  if (!api || size(families) <= chapterLimit) return [{ key, families, chapter: "", suffix:"" }];
   const kinds = new Map<string, Family[]>();
   for (const family of families) {
     const kind = family.api!.kind;
@@ -68,7 +68,8 @@ function chapters(families: Family[], key: string) {
       batches.at(-1)!.push(family);
     }
     return batches.map((batch, i) => ({
-      key: digest([key, kind, i]), families: batch, chapter: kind + (batches.length > 1 ? " " + (i + 1) : ""),
+      key, families: batch, chapter: kind + (batches.length > 1 ? " " + (i + 1) : ""),
+      suffix: ":" + kind + ":" + (i + 1),
     }));
   });
 }
@@ -109,7 +110,9 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
     const context = JSON.stringify([boundary, api?.assembly, api?.type]);
     if (!legacyContexts.has(row.member)) legacyContexts.set(row.member, boundary);
     else if (legacyContexts.get(row.member) !== boundary) legacyContexts.set(row.member, null);
-    const id = JSON.stringify([row.member, context]);
+    // An assigned topic group can include multiple Help signatures. Keep
+    // editions of each signature together when partitioning a large type.
+    const id = JSON.stringify([row.member, context, api && familyId, api?.kind]);
     if (!families.has(id)) {
       // The old grouping chose the first edition in a member's boundary,
       // even when its other editions now have different declaring types.
@@ -125,7 +128,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
     }
     families.get(id)!.sources.push(row);
     if (!contexts.has(row.member)) contexts.set(row.member, new Set());
-    contexts.get(row.member)!.add(context);
+    contexts.get(row.member)!.add(id);
   }
   const plans: ArticlePlan[] = [], byId = new Map<string, ArticlePlan>();
   const split = new Map<string, Set<string>>();
@@ -133,23 +136,26 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
     if (!split.has(from)) split.set(from,new Set());
     split.get(from)!.add(to);
   };
-  for (const [subjectKey, group] of subjects) for (const { key, families: parts, chapter } of chapters(group, subjectKey)) {
+  for (const [subjectKey, group] of subjects) for (const section of chapters(group, subjectKey)) {
+    const { key, families: parts, chapter } = section;
     const sources = parts.flatMap(part => part.sources);
     const api = parts[0].api;
     const memberTopics = [...new Set(sources.map(row => row.member))].sort();
-    const single = memberTopics.length === 1 && contexts.get(memberTopics[0])!.size === 1 && !parts[0].divided;
+    const single = !chapter && memberTopics.length === 1 && contexts.get(memberTopics[0])!.size === 1;
     // Reserve a split digest for old jobs. An explicit new request for the
     // remaining guides must not implicitly schedule every separated API.
     const planKey = moved.has(key) ? digest(["guides", key]) : key;
-    const topicGroupId = single ? memberTopics[0] : "synthesis:" + planKey.slice(0, 32);
+    const parent = "synthesis:" + planKey.slice(0,32);
+    const topicGroupId = single ? memberTopics[0] : parent + section.suffix;
     const lead = sources.reduce((a, b) => readingOrder(b.title, titleSubject(b.title)) < readingOrder(a.title, titleSubject(a.title)) ? b : a);
     const title = api && (!single || chapter) ? api.name + (chapter ? " — " + chapter : "")
       : single ? lead.title : subjectContext(lead).subject || lead.title;
     const plan = { topicGroupId, title, memberTopics, sources, ...(api ? { apiType: api.type } : {}) };
     plans.push(plan);
     byId.set(topicGroupId, plan);
-    // A queued type can grow beyond one chapter while the job is paused.
-    if (chapter) alias("synthesis:" + subjectKey.slice(0,32),topicGroupId);
+    // Include the scoped parent ID in every chapter ID, so queued work can
+    // follow a type both growing into chapters and collapsing back to one.
+    if (api && parent !== topicGroupId) alias(parent,topicGroupId);
     for (const part of parts) {
       const member = part.sources[0].member;
       // Pre-upgrade queues may already have coalesced several raw IDs into
@@ -162,7 +168,21 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
     }
   }
   plans.sort((a,b) => a.title.localeCompare(b.title) || a.topicGroupId.localeCompare(b.topicGroupId));
-  const resolveIds = (id: string) => byId.has(id) ? [byId.get(id)!.topicGroupId] : [...(split.get(id) ?? [id])];
+  const resolveIds = (id: string) => {
+    const plan = byId.get(id);
+    if (plan) return [plan.topicGroupId];
+    const targets = split.get(id);
+    if (targets) return [...targets];
+    const previous = /^(synthesis:[0-9a-f]{32}):([A-Za-z]+):\d+$/.exec(id);
+    if (previous) {
+      const [,parent,kind] = previous;
+      if (byId.has(parent)) return [parent];
+      const remaining = [...(split.get(parent) ?? [])].filter(next =>
+        !next.startsWith(parent + ":") || next.startsWith(parent + ":" + kind + ":"));
+      if (remaining.length) return remaining;
+    }
+    return [id];
+  };
   const catalog = { key, plans, byId, resolveIds };
   // A transaction can roll back the epoch along with its source changes.
   if (!store.db.inTransaction) catalogs.set(store, catalog);

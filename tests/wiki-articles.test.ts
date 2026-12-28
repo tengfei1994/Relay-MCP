@@ -154,6 +154,37 @@ test("a paused API plan follows a growing type across the chapter threshold", t 
   assert.equal(statuses(store).filter(p=>p.generationStatus==="paused").length,2);
 });
 
+test("queued chapters collapse into the same reference when editions are withdrawn", t => {
+  const {store,add} = fixture(t);
+  for(let i=0;i<42;i++) add("item"+i,"Run Method");
+  store.db.exec("UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.Box~Run('||id||')'");
+  const queued = enqueueWikiGenerationDetailed(store,{});
+  assert.equal(queued.queuedTopicGroupIds.length,2);
+  store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(queued.job!.id);
+  store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id IN ('item10','item11')");
+  const {plans,resolveIds} = wikiCatalog(store,{});
+  assert.equal(plans.length,1);
+  for (const id of queued.queuedTopicGroupIds) assert.deepEqual(resolveIds(id),[plans[0].topicGroupId]);
+  assert.equal(statuses(store)[0].generationStatus,"paused");
+  assert.equal(enqueueWikiGenerationDetailed(store,{}).coveredByJobId,queued.job!.id);
+});
+
+test("shared topic IDs retain distinct property and method families across editions", t => {
+  const {store,add} = fixture(t);
+  const set = store.db.prepare("UPDATE knowledge_product_documents SET topic_group_id='box',document_family_id=?,version=? WHERE id=?");
+  for(let i=0;i<21;i++) for(const version of ["20","21"]) {
+    const id="item"+i+"-"+version;
+    add(id,i%2 ? "Run Method" : "Name Property");
+    set.run("help:Company~Company.Box~Field"+i,version,id);
+  }
+  const {plans,resolveIds} = wikiCatalog(store,{});
+  assert.deepEqual(plans.map(p=>p.title),["Box — Methods","Box — Properties"]);
+  assert.deepEqual(new Set(resolveIds("box")),new Set(plans.map(p=>p.topicGroupId)));
+  assert.deepEqual(plans.map(p=>p.sources.length),[20,22]);
+  assert.ok(plans[0].sources.every(s=>s.title==="Run Method"));
+  assert.ok(plans[1].sources.every(s=>s.title==="Name Property"));
+});
+
 test("a large legacy alias pauses after five resolved plans and resumes without replay", async t => {
   const {store,add} = fixture(t);
   for (let i=0;i<7;i++) add("item"+i,"Name Property");

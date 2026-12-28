@@ -171,12 +171,13 @@ export async function readKnowledgeInWorker(db: Database.Database, statements: K
     cached: entry && level ? {access:entry.access,level} : undefined,
   },signal) as [WikiSnapshot];
   if ("navigation" in result) {
-    const updated = result.index ? {index:result.index, access:result.access} : entry;
-    if (updated && updated.index.size <= 10_000 && (updated.index.get("")?.descendantTotal ?? Infinity) <= 100_000) {
+    const updated = result.index ? {index:result.index, access:result.access}
+      : level && entry?.access.epoch === result.access.epoch ? entry : undefined;
+    if (updated) {
       cache.delete(key);
       cache.set(key,updated);
       if (cache.size > 4) cache.delete(cache.keys().next().value!);
-    }
+    } else if (cache.get(key) === entry) cache.delete(key);
     return [{access:result.access, navigation:result.navigation}];
   }
   return [result];

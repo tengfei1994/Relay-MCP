@@ -82,11 +82,18 @@ export function visibleWikiPageIds(store: KnowledgeStore, canReadProduct: boolea
   // Resolve approved public IDs from covering indexes in one pass instead
   // of fetching thousands of large document rows and scope bindings.
   // Everything else still goes through the exact project/engine checks.
-  const publicIds = canReadProduct && rows.length >= 256 ? new Set(store.db.prepare(`
-    SELECT d.id FROM knowledge_documents d INDEXED BY idx_wiki_source_documents
+  const refs = new Set<string>();
+  if (canReadProduct && rows.length >= 256) for (const row of rows) {
+    let ids:unknown;
+    try { ids = JSON.parse(String(row.source_refs_json ?? "[]")); } catch { continue; }
+    if (Array.isArray(ids)) for (const id of ids) if (typeof id === "string") refs.add(id);
+  }
+  const publicIds = refs.size >= 256 ? new Set(store.db.prepare(`
+    SELECT d.id FROM json_each(?) j
+    CROSS JOIN knowledge_documents d INDEXED BY idx_wiki_source_documents ON d.id=j.value
     CROSS JOIN knowledge_product_classifications c INDEXED BY idx_wiki_source_class ON c.document_id=d.id
     WHERE d.kind='product_document' AND d.lifecycle IN ('approved','verified') AND c.classification='product'`)
-    .pluck().all() as string[]) : undefined;
+    .pluck().all(JSON.stringify([...refs])) as string[]) : undefined;
   return rows.filter(pageVisibility(store, canReadProduct, projectId, sourceLookup(store, publicIds))).map(row => String(row.id));
 }
 

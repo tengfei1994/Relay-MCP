@@ -203,12 +203,36 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
   return catalog;
 }
 
+/** The plan is persisted at batch boundaries and on catalog changes. The
+ * small result checkpoint advances between calls without rewriting the plan.
+ * Operates only on the caller's freshly decoded job payload. */
+export function restoreWikiProgress(payload: Record<string,unknown>, value: unknown) {
+  if (typeof value === "string") {
+    if (!value.includes("inBatchCursor")) return;
+    try { value = JSON.parse(value); } catch { return; }
+  }
+  if (!value || typeof value !== "object") return;
+  const result = value as Record<string,unknown>;
+  const end = Number(result.inBatchCursor);
+  const start = Number(payload.cursor ?? 0);
+  if (!Array.isArray(payload.topicGroupIds) || !Number.isInteger(end) || end <= start || end > payload.topicGroupIds.length) return;
+  const saved = payload.chapterSources as Record<string,string[]> | undefined;
+  const failed = new Set((Array.isArray(result.failures) ? result.failures : []).map(f=>f?.topicGroupId));
+  const covered = (payload.completedChapters ??= {}) as Record<string,string[]>;
+  for (const id of payload.topicGroupIds.slice(start,end)) {
+    if (!saved || !Object.hasOwn(saved,id)) continue;
+    const sources = failed.has(id) ? [] : saved[id];
+    covered[id] = [...new Set([...(covered[id] ?? []), ...sources])];
+  }
+  payload.cursor = end;
+}
+
 /** Resolve only unfinished work. Chapter numbers can shift after an import.
  * Retain the requested sources while queued and remap them only within the
  * same scoped declaring type. A withdrawn source cannot select a new owner. */
 export function pendingWikiWork(catalog: Catalog, payload: {
   topicGroupIds?: unknown; cursor?: unknown; chapterSources?: unknown; completedChapters?: unknown; chapterParents?: unknown;
-  guideKeys?: unknown;
+  guideKeys?: unknown; guideMembers?: unknown;
 }) {
   const ids = Array.isArray(payload.topicGroupIds) ? payload.topicGroupIds.map(String) : [];
   const cursor = Math.max(0,Number(payload.cursor) || 0);
@@ -221,6 +245,8 @@ export function pendingWikiWork(catalog: Catalog, payload: {
   const collapsed = new Map<string,string>();
   const guides = payload.guideKeys as Record<string,string> | undefined;
   const guideKeys = new Map<string,string>();
+  const originalMembers = payload.guideMembers as Record<string,string[]> | undefined;
+  const guideMembers = new Map<string,string[]>();
   const saved = payload.chapterSources as Record<string,unknown> | undefined;
   const covered = payload.completedChapters as Record<string,unknown> | undefined;
   function add(id: string, source?: string, parent?: string) {
@@ -262,15 +288,30 @@ export function pendingWikiWork(catalog: Catalog, payload: {
         const target = owners.get(parent)!.get(ref);
         if (target) add(target,ref,parent);
       }
-    } else for (const target of catalog.resolveIds(requested)) {
+      continue;
+    }
+    const targets = new Set(catalog.resolveIds(requested));
+    if (guide) {
+      // A title edit can move one or all original members to a new subject.
+      // Never let a shared member alias widen a guide request to an API.
+      const members = originalMembers && Object.hasOwn(originalMembers,id) ? originalMembers[id] : [id];
+      for (const member of members) for (const current of catalog.resolveIds(member)) {
+        const candidate = catalog.byId.get(current);
+        if (candidate?.guideKey && candidate.memberTopics.includes(member)) targets.add(current);
+      }
+    }
+    for (const target of targets) {
       const plan = catalog.byId.get(target);
       // The absence of an explicitly scoped owner means its last source was
       // withdrawn. Unknown legacy job IDs still use normal failure handling.
-      if (!plan && (guide || retained)) continue;
+      if ((!plan && (guide || retained)) || (guide && !plan?.guideKey)) continue;
       if (!plan?.apiType) {
         // A guide-only job must never expand into API siblings if its
         // canonical ID temporarily reverts to the old shared digest.
-        if (plan?.guideKey) guideKeys.set(target,plan.guideKey);
+        if (plan?.guideKey) {
+          guideKeys.set(target,plan.guideKey);
+          if (plan.memberTopics.length > 1 || plan.memberTopics[0] !== target) guideMembers.set(target,plan.memberTopics);
+        }
         add(target);
         continue;
       }
@@ -283,7 +324,8 @@ export function pendingWikiWork(catalog: Catalog, payload: {
     }
   }
   const chapterSources = Object.fromEntries([...chapters].map(([id,refs])=>[id,[...refs]]));
-  return { topicGroupIds:[...pending], chapterSources, chapterParents:Object.fromEntries(collapsed), guideKeys:Object.fromEntries(guideKeys) };
+  return { topicGroupIds:[...pending], chapterSources, chapterParents:Object.fromEntries(collapsed),
+    guideKeys:Object.fromEntries(guideKeys), guideMembers:Object.fromEntries(guideMembers) };
 }
 
 export function articleLabel(plan: ArticlePlan): string {

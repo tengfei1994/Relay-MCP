@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createKnowledgeStore } from "../src/knowledge/store.js";
 import { WikiService } from "../src/knowledge/wiki.js";
-import { pendingWikiWork, wikiCatalog } from "../src/knowledge/wiki-plans.js";
+import { pendingWikiWork, restoreWikiProgress, wikiCatalog } from "../src/knowledge/wiki-plans.js";
 import { apiTopic, apiTopicPath } from "../src/knowledge/wiki-api-topic.js";
 import { ensureWikiDirectoryAssignments } from "../src/knowledge/wiki-directory-assignments.js";
 import { WikiGenerationService, listWikiTopicGenerationStatuses as statuses } from "../src/knowledge/wiki-generation.js";
@@ -152,6 +152,10 @@ test("a queued singleton guide stays separate if its raw topic later gains an AP
   const active = statuses(store).filter(p=>p.generationStatus==="paused");
   assert.equal(active.length,1);
   assert.deepEqual(wikiCatalog(store,{}).byId.get(active[0].topicGroupId)?.sources.map(s=>s.id),["a"]);
+  store.db.prepare("UPDATE knowledge_documents SET title='Renamed guide' WHERE id='a'").run();
+  const renamed = statuses(store).filter(p=>p.generationStatus==="paused");
+  assert.equal(renamed.length,1);
+  assert.deepEqual(wikiCatalog(store,{}).byId.get(renamed[0].topicGroupId)?.sources.map(s=>s.id),["a"]);
 });
 
 test("an assembly-relative namespace never aliases an external namespace", () => {
@@ -349,7 +353,9 @@ test("a large legacy alias pauses after five resolved plans and resumes without 
   const checkpoints:number[] = [];
   t.mock.method(WikiGenerationService.prototype,"generate",async ({topicGroupId}:{topicGroupId:string})=>{
     calls.push(topicGroupId);
-    const state = JSON.parse(store.db.prepare("SELECT payload_json FROM knowledge_ingest_jobs WHERE id=?").pluck().get(job) as string);
+    const row = store.db.prepare("SELECT payload_json,result_json FROM knowledge_ingest_jobs WHERE id=?").get(job) as {payload_json:string;result_json:string};
+    const state = JSON.parse(row.payload_json);
+    restoreWikiProgress(state,JSON.parse(row.result_json));
     if (state.topicGroupIds[state.cursor] === topicGroupId && state.topicGroupIds.length === 7) checkpoints.push(state.cursor);
     if (calls.length===1) store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='pause_requested' WHERE id=?").run(job);
     return {topicGroupId};
@@ -391,6 +397,11 @@ test("matching API owners in different product modules have separate readers", t
     assert.equal(pages.length,2);
     assert.equal(new Set(pages.map(p=>p.title.slice(0,2))).size,1);
   }
+  store.db.exec(`UPDATE knowledge_product_documents SET document_family_id='help:Company~Company.'||substr(id,1,2)||'.Box~Name';
+    UPDATE knowledge_wiki_directory_assignments SET taxonomy_version=3`);
+  ensureWikiDirectoryAssignments(store);
+  const nodes = wiki.listNavigation(admin).nodes;
+  assert.deepEqual(nodes.map(n=>n.label),["Company · qa / Box","Company · qc / Box"]);
 });
 
 test("large API references preserve every member and keep language, module, assembly and scope separate", t=>{

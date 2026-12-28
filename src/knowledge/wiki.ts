@@ -674,6 +674,20 @@ export class WikiService {
         work.push({path: child, items: branch});
       }
       const topic = path.at(-1) ?? "";
+      // Compaction can leave two distinct namespaces displaying just the
+      // type name. Show enough of each path to distinguish sibling links.
+      const siblings = new Map<string, WikiNavigationNode[]>();
+      for (const node of nodes) {
+        if (!siblings.has(node.label)) siblings.set(node.label,[]);
+        siblings.get(node.label)!.push(node);
+      }
+      for (const group of siblings.values()) {
+        if (group.length < 2) continue;
+        let width = 2;
+        const longest = Math.max(...group.map(node => node.path.length));
+        while (width < longest && new Set(group.map(node=>node.path.slice(-width).join("/"))).size < group.length) width++;
+        for (const node of group) node.label = node.path.slice(-width).join(" / ");
+      }
       const order = direct.map(({row}) => ({id:String(row.id),title:String(row.title),rank:readingOrder(String(row.title),topic)}))
         .sort((a,b) => a.rank - b.rank || titles.compare(a.title,b.title) || a.id.localeCompare(b.id));
       levels.set(path.join("/"), {

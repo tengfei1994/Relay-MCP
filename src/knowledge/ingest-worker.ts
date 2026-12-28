@@ -6,7 +6,7 @@ import type { KnowledgeStore } from "./store.js";
 import { readEngineControl, readEngineRuntime } from "./engine-config.js";
 import type { EngineModelBinding } from "./engine-model-gateway.js";
 import { importKnowledgeProductsAsync, type ProductDocumentImportOptions, type ProductDocumentImportReport } from "./knowledge-products.js";
-import { articleLabel, articleTarget, pendingWikiWork, wikiCatalog } from "./wiki-plans.js";
+import { articleLabel, articleTarget, pendingWikiWork, restoreWikiProgress, wikiCatalog } from "./wiki-plans.js";
 import { listWikiTopicGenerationStatuses, WikiGenerationService } from "./wiki-generation.js";
 import { ingestArtifactSet, type ArtifactIngestReport } from "./artifact-ingest.js";
 import { BackfillUnavailable, executeImageBackfill, IMAGE_BACKFILL_KIND } from "./product-image-backfill.js";
@@ -140,6 +140,7 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
     for (const row of activeRows) {
       const payload = parseJobJson(row.payload_json);
       if (!wikiJobScopeMatches(payload, input)) continue;
+      restoreWikiProgress(payload,row.result_json);
       const active = pendingWikiWork(catalog,payload);
       for (const topicGroupId of active.topicGroupIds) {
         if (!requestedIds.has(topicGroupId) || covered.has(topicGroupId)) continue;
@@ -189,7 +190,8 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
     const article = plan && { title: articleLabel(plan), sourceRefs: plan.sources.map(source => source.id) };
     const chapterParents = Object.fromEntries(Object.entries(work.chapterParents).filter(([id])=>!covered.has(id)));
     const guideKeys = Object.fromEntries(Object.entries(work.guideKeys).filter(([id])=>!covered.has(id)));
-    const payload = { topicGroupIds: pending, chapterSources, chapterParents, guideKeys, article, projectId: input.projectId, environment: input.environment, triggerId, cursor: 0 };
+    const guideMembers = Object.fromEntries(Object.entries(work.guideMembers).filter(([id])=>!covered.has(id)));
+    const payload = { topicGroupIds: pending, chapterSources, chapterParents, guideKeys, guideMembers, article, projectId: input.projectId, environment: input.environment, triggerId, cursor: 0 };
     store.db.prepare("INSERT INTO knowledge_ingest_jobs(id,kind,payload_json,status,trigger_kind,control_state,available_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)").run(id, "wiki_generation", JSON.stringify(payload), "queued", triggerKind, "active", now, now, now);
     return { job: { id, kind: "wiki_generation", status: "queued", triggerKind, controlState: "active" }, queuedTopicGroupIds: pending, skippedTopicGroupIds: skipped };
   }).immediate();
@@ -315,9 +317,8 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
       const payload = JSON.parse(String(row.payload_json)) as {
         topicGroupIds: string[]; projectId?: string; environment?: string; cursor?: number; article?: unknown;
         chapterSources?:Record<string,string[]>; completedChapters?:Record<string,string[]>; chapterParents?:Record<string,string>;
-        guideKeys?:Record<string,string>;
+        guideKeys?:Record<string,string>; guideMembers?:Record<string,string[]>;
       };
-      const cursor = Math.max(0, Number(payload.cursor ?? 0));
       const control = store.db.prepare("SELECT control_state,result_json FROM knowledge_ingest_jobs WHERE id=? AND status='running' AND owner_token=?").get(id, ownerToken) as { control_state?: string; result_json?: string } | undefined;
       if (!control) return ingestJobSnapshot(store, id);
       if (control.control_state === "paused" || control.control_state === "pause_requested") {
@@ -326,6 +327,8 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         return ingestJobSnapshot(store, id);
       }
       const generated: unknown[] = [], failures: Array<{ topicGroupId: string; error: string }> = [];
+      restoreWikiProgress(payload,control.result_json);
+      const cursor = Math.max(0, Number(payload.cursor ?? 0));
       let nextCursor = cursor, catalogKey: string | undefined;
       const previousResult = control.result_json ? JSON.parse(control.result_json) as { generatedTotal?: unknown; failureTotal?: unknown; generated?: unknown; failures?: unknown } : {};
       const priorGenerated = Number(previousResult.generatedTotal ?? (Array.isArray(previousResult.generated) ? previousResult.generated.length : 0)) || 0;
@@ -333,6 +336,8 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
       const progress = () => ({ processed:nextCursor, total:payload.topicGroupIds.length, generated, failures,
         generatedTotal:priorGenerated + generated.length, failureTotal:priorFailures + failures.length });
       const checkpoint = store.db.prepare(`UPDATE knowledge_ingest_jobs SET payload_json=?,result_json=?,updated_at=?
+        WHERE id=? AND status='running' AND owner_token=?`);
+      const checkpointCursor = store.db.prepare(`UPDATE knowledge_ingest_jobs SET result_json=?,updated_at=?
         WHERE id=? AND status='running' AND owner_token=?`);
       while (nextCursor < payload.topicGroupIds.length && nextCursor < cursor + 5) {
         assertOwner();
@@ -345,18 +350,21 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
           payload.chapterSources = outstanding.chapterSources;
           payload.chapterParents = outstanding.chapterParents;
           payload.guideKeys = outstanding.guideKeys;
+          payload.guideMembers = outstanding.guideMembers;
           const single = payload.topicGroupIds.length === 1 && catalog.byId.get(payload.topicGroupIds[0]);
           if (single) payload.article = { title:articleLabel(single), sourceRefs:single.sources.map(source=>source.id) };
           else if (payload.topicGroupIds.length !== 1) delete payload.article;
           catalogKey = catalog.key;
+          payload.cursor = nextCursor;
+          if (!checkpoint.run(JSON.stringify(payload),JSON.stringify(progress()),new Date().toISOString(),id,ownerToken).changes)
+            return ingestJobSnapshot(store,id);
+        } else {
+          const state = {...progress(),inBatchCursor:nextCursor};
+          if (!checkpointCursor.run(JSON.stringify(state),new Date().toISOString(),id,ownerToken).changes)
+            return ingestJobSnapshot(store,id);
         }
         const topicGroupId = payload.topicGroupIds[nextCursor];
         if (!topicGroupId) break;
-        // Concurrent enqueues and restarts must observe the same outstanding
-        // sources and cursor as this worker before it yields to inference.
-        payload.cursor = nextCursor;
-        if (!checkpoint.run(JSON.stringify(payload),JSON.stringify(progress()),new Date().toISOString(),id,ownerToken).changes)
-          return ingestJobSnapshot(store,id);
         try {
           const result = await new WikiGenerationService(store).generate({ topicGroupId, projectId: payload.projectId, environment: payload.environment, assertOwner });
           if (!result.skipped) generated.push(result);
@@ -376,6 +384,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         delete payload.chapterSources?.[topicGroupId];
         delete payload.chapterParents?.[topicGroupId];
         delete payload.guideKeys?.[topicGroupId];
+        delete payload.guideMembers?.[topicGroupId];
         nextCursor++;
       }
       assertOwner();

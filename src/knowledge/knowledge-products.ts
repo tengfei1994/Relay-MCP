@@ -355,7 +355,7 @@ export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, versi
     const paths=files(root), warnings:string[]=[];
     const scannedBooks=new Set<string>();
     const entries=sourceOutlines(root,rootPath,paths,message=>warnings.push(message),scannedBooks);
-    if (!scannedBooks.size) throw Error(warnings.join("; ") || "No official outline found");
+    if (!scannedBooks.size && !entries.size) throw Error(warnings.join("; ") || "No official outline found");
     // An HTML page may have been removed from a current book's menu or
     // listed under multiple parents. Match its bytes before dropping its link.
     const verified=new Map<string,SourceOutline|undefined>();
@@ -413,7 +413,10 @@ export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, versi
         // A valid outer book might also link into a missing or corrupt
         // nested book. Don't transfer its existing links to the outer book.
         const old=previous?.get(id);
-        if (typeof old==="string" && !scannedBooks.has(outlineBookKey(JSON.parse(old)))) continue;
+        if (typeof old==="string") {
+          const oldBook=outlineBookKey(JSON.parse(old));
+          if (!scannedBooks.has(oldBook) && (!entry || outlineBookKey(entry)!==oldBook)) continue;
+        }
         if (entry || old) changed+=write(id,entry);
       }
       return {version,applied:apply,matched,changed,unlisted,unmatched:docs.length-matched-unlisted,warnings};
@@ -509,7 +512,11 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
     // Synchronous imports record nested archive errors on the existing ingest run.
     const { inputFiles: filesToImport, expanded: imageRoots, warnings } = prepare();
     const inputFiles=filesToImport.filter(file=>!isOutlineScript(file));
-    const outline=sourceOutlines(root,options.root,filesToImport,message=>report.warnings.push(message));
+    const scannedBooks=new Set<string>();
+    const incomplete:string[]=[];
+    const outline=sourceOutlines(root,options.root,filesToImport,message=>incomplete.push(message),scannedBooks);
+    report.warnings.push(...incomplete);
+    const oldOutline=incomplete.length ? store.db.prepare("SELECT entry_json FROM knowledge_wiki_source_outline WHERE document_id=?").pluck() : undefined;
     const writeOutline=outlineWriter(store.db);
     report.warnings.push(...warnings);
     global.gc?.();
@@ -624,7 +631,12 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       if (hasBatchTables) store.db.prepare("INSERT OR REPLACE INTO knowledge_product_document_items(id,run_id,relative_path,document_id,status,source_sha256,metadata_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)").run(`${runId}:${relativePath}`, runId, relativePath, id, prior?.id ? "updated" : "imported", sourceHash, JSON.stringify(metadata), now, now);
       })();
       // Unchanged HTML can move in the publisher's table of contents.
-      if (htmlParsed) writeOutline(id,outline.get(outlineSourcePath(relativePath)));
+      if (htmlParsed) {
+        const entry=outline.get(outlineSourcePath(relativePath));
+        const old=oldOutline?.get(id);
+        const book=typeof old==="string" ? outlineBookKey(JSON.parse(old)) : undefined;
+        if (!book || scannedBooks.has(book) || (entry && outlineBookKey(entry)===book)) writeOutline(id,entry);
+      }
       // Also run on unchanged documents. Sibling images can change independently
       // of the HTML digest, including on a re-import of pre-image documents.
       if (options.classification !== "project" && (htmlParsed || ext === ".md" || ext === ".markdown")) {

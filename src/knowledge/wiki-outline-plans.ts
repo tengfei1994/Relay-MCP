@@ -36,7 +36,8 @@ export function sharedSection<T extends {version:string;member?:string}>(sources
     const older=lookup(source);
     if (!older || older.archive!==entry.archive || older.library!==entry.library || outlineVolume(older.book)!==outlineVolume(entry.book)) return;
     // A family absent from the newest edition has not demonstrably moved.
-    if (source.version===latestByMember.get(source.member ?? "") && JSON.stringify(older.path)!==JSON.stringify(entry.path)) return;
+    if (source.version===latestByMember.get(source.member ?? "") &&
+        (older.parent!==entry.parent || JSON.stringify(older.path)!==JSON.stringify(entry.path))) return;
   }
   return entry;
 }
@@ -106,6 +107,16 @@ export function groupOutlinePlans(
   }
   const joined:ArticlePlan[]=[];
   for(const [prefix,items] of groups) {
+    // Normalized edition folders make persistent IDs stable. Distinct
+    // physical books inside one edition are still ambiguous for generation.
+    const books=new Map<string,string>();
+    let ambiguous=false;
+    for (const {plan} of items) for (const source of plan.sources) {
+      const book=entries.get(source.id)!.book;
+      if (books.has(source.version) && books.get(source.version)!==book) ambiguous=true;
+      books.set(source.version,book);
+    }
+    if (ambiguous) continue;
     items.sort((a,b)=>a.entry.order-b.entry.order || a.plan.topicGroupId.localeCompare(b.plan.topicGroupId));
     const reserved=[...protectedChapters].filter(([id])=>id.startsWith(prefix));
     const batches=new Map<string,ArticlePlan[]>();

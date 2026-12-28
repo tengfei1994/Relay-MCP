@@ -160,6 +160,12 @@ test("nested ZIP import attaches indexes to HTML only, backfill requires matchin
   store.db.exec("UPDATE knowledge_product_classifications SET classification='product'");
   assert.equal(importKnowledgeProducts(store,options).unchanged,3);
   assert.equal(wikiCatalog(store,{}).plans.length,1);
+  pack(false,chunk.replace("/Add.htm","/100%.htm"));
+  const badLink=backfillWikiOutline(store,file,"21.3",true);
+  assert.equal(badLink.warnings.length,1);
+  assert.equal(badLink.changed,0);
+  assert.equal(importKnowledgeProducts(store,options).unchanged,3);
+  assert.equal(store.db.prepare("select count(*) from knowledge_wiki_source_outline").pluck().get(),3);
   pack(false,chunk.replace("/Add.htm","/Removed.htm"));
   const removed=backfillWikiOutline(store,file,"21.3",true);
   assert.equal(removed.changed,1);assert.equal(removed.unlisted,1);
@@ -362,8 +368,12 @@ test("a previous edition's independent family has to agree with the chapter of t
   assert.equal(plans.byId.get("topic-a")!.sources.length,2);
   assert.equal(plans.byId.get("topic-a")!.outlinePath,undefined);
   assert.equal(plans.plans.length,2);
+  write("b",{...chapter,book:"21.1 Docs/User/DS_HTML5",parent:"different"});
+  assert.equal(wikiCatalog(store,{}).plans.length,2);
   write("b",{...chapter,book:"21.1 Docs/User/DS_HTML5"});
   assert.equal(wikiCatalog(store,{}).plans.length,1);
+  write("c",{...chapter,book:"21.1 Docs/User/DS_HTML5"});
+  assert.equal(wikiCatalog(store,{}).plans.length,2);
 });
 
 test("a guide completed before the archive is linked follows its scoped source into the chapter",async t=>{

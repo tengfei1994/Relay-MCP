@@ -109,7 +109,7 @@ function innovasys(files:OutlineScript[]) {
 function localPath(book:string,url:string) {
   let path:string;
   try { path=decodeURIComponent(url.split(/[?#]/,1)[0]).replaceAll("\\","/").replace(/^\/+/,""); }
-  catch { return; }
+  catch { return null; }
   if (!/\.html?$/i.test(path) || /(^|\/)\.\.(\/|$)|[:\0]/.test(path)) return;
   return posix.join(book,path);
 }
@@ -158,6 +158,7 @@ export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>
       const library=guide ? "" : developerLibrary(book,heading);
       const seen=new Set<string>();
       const found:[string,SourceOutline][]=[];
+      let unresolved=false;
       function walk(id:string,path:string[],parent?:string) {
         const node=nodes.get(id);
         if (!node || seen.has(id) || path.length>=24) throw Error("Invalid TOC hierarchy");
@@ -168,13 +169,16 @@ export function parseHelpOutlines(files:OutlineScript[], warn:(message:string)=>
         const owns=node.children.length>0 || parent===undefined;
         if (node.url) {
           const key=localPath(book,node.url);
+          if (key===null) unresolved=true;
           if (key) found.push([key,{archive,book,library,parent:owns?id:parent!,path:owns?branch:path,order:seen.size}]);
         }
         for (const child of node.children) walk(child,branch,id);
       }
       roots.forEach(root=>walk(root,[]));
       if (seen.size!==nodes.size) throw Error("Unreachable TOC nodes");
-      scannedBooks.add(outlineBookKey({archive,book,library}));
+      // A broken URL must not be interpreted as an intentional removal.
+      if (unresolved) warn("Unresolved help link in "+folder+"; preserving unlisted mappings");
+      else scannedBooks.add(outlineBookKey({archive,book,library}));
       for(const [key,item] of found) {
         const old=targets.get(key);
         if (old===undefined) targets.set(key,item);

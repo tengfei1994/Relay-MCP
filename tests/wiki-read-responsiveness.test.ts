@@ -3,6 +3,7 @@ import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import Fastify from "fastify";
 import { visibleWikiPageIds, wikiPageVisible } from "../src/knowledge/wiki-access.js";
 
@@ -17,6 +18,7 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
   const { getKnowledgeStore } = await import("../src/server/knowledge-context.js");
   runMigrations();
   db.insert(users).values({ id: 7, username: "reader", passwordHash: "unused", isAdmin: true, knowledgeEnabled: true }).run();
+  db.insert(users).values({ id: 8, username: "public", passwordHash: "unused", knowledgeEnabled: true }).run();
   const store = getKnowledgeStore();
   const app = Fastify();
   t.after(async () => {
@@ -53,6 +55,7 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
       ('last','knowledge.operations.index_rebuild','index','two','{}','2026-01-02'),
       ('unrelated','other','index','three','{}','2026-01-03');
   `);
+  const prepare = store.db.prepare.bind(store.db);
   const spy = t.mock.method(store.db, "prepare");
   const visible = visibleWikiPageIds(store, true);
   assert.equal(visible.length, 997);
@@ -66,7 +69,9 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
   const requested = new Promise<void>(resolve => { started = resolve; });
   const disconnected = new Promise<void>(resolve => { closed = resolve; });
   let completed = false;
-  app.decorate("authenticate", async (req: any) => { req.user = { id: 7, isAdmin: true }; });
+  app.decorate("authenticate", async (req: any) => {
+    req.user = req.headers["x-public"] ? { id: 8, isAdmin: false } : { id: 7, isAdmin: true };
+  });
   app.addHook("onRequest", async (request, reply) => {
     if (request.headers["x-departing"]) {
       reply.raw.once("close", () => { completed = reply.raw.writableFinished; closed(); });
@@ -77,6 +82,7 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
   await app.register(knowledgeRoutes);
   const base = await app.listen({ host: "127.0.0.1", port: 0 });
   const outline = base + "/api/knowledge/wiki/navigation";
+  const terminate = t.mock.method(Worker.prototype, "terminate");
   const controller = new AbortController();
   const oldRequest = fetch(outline, { headers: { "x-departing": "1" }, signal: controller.signal });
   const cancelled = assert.rejects(oldRequest, { name: "AbortError" });
@@ -87,6 +93,9 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
   controller.abort();
   await Promise.all([cancelled, disconnected]);
   assert.equal(completed, false, "the first outline was still in flight during the health check");
+  assert.equal(terminate.mock.callCount(), 1, "the server terminated the abandoned worker");
+  await terminate.mock.calls[0].result;
+  terminate.mock.restore();
   const result = await (await index).json() as any;
   assert.equal(result.index.lastRebuild.occurred_at, "2026-01-02");
   const next = await (await fetch(outline)).json() as any;
@@ -96,4 +105,47 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
   assert.equal(list.items.length, 2);
   const mainSql = spy.mock.calls.map(call => String(call.arguments[0])).join("\n");
   assert.doesNotMatch(mainSql, /member_topics_json|knowledge_audit WHERE action IN|FROM knowledge_wiki_directory_assignments/);
+
+  await t.test("one search window shares its authorization queries", async () => {
+    spy.mock.resetCalls();
+    const found = await (await fetch(outline + "?search=Page&limit=100")).json() as any;
+    assert.equal(found.pages.length, 100);
+    assert.ok(spy.mock.callCount() < 15, "do not prepare grants or source queries per page");
+  });
+
+  // Inject changes after the worker's read transaction and before HTTP serialization.
+  let onSnapshot = () => {};
+  spy.mock.mockImplementation((sql: string) => {
+    if (sql.includes("SELECT epoch FROM knowledge_wiki_catalog")) onSnapshot();
+    return prepare(sql);
+  });
+  await t.test("retry a concurrent catalog write once and report sustained churn as a conflict", async () => {
+    let count = 0;
+    onSnapshot = () => {
+      if (++count === 1) store.db.exec("UPDATE knowledge_documents SET title='Updated' WHERE id='doc2'");
+    };
+    assert.equal((await fetch(outline)).status, 200);
+    assert.equal(count, 2);
+    count = 0;
+    onSnapshot = () => {
+      count++;
+      store.db.exec("UPDATE knowledge_documents SET title=title||'!' WHERE id='doc2'");
+    };
+    assert.equal((await fetch(outline)).status, 409);
+    assert.equal(count, 2);
+  });
+  await t.test("a reader cannot receive an article withdrawn during navigation", async () => {
+    store.db.exec(`
+      UPDATE knowledge_wiki_pages SET status='published',body='withdrawn text' WHERE id IN ('p4','p24');
+      UPDATE knowledge_wiki_directory_assignments SET classification_source='reading_topic' WHERE page_id IN ('p4','p24');
+    `);
+    const url = outline + "?path=Guides%2FGroup%204&view=reader";
+    const headers = { "x-public": "1" };
+    onSnapshot = () => {};
+    assert.match(await (await fetch(url, { headers })).text(), /withdrawn text/);
+    onSnapshot = () => store.db.exec("UPDATE knowledge_wiki_pages SET status='deprecated' WHERE id='p4'");
+    const response = await fetch(url, { headers });
+    assert.equal(response.status, 409);
+    assert.doesNotMatch(await response.text(), /withdrawn text/);
+  });
 });

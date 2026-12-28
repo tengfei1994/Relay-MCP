@@ -75,8 +75,12 @@ function cleanLabel(value: unknown): string | undefined {
   return result;
 }
 
-function identityFor(pageId: string, topicGroupId?: string): string {
-  return topicGroupId ? `topic:${topicGroupId}` : `page:${pageId}`;
+function identityFor(row: Row): string {
+  const topic = text(row.topic_group_id);
+  if (!topic) return `page:${row.id}`;
+  // A project directory contains both global and project pages. The
+  // directory's primary key already includes the selected environment.
+  return row.project_id == null ? `topic:${topic}` : `project-topic:${topic}`;
 }
 
 function withoutTitle(path: string[], title: string): string[] {
@@ -104,6 +108,7 @@ function loadCanonicalRows(store: KnowledgeStore, scope: WikiDirectoryScope): Ro
 
 function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePaths = false): WikiDirectoryCandidate[] {
   const base = rows.map((row) => ({
+    identityKey: identityFor(row),
     pageId: String(row.id),
     topicGroupId: text(row.topic_group_id),
     title: String(row.title ?? row.id),
@@ -126,7 +131,7 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     rebuild.forEach((index, pathIndex) => { base[index].rawPath = paths[pathIndex]; });
   }
   return base.map((item) => ({
-    identityKey: identityFor(item.pageId, item.topicGroupId),
+    identityKey: item.identityKey,
     pageId: item.pageId,
     topicGroupId: item.topicGroupId,
     title: item.title,
@@ -186,9 +191,15 @@ function assignmentRow(store: KnowledgeStore, scope: WikiDirectoryScope, assignm
   return { ...row, updatedAt: now };
 }
 
-function persistAssignments(store: KnowledgeStore, scope: WikiDirectoryScope, assignments: Iterable<WikiDirectoryAssignment>): number {
+function persistAssignments(store: KnowledgeStore, scope: WikiDirectoryScope, assignments: WikiDirectoryAssignment[]): number {
   let written = 0;
   const persist = store.db.transaction(() => {
+    // Free the unique page slot before inserting either half of a legacy
+    // shared-topic pair, independently of the two pages' ordering.
+    const key = scopeKey(scope);
+    const release = store.db.prepare(`DELETE FROM knowledge_wiki_directory_assignments
+      WHERE scope_project_id=? AND scope_environment=? AND page_id=? AND identity_key<>?`);
+    for (const row of assignments) release.run(key.projectId, key.environment, row.pageId, row.identityKey);
     for (const assignment of assignments) {
       assignmentRow(store, scope, assignment);
       written += 1;
@@ -223,7 +234,7 @@ export function backfillWikiDirectoryAssignments(store: KnowledgeStore, scope: W
   const assignments = classifyWikiDirectory(candidates);
   const key = scopeKey(scope);
   assignments.forEach((assignment) => { assignment.scopeProjectId = key.projectId; assignment.scopeEnvironment = key.environment; });
-  const written = persistAssignments(store, scope, assignments.values());
+  const written = persistAssignments(store, scope, [...assignments.values()]);
   return { total: assignments.size, written, taxonomyVersion: WIKI_DIRECTORY_TAXONOMY_VERSION };
 }
 
@@ -245,7 +256,7 @@ export function inspectWikiDirectoryAssignments(store: KnowledgeStore, scope: Wi
   const byIdentity = new Map(current.map(item => [item.identityKey, item]));
   const rows = loadCanonicalRows(store, scope);
   const complete = rows.length === current.length && rows.every(row => {
-    const assignment = byIdentity.get(identityFor(String(row.id), text(row.topic_group_id)));
+    const assignment = byIdentity.get(identityFor(row));
     return assignment?.pageId === row.id && assignment?.taxonomyVersion === WIKI_DIRECTORY_TAXONOMY_VERSION;
   });
   if (complete) return { total: rows.length, written: 0, taxonomyVersion: WIKI_DIRECTORY_TAXONOMY_VERSION };
@@ -263,7 +274,7 @@ function reconcileAssignments(store: KnowledgeStore, scope: WikiDirectoryScope, 
   // v2 already recorded normalized source paths. Re-use them on upgrade so
   // the first reader doesn't have to traverse the full product graph again.
   const inputs = rows.map(row => {
-    const saved = previous.get(identityFor(String(row.id), text(row.topic_group_id)));
+    const saved = previous.get(identityFor(row));
     if (!saved?.rawPath || saved.taxonomyVersion < 2 || saved.pageId !== row.id || changed.has(String(row.topic_group_id))) return row;
     return { ...row, directory_path: saved.rawPath };
   });

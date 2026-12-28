@@ -1,4 +1,5 @@
 import type { KnowledgeStore } from "./store.js";
+import type { WikiPageListQuery, WikiPageSummary } from "./wiki.js";
 
 type Row = Record<string, unknown>;
 
@@ -42,8 +43,7 @@ export function wikiSourcesVisible(store: KnowledgeStore, refs: string[], pagePr
   return sourcesVisible(sourceLookup(store), refs, pageProjectId, canReadProduct);
 }
 
-function pageVisibility(store: KnowledgeStore, canReadProduct: boolean, projectId?: string) {
-  const lookup = sourceLookup(store);
+function pageVisibility(store: KnowledgeStore, canReadProduct: boolean, projectId?: string, lookup = sourceLookup(store)) {
   const citations = store.db.prepare(`SELECT DISTINCT c.document_id FROM knowledge_wiki_section_citations c
     JOIN knowledge_wiki_sections s ON s.id=c.section_id WHERE s.page_id=?`);
   return (row: Row) => {
@@ -64,6 +64,47 @@ export function wikiPageVisible(store: KnowledgeStore, row: Row, canReadProduct:
 export function visibleWikiPageIds(store: KnowledgeStore, canReadProduct: boolean, projectId?: string): string[] {
   const rows = store.db.prepare("SELECT id,project_id,source_refs_json FROM knowledge_wiki_pages WHERE project_id IS NULL OR project_id=?").all(projectId ?? null) as Row[];
   return rows.filter(pageVisibility(store, canReadProduct, projectId)).map(row => String(row.id));
+}
+
+export class WikiReadConflict extends Error {}
+
+/** Recheck just the returned window after the worker and any engine pagination.
+ * A provider can supply additional refs, including citations absent from the
+ * local page. Check both sets against the same fresh document cache. */
+export function assertWikiWindowAccess(store: KnowledgeStore, input: WikiPageListQuery, canProduct: boolean, items: WikiPageSummary[], hadDraftAccess: boolean) {
+  const { actorId, projectId, environment, isAdmin } = input;
+  store.db.transaction(() => {
+    const grants = store.db.prepare("SELECT project_id,can_review FROM knowledge_acl WHERE user_id=? AND can_read=1")
+      .all(actorId) as Array<{ project_id: string; can_review: number }>;
+    const projectGrant = grants.find(row => row.project_id === projectId);
+    if (projectId && !projectGrant) throw new Error("Project access denied");
+    const drafts = isAdmin || grants.length > 0;
+    if (hadDraftAccess && !drafts) throw new Error("Wiki draft access changed");
+    if (!items.length) return;
+    const rows = store.db.prepare(`SELECT id,project_id,environment,status,current_revision,source_refs_json
+      FROM knowledge_wiki_pages WHERE id IN (SELECT value FROM json_each(?))`)
+      .all(JSON.stringify(items.map(item => item.id))) as Row[];
+    const byId = new Map(rows.map(row => [row.id, row]));
+    const lookup = sourceLookup(store);
+    const visible = pageVisibility(store, canProduct, projectId, lookup);
+    for (const item of items) {
+      const row = byId.get(item.id);
+      if (!row || (row.project_id ?? undefined) !== item.projectId || (row.environment ?? undefined) !== item.environment ||
+          item.environment !== (item.projectId ? environment : undefined) || !visible(row)) {
+        throw new Error("Wiki page is unavailable in this scope");
+      }
+      if (item.id.startsWith("engine-wiki:")) {
+        const reviewer = item.projectId ? projectGrant?.can_review : isAdmin || grants.some(row => row.can_review);
+        if (!reviewer && (row.status !== "published" || item.status !== "published" || row.current_revision !== item.currentRevision))
+          throw new Error("Wiki page is not published");
+      } else if ((!item.projectId && !drafts && row.status !== "published") ||
+          row.status !== item.status || row.current_revision !== item.currentRevision) {
+        throw new WikiReadConflict("Wiki publication changed during the request");
+      }
+      const refs = [...item.sourceRefs, ...(item.citations ?? []).map(c => c.documentId)];
+      if (!sourcesVisible(lookup, refs, item.projectId, canProduct)) throw new Error("Wiki source access changed");
+    }
+  })();
 }
 
 /** A page's current sources are not proof of what an older revision contained. */

@@ -216,8 +216,8 @@ function withoutCoveredDrafts(store: KnowledgeStore, rows: Record<string, unknow
   // SQLite preserves CROSS JOIN order. Expand current article memberships
   // before comparing sources, never every draft against every visible page.
   const covered = store.db.prepare(`SELECT DISTINCT old.id
-    FROM knowledge_wiki_article_revisions r
-    CROSS JOIN knowledge_wiki_pages p ON p.id=r.page_id AND p.current_revision=r.revision
+    FROM knowledge_wiki_pages p
+    CROSS JOIN knowledge_wiki_article_revisions r ON r.page_id=p.id AND r.revision=p.current_revision
     CROSS JOIN json_each(r.member_topics_json) m
     CROSS JOIN knowledge_wiki_pages old INDEXED BY idx_wiki_article_topic ON old.topic_group_id=m.value
       AND old.project_id IS p.project_id AND old.environment IS p.environment

@@ -94,6 +94,32 @@ test('Wiki key resolution and ID deep links enforce exact current project/enviro
    assert.ok((await app.inject({url:`/api/knowledge/wiki/resolve?${managedQuery}`})).statusCode>=400,'partially missing scope is not global');
   }
   assert.equal(reads,beforeInvalid);
+
+  // A provider outage must not make stale local drafts visible after the
+  // last read grant disappears during engine enumeration.
+  const draft = wiki.create({actorId:7, pageKey:"global/overview", topicGroupId:"overview",
+    title:"Global overview", body:"Unpublished guide", reason:"fixture"});
+  manager.request=async()=>{
+    store.db.prepare("DELETE FROM knowledge_acl WHERE user_id=7").run();
+    throw new Error("offline");
+  };
+  const revoked=await app.inject({url:"/api/knowledge/wiki"});
+  assert.equal(revoked.statusCode,403,revoked.body);
+  assert.doesNotMatch(revoked.body,/Global overview/);
+  store.grantAcl("1",7,true);
+
+  // The legacy project directory already holds the project half of this
+  // pair under the unscoped topic key. Both identities must survive repair.
+  store.db.exec(`DELETE FROM knowledge_wiki_directory_assignments WHERE scope_project_id='1';
+    INSERT INTO knowledge_wiki_directory_assignments
+      (scope_project_id,identity_key,page_id,topic_group_id,display_path,taxonomy_version,created_at,updated_at)
+      SELECT '1','topic:overview',id,'overview','Lab/Reports',3,'now','now'
+      FROM knowledge_wiki_pages WHERE project_id='1' AND topic_group_id='overview';`);
+  for(let attempt=0;attempt<2;attempt++){
+    const shared=await app.inject({url:"/api/knowledge/wiki/navigation?projectId=1&search=overview"});
+    assert.equal(shared.statusCode,200,shared.body);
+    assert.deepEqual(new Set(shared.json().pages.map((row:{id:string})=>row.id)),new Set([overview.id,draft.id]));
+  }
  } finally {
   await app.close();store.close();(db as any).session.client.close();
   for(const [key,value]of Object.entries(previous)){if(value===undefined)delete process.env[key];else process.env[key]=value;}

@@ -60,7 +60,7 @@ import { matchesCatalogText, publicSourceLocation } from "../../knowledge/source
 import { enqueueCandidateInsight, getCandidateInsightJob } from "../../knowledge/candidate-worker.js";
 import { WIKI_PAGE_STATUSES } from "../../knowledge/wiki.js";
 import type { WikiRead, WikiSnapshot } from "../wiki-read.js";
-import { wikiPageVisible, wikiRevisionVisible, wikiSourcesVisible } from "../../knowledge/wiki-access.js";
+import { assertWikiWindowAccess, WikiReadConflict, wikiPageVisible, wikiRevisionVisible, wikiSourcesVisible } from "../../knowledge/wiki-access.js";
 import { WeKnoraError } from "../../knowledge/weknora.js";
 import { WeKnoraIngestor } from "../../knowledge/weknora-ingest.js";
 import {
@@ -444,19 +444,28 @@ async function knowledgeRead(reply: FastifyReply, store: ReturnType<typeof getKn
 }
 
 
+function assertWikiActor({ actorId, projectId, isAdmin }: WikiRead["input"], canProduct: boolean) {
+  const actor = db.select({ status: users.accountStatus, enabled: users.knowledgeEnabled, admin: users.isAdmin })
+    .from(users).where(eq(users.id, actorId)).get();
+  if (actor?.status !== "active" || (isAdmin && !actor.admin)) throw new Error("Wiki access changed");
+  if ((canProduct || !projectId) && !actor.enabled && !actor.admin) throw new Error("Product Knowledge access denied");
+  if (projectId) {
+    // The pre-handler already mirrored ownership. Revalidation must not grant access.
+    const project = db.select({ owner: projects.userId }).from(projects).where(eq(projects.id, Number(projectId))).get();
+    if (!project || (!actor.admin && project.owner !== actorId)) throw new Error("Project access denied");
+  }
+}
+
 async function wikiRead(reply: FastifyReply, store: ReturnType<typeof getKnowledgeStore>, job: WikiRead) {
-  const [result] = await knowledgeRead(reply, store, job) as [WikiSnapshot];
-  // Permissions may change while waiting in the queue or building an outline.
-  const { actorId, projectId, isAdmin } = job.input;
-  if (projectId && !canReadProject(actorId, projectId)) throw new Error("Project access denied");
-  if (job.canProduct && !knowledgeUserEnabled(actorId)) throw new Error("Product Knowledge access denied");
-  if (isAdmin && !db.select({ admin: users.isAdmin }).from(users).where(eq(users.id, actorId)).get()?.admin)
-    throw new Error("Administrator access changed");
-  if (result.draftAccess && !store.db.prepare("SELECT 1 FROM knowledge_acl WHERE user_id=? AND can_read=1 LIMIT 1").get(actorId))
-    throw new Error("Wiki draft access changed");
-  if (result.catalogEpoch !== store.db.prepare("SELECT epoch FROM knowledge_wiki_catalog").pluck().get())
-    throw new Error("Wiki sources changed during the request. Refresh the page.");
-  return result;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const [result] = await knowledgeRead(reply, store, job) as [WikiSnapshot];
+    assertWikiActor(job.input, job.canProduct);
+    // A source update may change aggregate folder names and counts beyond
+    // the returned page window. Retry once, never classify catalog churn as a denial.
+    if (result.catalogEpoch === store.db.prepare("SELECT epoch FROM knowledge_wiki_catalog").pluck().get())
+      return result;
+  }
+  throw new WikiReadConflict("Wiki sources are changing. Refresh the page.");
 }
 
 function fullHealth(store: ReturnType<typeof getKnowledgeStore>, fts: number, vectors: number) {
@@ -2250,16 +2259,17 @@ export async function knowledgeRoutes(app: FastifyInstance) {
         solution: queryValue(query, "solution"), module: queryValue(query, "module"), search: queryValue(query, "search"),
         limit: parseBoundedInt(query.limit, 50, 1, 200), offset: parseBoundedInt(query.offset, 0, 0, 1_000_000),
       };
+      let hadDraftAccess = false;
       const result = await activeWikiService(store).list(input, async merge => {
         const snapshot = await wikiRead(reply, store, { kind: "list", input, canProduct, merge });
         if (!("local" in snapshot)) throw new Error("Invalid Wiki list result");
+        hadDraftAccess = snapshot.draftAccess;
         return snapshot;
       });
-      if (projectId && !canReadProject(request.user.id,projectId)) throw new Error("Project access denied");
-      if (!projectId && !knowledgeUserEnabled(request.user.id)) throw new Error("Product Knowledge access denied");
-      for (const item of result.items) assertCurrentWikiAccess(request.user.id,item.id,projectId,item);
+      assertWikiActor(input, canProduct);
+      assertWikiWindowAccess(store, input, canProduct, result.items, hadDraftAccess);
       return reply.send(result);
-    } catch (error) { return sendError(reply, error, 403); }
+    } catch (error) { return sendError(reply, error, error instanceof WikiReadConflict ? 409 : 403); }
   });
 
   const wikiOutline = (directory: boolean) => async (request: FastifyRequest, reply: FastifyReply) => {
@@ -2283,17 +2293,15 @@ export async function knowledgeRoutes(app: FastifyInstance) {
         ensureWikiDirectoryAssignments(store, { projectId, environment });
         result = await wikiRead(reply, store, job);
       }
-      if (!("navigation" in result) || !result.navigation) throw new Error("Wiki directory changed. Refresh the page.");
+      if (!("navigation" in result) || !result.navigation) throw new WikiReadConflict("Wiki directory changed. Refresh the page.");
       const { navigation } = result;
-      for (const page of navigation.pages) assertCurrentWikiAccess(request.user.id, page.id, projectId, page);
-      for (const article of navigation.articles ?? []) {
-        assertCurrentWikiAccess(request.user.id, article.id, projectId, article);
-        if (canProduct) attachWikiFigures(store, article);
-      }
+      const pages = navigation.articles ?? navigation.pages;
+      assertWikiWindowAccess(store, job.input, canProduct, pages, result.draftAccess);
+      if (canProduct) for (const article of navigation.articles ?? []) attachWikiFigures(store, article);
       return reply.send(directory ? {
         ...navigation, items: navigation.pages, directoryVersion: WIKI_DIRECTORY_TAXONOMY_VERSION, directory: navigation.nodes,
       } : navigation);
-    } catch (error) { return sendError(reply, error, 403); }
+    } catch (error) { return sendError(reply, error, error instanceof WikiReadConflict ? 409 : 403); }
   };
   app.get("/api/knowledge/wiki/navigation", { onRequest: [app.authenticate] }, wikiOutline(false));
   app.get("/api/knowledge/wiki/directory", { onRequest: [app.authenticate] }, wikiOutline(true));

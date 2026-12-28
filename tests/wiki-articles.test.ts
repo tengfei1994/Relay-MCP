@@ -108,9 +108,10 @@ test("Wiki coverage matches topic members before comparing draft sources", async
   spy.mock.restore();
   assert.ok(query);
   const plan = store.db.prepare("EXPLAIN QUERY PLAN " + query).all("[]") as { detail: string }[];
+  const current = plan.findIndex(row => /SEARCH r .*page_id=\? AND revision=\?/.test(row.detail));
   const draft = plan.findIndex(row => row.detail.includes("SEARCH old USING INDEX idx_wiki_article_topic"));
   const members = plan.findIndex(row => row.detail.includes("SCAN m VIRTUAL TABLE"));
-  assert.ok(members >= 0 && draft > members, JSON.stringify(plan));
+  assert.ok(current >= 0 && members > current && draft > members, JSON.stringify(plan));
 });
 
 test("raw IDs enqueue one article and paused work covers every alias", t => {

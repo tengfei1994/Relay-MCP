@@ -347,6 +347,27 @@ test("source-verified generated Wiki pages are discovered as drafts for reviewer
   assert.equal((store.db.prepare("SELECT COUNT(*) n FROM knowledge_audit WHERE action='wiki.discover'").get() as any).n, 1);
 }));
 
+test("cancelling a reviewer list during discovery stops the upstream read and leaves no draft", () => fixture(async ({ store, remote }) => {
+  document(store);
+  const controller = new AbortController();
+  remote.pages.set("concept/pump", { slug: "concept/pump", title: "Pump", content: "Guide", version: 1,
+    source_refs: ["external-doc-1|Source"], chunk_refs: ["chunk-doc-1"] });
+  let discoverySignal: AbortSignal | undefined;
+  const wiki = new EngineWikiService(store, { knowledgeBaseId: KB, request: async (method, path, body, signal) => {
+    const result = await remote.request(method, path, body);
+    if (path.endsWith("/pages/concept%2Fpump")) {
+      discoverySignal = signal;
+      controller.abort();
+    }
+    // A transport can still complete an in-flight response after cancellation.
+    return result;
+  } });
+  await assert.rejects(wiki.list({ actorId: 7, projectId: "p1", signal: controller.signal }), {name:"AbortError"});
+  assert.equal(discoverySignal, controller.signal);
+  assert.equal(store.db.prepare("SELECT COUNT(*) FROM knowledge_wiki_pages").pluck().get(), 0);
+  assert.equal(store.db.prepare("SELECT COUNT(*) FROM knowledge_audit WHERE action='wiki.discover'").pluck().get(), 0);
+}));
+
 test("generated Wiki discovery never adopts foreign, missing or unverified source pages", () => fixture(async ({ store, wiki, remote }) => {
   document(store, { id: "foreign", project: "p2" });
   document(store, { id: "unverified", verified: false });

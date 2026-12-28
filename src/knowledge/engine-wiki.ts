@@ -3,7 +3,7 @@ import { createTwoFilesPatch } from "diff";
 import { scanCandidateContent } from "./candidate-insight.js";
 import type { KnowledgeStore } from "./store.js";
 import { wikiSourceVisible, type WikiAccessSnapshot } from "./wiki-access.js";
-import type { WikiPage, WikiPageListQuery, WikiPageRevision, WikiPageStatus } from "./wiki.js";
+import type { WikiCitation, WikiPage, WikiPageListQuery, WikiPageRevision, WikiPageStatus } from "./wiki.js";
 import { canonicalWikiRow, isCanonicalWikiRow } from "./wiki-identity.js";
 
 /** Auth is owned by the managed engine; this callback must return the raw parsed JSON. */
@@ -17,6 +17,7 @@ export interface EngineWikiPage extends WikiPage { environment?: string; citatio
 export type EngineWikiPageSummary = Omit<EngineWikiPage, "body">;
 type Row = Record<string, unknown>;
 type Source = { row: Row; chunks: string[] };
+type ListSource = Source & { knownChunks: Set<string>; origin: string };
 type Scope = { projectId?: string; environment?: string; productVersion?: string; topicId?: string; solution?: string; module?: string };
 type PageInput = { actorId: number; isAdmin?: boolean; id: string; projectId?: string; environment?: string; signal?: AbortSignal };
 type ChangeInput = PageInput & { reason: string };
@@ -36,6 +37,10 @@ function strings(value: unknown): string[] {
 }
 function storedStrings(value: unknown): string[] {
   try { return strings(JSON.parse(String(value ?? "[]"))); } catch { throw new Error("Wiki reference mapping is invalid"); }
+}
+function citationOrigin(row: Row): string {
+  return JSON.stringify([row.external_document_id, row.title, row.source_path, row.raw_sha256,
+    row.normalized_content_sha256, row.product_version, row.topic_id]);
 }
 function version(value: unknown): number {
   if (!Number.isSafeInteger(value) || Number(value) < 1) throw new EngineWikiError("invalid_response", "Knowledge engine returned an invalid Wiki revision");
@@ -60,6 +65,9 @@ function reason(value: string): string {
 export class EngineWikiService {
   private readonly prefix: string;
   private readonly base: string;
+  // Keep the upstream binding with the hydrated citation through pagination
+  // without exposing engine identifiers in the response.
+  private readonly citationOrigins = new WeakMap<WikiCitation, string>();
   constructor(private readonly store: KnowledgeStore, private readonly options: EngineWikiOptions, private readonly clock: () => Date = () => new Date()) {
     if (!options.knowledgeBaseId.trim()) throw new Error("Managed Wiki knowledge base is required");
     this.prefix = "engine-wiki:" + createHash("sha256").update(options.knowledgeBaseId).digest("hex").slice(0, 16) + ":";
@@ -124,20 +132,21 @@ export class EngineWikiService {
     return String(canonical.id) === String(row.id) ? undefined : String(canonical.id);
   }
 
-  private sourceRows(refs: string[], external = false, loaded?: Map<string, Row>): Source[] {
+  private sourceRows(refs: string[], external = false, loaded?: Map<string, ListSource>): Source[] {
     return [...new Set(refs)].map(ref => {
       const identity = external ? ref.split("|", 1)[0] : ref;
-      const row = loaded ? loaded.get(identity) : this.store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE " + (external ? "external_document_id" : "id") + "=?").get(identity) as Row | undefined;
+      const cached = loaded?.get(identity);
+      const row = loaded ? cached?.row : this.store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE " + (external ? "external_document_id" : "id") + "=?").get(identity) as Row | undefined;
       if (!row || row.status !== "published" || !optional(row.upstream_verified_at) ||
           row.external_knowledge_base_id !== this.options.knowledgeBaseId ||
           (row.project_id != null && !optional(row.project_id)) || (row.environment != null && !optional(row.environment)) ||
           (!optional(row.project_id) && Boolean(optional(row.environment)))) {
         throw new WikiSourceError("Wiki source citation is unknown, unpublished or outside the authorized scope");
       }
-      return { row, chunks: storedStrings(row.external_chunk_ids_json) };
+      return cached ?? { row, chunks: storedStrings(row.external_chunk_ids_json) };
     });
   }
-  private sources(refs: string[], scope: Scope, external = false, loaded?: Map<string, Row>): Source[] {
+  private sources(refs: string[], scope: Scope, external = false, loaded?: Map<string, ListSource>): Source[] {
     return this.sourceRows(refs, external, loaded).map(source => {
       const sourceScope = this.scope(source.row);
       if ((!this.global(sourceScope) && (sourceScope.projectId !== scope.projectId || sourceScope.environment !== scope.environment)) ||
@@ -159,6 +168,7 @@ export class EngineWikiService {
     // Hydration has normalized all references to engine IDs. Resolve their
     // local or migrated permissions in one indexed query for the whole list.
     const rows = this.store.db.prepare(`SELECT w.id,w.status,w.upstream_verified_at,w.external_knowledge_base_id,
+      w.external_document_id,w.title,w.source_path,w.raw_sha256,w.normalized_content_sha256,
       w.project_id,w.environment,w.product_version,w.topic_id,w.solution,w.module,w.external_chunk_ids_json,c.classification,
       CASE WHEN d.id IS NULL THEN 'approved' ELSE d.lifecycle END AS lifecycle,
       CASE WHEN d.id IS NULL THEN w.project_id ELSE COALESCE(d.project_id,
@@ -172,15 +182,18 @@ export class EngineWikiService {
           WHERE m.document_id=w.id ORDER BY (m.status='published') DESC LIMIT 1))
       LEFT JOIN knowledge_product_classifications c ON c.document_id=COALESCE(d.id,w.id)
       WHERE w.id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)) as Row[];
-    const loaded = new Map(rows.map(row => [String(row.id), row]));
+    const loaded = new Map<string, ListSource>(rows.map(row => {
+      const chunks = storedStrings(row.external_chunk_ids_json);
+      return [String(row.id), { row, chunks, knownChunks: new Set(chunks), origin: citationOrigin(row) }];
+    }));
     for (const item of items) {
-      const citations = new Map(item.citations?.map(citation => [citation.documentId, citation.chunkIds]));
-      for (const { row, chunks } of this.sources(item.sourceRefs, item, false, loaded)) {
-        const retained = citations.get(String(row.id));
-        if (retained?.length) {
-          const known = new Set(chunks);
-          if (retained.some(id => !known.has(id))) throw new WikiSourceError("Wiki chunk citation changed");
-        }
+      for (const citation of item.citations ?? []) {
+        const source = loaded.get(citation.documentId);
+        if (!source || this.citationOrigins.get(citation) !== source.origin)
+          throw new WikiSourceError("Wiki source citation changed");
+        if (citation.chunkIds.some(id => !source.knownChunks.has(id))) throw new WikiSourceError("Wiki chunk citation changed");
+      }
+      for (const { row } of this.sources(item.sourceRefs, item, false, loaded)) {
         if (!wikiSourceVisible({ ...row, project_id: row.source_project_id }, item.projectId, canProduct))
           throw new WikiSourceError("Wiki source access changed");
       }
@@ -212,11 +225,15 @@ export class EngineWikiService {
       createdAt: String(row.created_at), updatedAt: optional(remote.updated_at) ?? String(row.updated_at),
       publishedAt: status === "published" ? optional(row.published_at) : undefined,
       deprecatedAt: optional(row.deprecated_at),
-      citations: [...byId.values()].map(({ row: source, chunks }) => ({
-        documentId: String(source.id), title: String(source.title), sourceLocator: optional(source.source_path),
-        sourceSha256: optional(source.raw_sha256) ?? optional(source.normalized_content_sha256),
-        productVersion: optional(source.product_version), topicId: optional(source.topic_id), chunkIds: chunks.filter(chunk => citedChunks.has(chunk)),
-      })),
+      citations: [...byId.values()].map(({ row: source, chunks }) => {
+        const citation = {
+          documentId: String(source.id), title: String(source.title), sourceLocator: optional(source.source_path),
+          sourceSha256: optional(source.raw_sha256) ?? optional(source.normalized_content_sha256),
+          productVersion: optional(source.product_version), topicId: optional(source.topic_id), chunkIds: chunks.filter(chunk => citedChunks.has(chunk)),
+        };
+        this.citationOrigins.set(citation, citationOrigin(source));
+        return citation;
+      }),
       ...(this.duplicateOf(row) ? { duplicateOf: this.duplicateOf(row) } : {}),
     };
   }
@@ -269,13 +286,15 @@ export class EngineWikiService {
   async adopt(input: Scope & { actorId: number; isAdmin?: boolean; slug: string; reason: string }): Promise<EngineWikiPage> {
     return this.adoptFromEngine(input, false);
   }
-  private async adoptFromEngine(input: Scope & { actorId: number; isAdmin?: boolean; slug: string; reason: string }, fromList: boolean): Promise<EngineWikiPage> {
+  private async adoptFromEngine(input: Scope & { actorId: number; isAdmin?: boolean; slug: string; reason: string; signal?: AbortSignal }, fromList: boolean): Promise<EngineWikiPage> {
+    input.signal?.throwIfAborted();
     this.assertReviewer(input.actorId, input.projectId, input.isAdmin);
     const changeReason = reason(input.reason), slug = input.slug?.trim();
     if (!slug || slug.length > 255 || /[\r\n]/.test(slug)) throw new Error("A valid upstream Wiki slug is required");
     const existing = this.store.db.prepare("SELECT id FROM knowledge_wiki_pages WHERE external_slug=? AND id LIKE ?").get(slug, this.prefix + "%") as Row | undefined;
-    if (existing) return this.get({ actorId: input.actorId, isAdmin: input.isAdmin, id: String(existing.id), projectId: input.projectId, environment: input.environment });
-    const remote = await this.request("GET", "/pages/" + encodeURIComponent(slug));
+    if (existing) return this.get({ actorId: input.actorId, isAdmin: input.isAdmin, id: String(existing.id), projectId: input.projectId, environment: input.environment, signal: input.signal });
+    const remote = await this.request("GET", "/pages/" + encodeURIComponent(slug), undefined, input.signal);
+    input.signal?.throwIfAborted();
     const refs = strings(remote.source_refs);
     if (!refs.length || refs.length > 100) throw new WikiSourceError("Generated Wiki requires bounded, verified source citations");
     this.assertReviewer(input.actorId, input.projectId, input.isAdmin);
@@ -307,6 +326,7 @@ export class EngineWikiService {
     const canonical = existingTopics.length ? canonicalWikiRow(existingTopics, row) : row;
     const duplicateOf = String(canonical.id) === id ? undefined : String(canonical.id);
     const page = this.hydrate(row, remote, input.actorId, input.isAdmin);
+    input.signal?.throwIfAborted();
     this.store.db.transaction(() => {
       const present = this.store.db.prepare("SELECT id FROM knowledge_wiki_pages WHERE id=?").get(id);
       if (present) return;
@@ -327,7 +347,7 @@ export class EngineWikiService {
     if (!duplicateOf) return page;
     const canonicalRow = this.store.db.prepare("SELECT * FROM knowledge_wiki_pages WHERE id=?").get(duplicateOf) as Row | undefined;
     if (!canonicalRow) throw new Error("Canonical Wiki page disappeared during adoption");
-    return this.hydrate(canonicalRow, await this.readRemote(canonicalRow), input.actorId, input.isAdmin);
+    return this.hydrate(canonicalRow, await this.readRemote(canonicalRow, input.signal), input.actorId, input.isAdmin);
   }
 
   async edit(input: ChangeInput & { title?: string; body?: string }): Promise<EngineWikiPage> {
@@ -477,6 +497,7 @@ export class EngineWikiService {
       const params = new URLSearchParams({ page: String(page), page_size: "100", sort_by: "updated_at", sort_order: "desc" });
       if (input.search?.trim()) params.set("query", input.search.trim());
       const result = await this.request("GET", "/pages?" + params, undefined, input.signal);
+      input.signal?.throwIfAborted();
       if (!this.canRead(input.actorId, input.projectId)) throw new Error("Knowledge access denied");
       if (!Array.isArray(result.pages) || !Number.isSafeInteger(result.total_pages) || Number(result.total_pages) < 0) throw new EngineWikiError("invalid_response", "Knowledge engine returned invalid Wiki pagination");
       for (const value of result.pages) {
@@ -485,7 +506,9 @@ export class EngineWikiService {
         if (!row && !input.visiblePageIds && !knownSlugs.has(String(remote.slug)) && this.reviewer(input.actorId, input.projectId, input.isAdmin)) {
           try {
             const discovered = await this.adoptFromEngine({ actorId: input.actorId, isAdmin: input.isAdmin, slug: String(remote.slug), projectId: input.projectId, environment: input.environment,
-              productVersion: input.productVersion, topicId: input.topicId, solution: input.solution, module: input.module, reason: "Discovered source-verified engine Wiki draft" }, true);
+              productVersion: input.productVersion, topicId: input.topicId, solution: input.solution, module: input.module,
+              signal: input.signal, reason: "Discovered source-verified engine Wiki draft" }, true);
+            input.signal?.throwIfAborted();
             row = this.load({ actorId: input.actorId, isAdmin: input.isAdmin, id: discovered.id, projectId: input.projectId, environment: input.environment });
             bySlug.set(String(remote.slug), row); knownSlugs.add(String(remote.slug));
           } catch (error) { if (error instanceof WikiSourceError) continue; throw error; }
@@ -500,6 +523,7 @@ export class EngineWikiService {
         if (total >= offset && items.length < limit) items.push(summary);
         total++;
       }
+      input.signal?.throwIfAborted();
       if (page >= Number(result.total_pages)) return { items, total, limit, offset };
     }
     throw new EngineWikiError("unavailable", "Wiki result set exceeds the safe pagination limit; narrow the search");

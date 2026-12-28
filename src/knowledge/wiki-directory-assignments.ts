@@ -269,7 +269,11 @@ function planChanges(store: KnowledgeStore, rows: Row[], current: WikiDirectoryA
   // v2 already recorded normalized source paths. Re-use them on upgrade so
   // the first reader doesn't have to traverse the full product graph again.
   const inputs = rows.map(row => {
-    const saved = previous.get(identityFor(row));
+    const identity = identityFor(row);
+    // Older project directories used the global topic key for both scopes.
+    // Only the matching page can inherit the normalized path below.
+    const saved = previous.get(identity) ?? (identity.startsWith("project-topic:")
+      ? previous.get(identity.slice("project-".length)) : undefined);
     if (!saved?.rawPath || saved.taxonomyVersion < 2 || saved.pageId !== row.id || changed.has(String(row.topic_group_id))) return row;
     return { ...row, directory_path: saved.rawPath };
   });

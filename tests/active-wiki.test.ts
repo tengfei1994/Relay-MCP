@@ -96,9 +96,15 @@ test("engine validation enforces live draft grants and batches source permission
     SELECT 'doc'||n,'ext'||n,'fixture','Source','hash','1','published','key'||n,'now','now','now' FROM seq;
     INSERT INTO knowledge_product_classifications(document_id,classification,updated_at)
       SELECT id,'product','now' FROM knowledge_weknora_documents;`);
-  const pages = Array.from({length:250}, (_,i) => page("engine-wiki:"+i,{sourceRefs:["doc"+(i+1)]}));
+  const chunks = JSON.stringify(Array.from({length:1000}, (_,i) => "shared-chunk-" + i));
+  store.db.prepare("UPDATE knowledge_weknora_documents SET external_chunk_ids_json=? WHERE id='doc1'").run(chunks);
+  const pages = Array.from({length:250}, (_,i) => page("engine-wiki:"+i,{sourceRefs:["doc1","doc"+(i+1)]}));
   const spy = t.mock.method(store.db, "prepare");
-  engine.assertListSources(pages, true, reader);
+  const parse = t.mock.method(JSON, "parse");
+  try {
+    engine.assertListSources(pages, true, reader);
+    assert.equal(parse.mock.calls.filter(call => call.arguments[0] === chunks).length, 1);
+  } finally { parse.mock.restore(); }
   assert.equal(spy.mock.callCount(), 1);
   store.db.exec("UPDATE knowledge_product_classifications SET classification='pending' WHERE document_id='doc250'");
   assert.throws(() => engine.assertListSources(pages, true, reader), /source access changed/);

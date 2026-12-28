@@ -1,10 +1,11 @@
 import type { KnowledgeStore } from "./store.js";
 import { canonicalWikiRows } from "./wiki-identity.js";
-import { buildWikiDirectoryPaths } from "./wiki-directory.js";
+import { buildWikiDirectoryPaths, sourceHierarchyPrefix } from "./wiki-directory.js";
+import { apiTopic, apiTopicPath, guidePath, referencePath } from "./wiki-api-topic.js";
 import { readingPaths } from "./wiki-topics.js";
 import { WikiReadConflict, wikiReadEpoch } from "./wiki-access.js";
 
-export const WIKI_DIRECTORY_TAXONOMY_VERSION = 3;
+export const WIKI_DIRECTORY_TAXONOMY_VERSION = 4;
 
 export interface WikiDirectoryScope {
   projectId?: string;
@@ -19,6 +20,7 @@ export interface WikiDirectoryCandidate {
   rawPath?: string;
   solution?: string;
   module?: string;
+  apiPath?: string[];
 }
 
 export interface WikiDirectoryAssignment {
@@ -131,6 +133,30 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     })));
     rebuild.forEach((index, pathIndex) => { base[index].rawPath = paths[pathIndex]; });
   }
+  // Resolve legacy drafts through their cited sources, even if a model
+  // translated the title. Use covering indexes, never the document bodies.
+  const refs = new Set(base.flatMap(item => item.sourceRefs));
+  const apiPaths = new Map<string, string[]>();
+  if (refs.size) {
+    const documents = store.db.prepare(`SELECT p.id,p.document_family_id AS family,p.language,p.source_path AS path,
+        d.title,d.solution,d.project_name_snapshot AS product
+      FROM json_each(?) j
+      CROSS JOIN knowledge_product_documents p INDEXED BY idx_wiki_source_products ON p.id=j.value
+      CROSS JOIN knowledge_documents d INDEXED BY idx_wiki_source_documents ON d.id=p.id
+      WHERE d.kind='product_document' AND d.lifecycle IN ('approved','verified') AND p.document_family_id LIKE 'help:%~%'`)
+      .iterate(JSON.stringify([...refs])) as Iterable<Record<string, string>>;
+    for (const doc of documents) {
+      const owner = apiTopic(doc.family, doc.title);
+      if (!owner) continue;
+      const product = sourceHierarchyPrefix(doc.path, doc.solution)?.[0] || doc.product || doc.solution || "";
+      const path = apiTopicPath(owner, doc.language, product);
+      if (path.every(label => !/[\\/]/.test(label))) apiPaths.set(doc.id, path);
+    }
+  }
+  function sharedApiPath(refs: string[]) {
+    const path = apiPaths.get(refs[0]);
+    return path && refs.every(ref => apiPaths.get(ref)?.join("/") === path.join("/")) ? path : undefined;
+  }
   return base.map((item) => ({
     identityKey: item.identityKey,
     pageId: item.pageId,
@@ -139,6 +165,7 @@ function candidatesFromRows(store: KnowledgeStore, rows: Row[], rebuildSourcePat
     rawPath: item.rawPath,
     solution: item.solution,
     module: item.module,
+    apiPath: sharedApiPath(item.sourceRefs),
   }));
 }
 
@@ -154,10 +181,24 @@ export function classifyWikiDirectory(candidates: WikiDirectoryCandidate[], taxo
       : [candidate.solution, candidate.module].map(cleanLabel).filter((item): item is string => Boolean(item));
     return { raw, base, title: candidate.title };
   });
-  const paths = readingPaths(prepared);
+  const paths = readingPaths(prepared.map((item,i) => candidates[i].apiPath ? {base:[], title:""} : item));
+  const categories = new Map<string, Set<string>>();
+  const guides = paths.map(path => {
+    const guide = guidePath(path);
+    if (guide !== path) {
+      const areas = categories.get(guide[1]) ?? new Set<string>();
+      areas.add(path[1]);
+      categories.set(guide[1], areas);
+    }
+    return guide;
+  });
   return new Map(candidates.map((candidate, index) => {
     const { raw, base } = prepared[index];
-    const displayPath = paths[index];
+    const guide = guides[index];
+    const productPage = paths[index].length === 1 && base.length > 0;
+    const selected = (categories.get(guide[1])?.size ?? 0) > 1 ? guide : paths[index];
+    const displayPath = candidate.apiPath ?? (productPage && /^samplemanager$/i.test(selected[0]) && categories.size >= 3
+      ? [...selected, "Product guides"] : referencePath(selected, candidate.title));
     const context = base.filter(part => !displayPath.some(label => normalized(label) === normalized(part)));
     return [candidate.identityKey, {
       scopeProjectId: "",
@@ -168,7 +209,7 @@ export function classifyWikiDirectory(candidates: WikiDirectoryCandidate[], taxo
       displayPath,
       directoryContext: context.join(" / ") || undefined,
       rawPath: raw.join("/"),
-      classificationSource: !displayPath.length ? "article" : displayPath.length === 1 && base.length ? "product" : "reading_topic",
+      classificationSource: candidate.apiPath ? "api_topic" : !displayPath.length ? "article" : productPage ? "product" : "reading_topic",
       taxonomyVersion,
     }];
   }));

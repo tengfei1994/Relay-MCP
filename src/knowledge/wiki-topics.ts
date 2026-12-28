@@ -1,6 +1,6 @@
 // Source paths retain the help system, headings and API member names. Only a
 // product, area and shared subject belong in the reading outline.
-const wrappers = /^(?:dev|user|admin|ds[ _-]html5|content|topic families|other topics|unassigned|properties|methods|events|members|constructors|overview|reference|属性|方法|事件|概述)$/i;
+const wrappers = /^(?:dev|user|admin|ds[ _-]html5|content|topic families|other topics|unassigned|properties|methods|events|members|constructors|overview|reference|SampleManager LIMS Documentation|属性|方法|事件|概述)$/i;
 
 function key(label: string): string {
   return label.normalize("NFKC").toLowerCase().replace(/[\s_-]+/g, "");
@@ -79,6 +79,9 @@ export function readingPaths(items: { base: string[]; title: string }[]): string
 }
 
 export function readingOrder(title: string, topic: string): number {
+  if (/\b(?:class|interface|structure|enumeration)$/i.test(title)) return 0;
+  if (/\b(?:class|interface|structure) members$|\bconstructor\b/i.test(title)) return 1;
+  if (/\b(?:class|interface|structure) (?:properties|methods|fields|events)$/i.test(title)) return 2;
   if (key(title) === key(topic) || /(?:\boverview\b|\bintroduction\b|^about |概述|简介)/i.test(title)) return 0;
   if (/(?:getting started|quick start|prerequisites|入门|准备工作)/i.test(title)) return 1;
   if (/(?:\b(?:property|properties|method|event|reference|members?)\b|属性|方法|参考)/i.test(title)) return 3;

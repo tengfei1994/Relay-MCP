@@ -121,6 +121,7 @@ Common sections may contain only claims supported by every represented product v
 Version sections must cite chunks from exactly that product version. Difference sections must cite the versions being compared.
 Write for a person learning this topic. Open with what it is, why it matters and when to use it, wherever supported.
 Group related facts into a few descriptive sections. Keep individual fields, options and API members together in compact tables.
+${plan.apiType ? `This reference covers the declaring type ${JSON.stringify(plan.apiType)}. Use the supplied topic title. Start with its purpose. Group supported members by function, with separate compact Markdown tables for properties, methods and events. Preserve exact names, signatures, types and version restrictions. Combine overloads where possible. Cite every member family and retain examples and useful screenshots.` : ""}
 Use numbered steps for procedures and explain the expected result. Keep exact identifiers and meaningful examples.
 Avoid repeating the title, boilerplate headings and identical explanations across versions. State conflicts explicitly.
 Select only chunks that support each section, including relevant illustrated steps. Do not emit image URLs or Markdown images.
@@ -279,7 +280,7 @@ export class WikiGenerationService {
         layout.set(key, place(body, chunkRefs, array(candidate.figures)));
         sections.push({ key, kind, productVersion: kind === "version" ? productVersion : undefined, title: text(candidate.title) ?? (kind === "common" ? "Common" : kind === "difference" ? "Differences" : productVersion ?? "Version"), body, sortOrder: index, citations });
       }
-      const title = text(parsed.title) ?? subject.title;
+      const title = plan.apiType ? subject.title : text(parsed.title) ?? subject.title;
       const render = sections.map(section => `## ${section.title}\n\n${section.body}`).join("\n\n");
       const pageBody = `# ${title}\n\n${render}`.trim();
       const sourceRefs = [...new Set(sections.flatMap(section => section.citations.map(citation => citation.documentId)))];
@@ -356,8 +357,7 @@ export function listWikiTopicGenerationStatuses(store: KnowledgeStore, input: { 
     const status = row.control_state === "paused" ? "paused" : String(row.status) === "running" ? "running" : "queued";
     const triggerKind = row.trigger_kind === "manual" || row.trigger_kind === "automatic" ? row.trigger_kind : undefined;
     const topicGroupIds = Array.isArray(payload.topicGroupIds) ? payload.topicGroupIds.map(value => String(value)).filter(Boolean) : [];
-    for (const id of topicGroupIds) {
-      const topicGroupId = catalog.byId.get(id)?.topicGroupId ?? id;
+    for (const topicGroupId of topicGroupIds.flatMap(catalog.resolveIds)) {
       if (!active.has(topicGroupId)) active.set(topicGroupId, { jobId: String(row.id), status, ...(triggerKind ? { triggerKind } : {}), ...(row.updated_at ? { updatedAt: String(row.updated_at) } : {}) });
     }
   }

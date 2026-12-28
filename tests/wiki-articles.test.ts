@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createKnowledgeStore } from "../src/knowledge/store.js";
 import { WikiService } from "../src/knowledge/wiki.js";
+import { wikiCatalog } from "../src/knowledge/wiki-plans.js";
+import { ensureWikiDirectoryAssignments } from "../src/knowledge/wiki-directory-assignments.js";
 import { WikiGenerationService, listWikiTopicGenerationStatuses as statuses } from "../src/knowledge/wiki-generation.js";
 import { enqueueWikiGenerationDetailed, ensureWikiGeneration } from "../src/knowledge/ingest-worker.js";
 import type { ManagedProviderHandle } from "../src/knowledge/provider-registry.js";
@@ -32,6 +34,91 @@ function fixture(t: TestContext) {
     } } as ManagedProviderHandle).generate({ topicGroupId: "topic-" + id });
   return { store, wiki, add, generate };
 }
+
+test("Help IDs organize existing drafts into a reader and synthesize one reference per exact declaring type", async t => {
+  const {store,wiki,add,generate} = fixture(t);
+  const type = "Thermo.SampleManager.ObjectModel";
+  const entries = [
+    ["a","Sample Class","Sample"], ["b","Sample Class Methods","Sample_methods"],
+    ["c","Name Property (Sample)","Sample~Name"], ["d","Get(Int32) Method","Sample~Get(System.Int32)"],
+    ["e","Sample Constructor(String)","Sample~_ctor(String)"], ["f","Updated Event (Sample)","Sample~Updated"],
+    ["g","Name Property (Batch)","Batch~Name"], ["h","Name Property (Sample)","Other.Sample~Name"],
+  ];
+  const update = store.db.prepare("UPDATE knowledge_product_documents SET document_family_id=? WHERE id=?");
+  const old = [];
+  for (const [id,title,signature] of entries) {
+    add(id,title);
+    update.run("help:" + type + "~" + type + "." + signature,id);
+    old.push(wiki.upsertGenerated({ topicGroupId:"topic-"+id, pageKey:"legacy/"+id, title:id==="d" ? "Find a record" : title,
+      body:"Read "+id, sourceRefs:[id], supportedVersions:["21.3"],fingerprint:id,
+      sections:[{key:"common",title:"Usage",kind:"common",body:"Read "+id,sortOrder:0,
+        citations:[{documentId:id,chunkIds:[id+":chunk:0"]}]}] }));
+  }
+  // The directory upgrade works without calling the provider, including
+  // old machine titles which no longer contain a type identifier.
+  store.db.prepare("UPDATE knowledge_wiki_directory_assignments SET taxonomy_version=3").run();
+  assert.ok(ensureWikiDirectoryAssignments(store).written);
+  const path = "SampleManager/API reference/ObjectModel/Sample";
+  const topic = wiki.listNavigation({...admin,path,readTopic:true});
+  assert.equal(topic.descendantTotal,6);
+  assert.equal(topic.readingCount,1);
+  assert.equal(wiki.listNavigation(admin).readingCount,3);
+  assert.equal(topic.articles?.[0].title,"Sample Class");
+  assert.ok(topic.articles?.some(p=>p.title==="Find a record"));
+  assert.equal(wiki.listNavigation({...admin,search:"Find a record"}).total,1);
+  assert.equal(wikiCatalog(store,{}).plans.length,3);
+  const ids=entries.slice(0,6).map(e=>e[0]);
+  const article = await generate("d",ids,"Misleading",prompt=>{
+    assert.match(prompt,/Thermo.SampleManager.ObjectModel.Sample/);
+    assert.match(prompt,/compact Markdown tables/);
+  });
+  assert.equal(article.title,"Sample");
+  assert.equal(wiki.listNavigation(admin).descendantTotal,3);
+  assert.equal(wiki.listNavigation({...admin,path}).pages[0].id,article.pageId);
+  assert.equal(wiki.get({...admin,id:old[0].id}).title,"Sample Class");
+  assert.equal(wiki.listNavigation({...admin,visiblePageIds:old.map(page=>page.id)}).descendantTotal,8);
+  assert.equal((await generate("a",ids)).skipped,"unchanged");
+});
+
+test("a legacy job alias splits by declaring type, never across access boundaries", t => {
+  const {store,add}=fixture(t);
+  add("a","Name Property");
+  add("b","Name Property");
+  store.db.exec(`UPDATE knowledge_product_documents SET topic_group_id='shared',
+    document_family_id='help:Company~Company.'||id||'~Name'`);
+  store.db.exec(`INSERT INTO knowledge_ingest_jobs(id,kind,payload_json,status,control_state,available_at,created_at,updated_at)
+    VALUES('legacy','wiki_generation','{"topicGroupIds":["shared"],"cursor":0}','queued','paused','now','now','now')`);
+  const catalog=wikiCatalog(store,{});
+  assert.equal(catalog.resolveIds("shared").length,2);
+  assert.equal(statuses(store).filter(topic=>topic.generationStatus==="paused").length,2);
+  assert.equal(enqueueWikiGenerationDetailed(store,{topicGroupIds:catalog.resolveIds("shared")}).coveredByJobId,"legacy");
+  store.db.prepare("UPDATE knowledge_product_documents SET language='zh' WHERE id='b'").run();
+  const mixed=wikiCatalog(store,{});
+  assert.equal(mixed.byId.has("shared"),false);
+  assert.deepEqual(mixed.resolveIds("shared"),["shared"]);
+});
+
+test("large API references preserve every member and keep language, module, assembly and scope separate", t=>{
+  const {store,add}=fixture(t);
+  const put=(id:string,assembly:string,area="FormDesigner",lang="en",project?:string)=>{
+    add(id,"Run Method",area,lang,project);
+    store.db.prepare("UPDATE knowledge_product_documents SET document_family_id=? WHERE id=?")
+      .run("help:"+assembly+"~Company.Tools.Box~Run("+id+")",id);
+  };
+  for(let i=0;i<85;i++) put("item"+i,"Company.Tools");
+  put("alternate","Other.Tools");
+  put("cn","Company.Tools","FormDesigner","zh");
+  put("module","Company.Tools","Reports");
+  put("private","Company.Tools","FormDesigner","en","p1");
+  const {plans,byId}=wikiCatalog(store,{});
+  assert.equal(plans.length,6);
+  assert.equal(new Set(plans.flatMap(p=>p.memberTopics)).size,88);
+  assert.ok(plans.every(p=>p.sources.length<=40));
+  assert.equal(wikiCatalog(store,{projectId:"p1"}).plans.length,7);
+  for(let i=0;i<85;i++)assert.equal(byId.get("topic-item"+i)?.apiType,"Company.Tools.Box");
+  assert.notEqual(byId.get("topic-alternate"),byId.get("topic-item1"));
+  assert.equal(byId.has("topic-private"),false);
+});
 
 test("groups related English, Chinese and API families within product area, language and visibility", t => {
   const { add, store } = fixture(t);

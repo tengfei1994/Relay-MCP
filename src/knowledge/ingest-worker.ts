@@ -126,8 +126,7 @@ function wikiJobScopeMatches(payload: Record<string, unknown>, input: { projectI
  */
 export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { topicGroupIds?: string[]; projectId?: string; environment?: string; triggerId?: string; triggerKind?: "manual" | "automatic" }): WikiGenerationEnqueueResult {
   const catalog = wikiCatalog(store, input);
-  const canonical = (id: string) => catalog.byId.get(id)?.topicGroupId ?? id;
-  const requested = [...new Set(input.topicGroupIds?.map(canonical) ?? catalog.plans.map(plan => plan.topicGroupId))].sort();
+  const requested = [...new Set(input.topicGroupIds?.flatMap(catalog.resolveIds) ?? catalog.plans.map(plan => plan.topicGroupId))].sort();
   if (!requested.length) return { queuedTopicGroupIds: [], skippedTopicGroupIds: [] };
   const triggerId = input.triggerId ?? randomUUID();
   const triggerKind = input.triggerKind ?? (triggerId.startsWith("manual-") ? "manual" : "automatic");
@@ -138,7 +137,7 @@ export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { to
       const payload = parseJobJson(row.payload_json);
       if (!wikiJobScopeMatches(payload, input)) continue;
       const ids = Array.isArray(payload.topicGroupIds) ? payload.topicGroupIds.map(value => String(value)).filter(Boolean) : [];
-      for (const topicGroupId of ids.map(canonical)) if (!coveredBy.has(topicGroupId)) coveredBy.set(topicGroupId, String(row.id));
+      for (const topicGroupId of ids.flatMap(catalog.resolveIds)) if (!coveredBy.has(topicGroupId)) coveredBy.set(topicGroupId, String(row.id));
     }
     const pending = requested.filter(topicGroupId => !coveredBy.has(topicGroupId));
     const skipped = requested.filter(topicGroupId => coveredBy.has(topicGroupId));
@@ -292,7 +291,10 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         return ingestJobSnapshot(store, id);
       }
       const generated: unknown[] = [], failures: Array<{ topicGroupId: string; error: string }> = [];
-      for (const topicGroupId of batch) {
+      // Advance the stored cursor in original job units even if legacy
+      // members now resolve to the same article or several distinct types.
+      const catalog = wikiCatalog(store,payload);
+      for (const topicGroupId of new Set(batch.flatMap(catalog.resolveIds))) {
         assertOwner();
         try {
           const result = await new WikiGenerationService(store).generate({ topicGroupId, projectId: payload.projectId, environment: payload.environment, assertOwner });

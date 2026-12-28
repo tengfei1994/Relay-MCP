@@ -43,7 +43,7 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
     INSERT INTO knowledge_wiki_pages(id,page_key,title,body,topic_group_id,source_refs_json,created_by,created_at,updated_at,generation_status)
       SELECT 'p'||n,'page/'||n,'Page '||n,'Example','t'||n,json_array('doc'||n),0,'now','now','succeeded' FROM fixture;
     INSERT INTO knowledge_wiki_directory_assignments(identity_key,page_id,topic_group_id,display_path,taxonomy_version,created_at,updated_at)
-      SELECT 'topic:t'||n,'p'||n,'t'||n,'Guides/Group '||(n%20),3,'now','now' FROM fixture;
+      SELECT 'topic:t'||n,'p'||n,'t'||n,'Guides/Group '||(n%20),4,'now','now' FROM fixture;
     INSERT INTO knowledge_wiki_sections(id,page_id,section_key,section_kind,title,body,created_at,updated_at)
       SELECT 's'||n,'p'||n,'use','common','Use','Example','now','now' FROM fixture;
     INSERT INTO knowledge_wiki_section_citations(id,section_id,document_id,created_at)
@@ -215,7 +215,7 @@ test("leaving Wiki mid-load cancels work without blocking a concurrent health ch
     spy.mock.resetCalls();
     let checks = 0;
     onSnapshot = () => {
-      if (++checks === 2) store.db.exec("UPDATE knowledge_wiki_directory_assignments SET taxonomy_version=3,display_path='New path' WHERE page_id='p24'");
+      if (++checks === 2) store.db.exec("UPDATE knowledge_wiki_directory_assignments SET taxonomy_version=4,display_path='New path' WHERE page_id='p24'");
     };
     const result = await (await fetch(outline + "?search=Page%2024", { headers })).json() as any;
     assert.equal(result.pages[0].directoryPath, "New path");

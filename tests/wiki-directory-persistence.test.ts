@@ -42,6 +42,16 @@ test("reading paths group equivalent guide layouts, localized actions and compon
   assert.deepEqual(paths[7], ["SampleManager"]);
 });
 
+test("related guide areas share one business category without adding a single-child wrapper", () => {
+  const entries = ["Sample","Batch","Instrument"].flatMap(area=>["Overview","Setup"].map(action=>({
+    identityKey: area+action,pageId:area+action,title:area+" "+action,rawPath:"SampleManager/User/"+area+"/"+area+" "+action,
+  })));
+  const result = classifyWikiDirectory(entries);
+  assert.deepEqual(result.get("SampleOverview")?.displayPath,["SampleManager","Sample management","Sample"]);
+  assert.deepEqual(result.get("BatchSetup")?.displayPath,["SampleManager","Sample management","Batch"]);
+  assert.deepEqual(result.get("InstrumentSetup")?.displayPath,["SampleManager","Instrument"]);
+});
+
 test("upgrade compacts a populated v2 directory, pages topics in reading order and retains individual article identities", t => {
   const root = mkdtempSync(join(tmpdir(), "relay-wiki-reader-"));
   const store = createKnowledgeStore({ dbPath: join(root, "knowledge.db") });
@@ -108,7 +118,7 @@ test("directory backfill replaces legacy raw paths with the normalized source hi
     const assignment = listWikiDirectoryAssignments(store, {}).find((item) => item.pageId === "aqc-page");
     assert.deepEqual(assignment?.displayPath, []);
     assert.equal(assignment?.rawPath, "SampleManager/Dev/Form Designer/AqcChart/AqcChartParameters/Properties/AqcChartParameters Property");
-    assert.equal(assignment?.taxonomyVersion, 3);
+  assert.equal(assignment?.taxonomyVersion, 4);
   } finally {
     store.close();
     cleanup(root);

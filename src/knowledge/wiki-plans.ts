@@ -3,6 +3,7 @@ import type { KnowledgeStore } from "./store.js";
 import { IMAGE_DESCRIPTION_VERSION } from "./product-images.js";
 import { sourceHierarchyPrefix } from "./wiki-directory.js";
 import { readingOrder, sourceArea, titleSubject, topicKey } from "./wiki-topics.js";
+import { apiTopic, type ApiTopic } from "./wiki-api-topic.js";
 
 export interface WikiScope { projectId?: string; environment?: string; includePublic?: boolean }
 export interface ArticleSource {
@@ -12,14 +13,16 @@ export interface ArticleSource {
 }
 export interface ArticlePlan {
   topicGroupId: string; title: string; memberTopics: string[]; sources: ArticleSource[];
+  apiType?: string;
 }
 interface Catalog {
   key: string; plans: ArticlePlan[]; byId: Map<string, ArticlePlan>;
+  resolveIds: (id: string) => string[];
 }
 const catalogs = new WeakMap<KnowledgeStore, Catalog>();
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-function subjectContext(row: ArticleSource) {
+function subjectContext(row: ArticleSource, api?: ApiTopic) {
   const [product, ...areas] = sourceHierarchyPrefix(row.sourcePath, row.solution ?? undefined) ??
     ["", ...row.sourcePath.split(/[\\/]+/).slice(0,-1).filter(area => !/^v?\d+(?:\.\d+)+(?:[-_ ]+docs?)?$/i.test(area))];
   const labels = sourceArea(areas);
@@ -35,7 +38,34 @@ function subjectContext(row: ArticleSource) {
   // Avoid synthesising unrelated pages with headings like "Overview".
   const specific = subject.length >= 2 && !/^(overview|properties|settings|configuration|introduction|guide|reference|examples?|概述|设置|属性|示例)$/i.test(subject);
   const namespace = row.title.match(/^(\S+)\.[^\s.]+\.[^\s.]+\s+(?:method|property|event)\b/i)?.[1];
+  if (api) return { subject: api.name, key: digest([context, labels.map(topicKey), "api", api.assembly, api.type]) };
   return { subject, key: digest([context, area, namespace, specific ? topicKey(subject) : [row.member]]) };
+}
+
+interface Family { sources: ArticleSource[]; api?: ApiTopic }
+
+// Keep all editions of a family together. Oversized types are still one
+// reading topic, with bounded chapters for the generator's citation budget.
+function chapters(families: Family[], key: string) {
+  const api = families[0].api;
+  const size = (items: Family[]) => items.reduce((n, item) => n + item.sources.length, 0);
+  if (!api || size(families) <= 40) return [{ key, families, chapter: "" }];
+  const kinds = new Map<string, Family[]>();
+  for (const family of families) {
+    const kind = family.api!.kind;
+    if (!kinds.has(kind)) kinds.set(kind, []);
+    kinds.get(kind)!.push(family);
+  }
+  return [...kinds].flatMap(([kind, items]) => {
+    const batches: Family[][] = [[]];
+    for (const family of items.sort((a, b) => a.sources[0].member.localeCompare(b.sources[0].member))) {
+      if (batches.at(-1)!.length && size(batches.at(-1)!) + family.sources.length > 40) batches.push([]);
+      batches.at(-1)!.push(family);
+    }
+    return batches.map((batch, i) => ({
+      key: digest([key, kind, i]), families: batch, chapter: kind + (batches.length > 1 ? " " + (i + 1) : ""),
+    }));
+  });
 }
 
 /** Keep editions of a source family together. Merge families only on an
@@ -46,7 +76,7 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
   const cached = catalogs.get(store);
   if (cached?.key === key) return cached;
   const rows = store.db.prepare(`
-    SELECT d.id,d.title,d.solution,d.module,d.project_name_snapshot AS product,
+    SELECT d.id,d.title,d.solution,d.module,d.project_name_snapshot AS product,p.document_family_id AS familyId,
       COALESCE(NULLIF(p.topic_group_id,''),(SELECT b.topic_id FROM knowledge_product_document_bindings b
         WHERE b.document_id=p.id AND b.status='active'),'family:' || p.document_family_id) AS member,
       p.version,p.language,p.source_path AS sourcePath,p.source_sha256 AS sourceSha256,
@@ -61,37 +91,57 @@ export function wikiCatalog(store: KnowledgeStore, scope: WikiScope): Catalog {
         (SELECT s.source_project_id FROM knowledge_scope_bindings s WHERE s.document_id=d.id
         AND s.source_project_id IS NOT NULL ORDER BY s.updated_at DESC LIMIT 1))=? AND d.environment IS ?))
     ORDER BY p.version,d.title,d.id
-  `).all(scope.includePublic === false ? 0 : 1, scope.projectId ?? null, scope.environment ?? null) as ArticleSource[];
-  const families = new Map<string, ArticleSource[]>();
+  `).all(scope.includePublic === false ? 0 : 1, scope.projectId ?? null, scope.environment ?? null) as (ArticleSource & {familyId:string})[];
+  const families = new Map<string, Family>();
   const contexts = new Map<string, Set<string>>();
-  for (const row of rows) {
-    const context = JSON.stringify([row.publicSource, row.language, row.product, row.solution, row.module]);
+  const legacyContexts = new Map<string, string | null>();
+  for (const {familyId, ...row} of rows) {
+    const api = apiTopic(familyId, row.title);
+    const boundary = JSON.stringify([row.publicSource, row.language, row.product, row.solution, row.module]);
+    const context = JSON.stringify([boundary, api?.assembly, api?.type]);
+    if (!legacyContexts.has(row.member)) legacyContexts.set(row.member, boundary);
+    else if (legacyContexts.get(row.member) !== boundary) legacyContexts.set(row.member, null);
     const id = JSON.stringify([row.member, context]);
-    if (!families.has(id)) families.set(id, []);
-    families.get(id)!.push(row);
+    if (!families.has(id)) families.set(id, { sources: [], api });
+    const family = families.get(id)!;
+    family.sources.push(row);
     if (!contexts.has(row.member)) contexts.set(row.member, new Set());
     contexts.get(row.member)!.add(context);
   }
-  const subjects = new Map<string, ArticleSource[]>();
+  const subjects = new Map<string, Family[]>();
   for (const family of families.values()) {
-    const { key } = subjectContext(family[0]);
+    const { key } = subjectContext(family.sources[0], family.api);
     if (!subjects.has(key)) subjects.set(key, []);
-    subjects.get(key)!.push(...family);
+    subjects.get(key)!.push(family);
   }
   const plans: ArticlePlan[] = [], byId = new Map<string, ArticlePlan>();
-  for (const [key, sources] of subjects) {
+  const split = new Map<string, string[]>();
+  for (const [subjectKey, group] of subjects) for (const { key, families: parts, chapter } of chapters(group, subjectKey)) {
+    const sources = parts.flatMap(part => part.sources);
+    const api = parts[0].api;
     const memberTopics = [...new Set(sources.map(row => row.member))].sort();
     const single = memberTopics.length === 1 && contexts.get(memberTopics[0])!.size === 1;
     const topicGroupId = single ? memberTopics[0] : "synthesis:" + key.slice(0, 32);
     const lead = sources.reduce((a, b) => readingOrder(b.title, titleSubject(b.title)) < readingOrder(a.title, titleSubject(a.title)) ? b : a);
-    const title = single ? lead.title : subjectContext(lead).subject || lead.title;
-    const plan = { topicGroupId, title, memberTopics, sources };
+    const title = api && (!single || chapter) ? api.name + (chapter ? " — " + chapter : "")
+      : single ? lead.title : subjectContext(lead).subject || lead.title;
+    const plan = { topicGroupId, title, memberTopics, sources, ...(api ? { apiType: api.type } : {}) };
     plans.push(plan);
     byId.set(topicGroupId, plan);
-    for (const member of memberTopics) if (contexts.get(member)!.size === 1) byId.set(member, plan);
+    for (const member of memberTopics) {
+      if (contexts.get(member)!.size === 1) byId.set(member, plan);
+      // A queued pre-upgrade family can contain different declaring types.
+      // Expand it only within its original, unambiguous access boundary.
+      else if (legacyContexts.get(member)) {
+        const ids = split.get(member) ?? [];
+        ids.push(topicGroupId);
+        split.set(member, ids);
+      }
+    }
   }
   plans.sort((a,b) => a.title.localeCompare(b.title) || a.topicGroupId.localeCompare(b.topicGroupId));
-  const catalog = { key, plans, byId };
+  const resolveIds = (id: string) => split.get(id) ?? [byId.get(id)?.topicGroupId ?? id];
+  const catalog = { key, plans, byId, resolveIds };
   // A transaction can roll back the epoch along with its source changes.
   if (!store.db.inTransaction) catalogs.set(store, catalog);
   return catalog;
@@ -128,7 +178,8 @@ export function articleManifest(store: KnowledgeStore) {
       imageCount += images.length;
       return [source, chunks.all(source.id), images];
     });
-    return { fingerprint: digest(["illustrated-article-v1", plan.topicGroupId, sources]), imageCount };
+    const format = plan.apiType ? ["api-reference-v1",plan.apiType,plan.title] : "illustrated-article-v1";
+    return { fingerprint: digest([format, plan.topicGroupId, sources]), imageCount };
   };
 }
 

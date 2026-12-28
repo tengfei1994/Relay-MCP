@@ -99,9 +99,9 @@ async function request<T>(
   return res.json();
 }
 
-async function requestBlob(path: string): Promise<Blob> {
+async function requestBlob(path: string, signal?: AbortSignal): Promise<Blob> {
   const token = getToken();
-  const res = await fetch(`${BASE}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : undefined });
+  const res = await fetch(`${BASE}${path}`, { signal, headers: token ? { Authorization: `Bearer ${token}` } : undefined });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
     if (res.status === 401 && token) expireSession(token);
@@ -257,8 +257,8 @@ export const api = {
   productDocument: (id: string, scope: KnowledgeScope = {}) => request<{ document: unknown; sections: unknown[] }>("GET", withKnowledgeScope(`/knowledge/product-docs/${encodeURIComponent(id)}`, scope)),
   productDocumentGlobal: (id: string, scope: KnowledgeScope = {}, imageOffset?: number) =>
     request<{ document: unknown; sections: unknown[] }>("GET", withKnowledgeScope(`/knowledge/product-documents/${encodeURIComponent(id)}${imageOffset === undefined ? "" : `?imageMode=refs&imageOffset=${imageOffset}`}`, scope)),
-  productImagePreview: (id: string, imageId: string) =>
-    requestBlob(`/knowledge/product-documents/${encodeURIComponent(id)}/images/${encodeURIComponent(imageId)}/preview`),
+  productImagePreview: (id: string, imageId: string, signal?: AbortSignal) =>
+    requestBlob(`/knowledge/product-documents/${encodeURIComponent(id)}/images/${encodeURIComponent(imageId)}/preview`, signal),
   describeProductImage: (id: string, imageId: string, providerId: string) =>
     request<{ vision: { summary: string; controls: string[]; keywords: string[] } }>("POST", `/knowledge/product-documents/${encodeURIComponent(id)}/images/${encodeURIComponent(imageId)}/describe`, { providerId }),
   productDocumentImports: (limit = 50) => request<{ runs: unknown[] }>("GET", `/knowledge/product-documents/imports?limit=${limit}`),

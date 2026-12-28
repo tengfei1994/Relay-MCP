@@ -127,6 +127,41 @@ test("in-memory reads use the original connection", async () => {
   } finally { db.close(); }
 });
 
+test("a warm Wiki index pages through one branch and drops stale access, status, and citation grants", async t => {
+  const root = mkdtempSync(join(tmpdir(), "wiki-index-"));
+  const store = createKnowledgeStore({ dbPath: join(root, "knowledge.db") });
+  t.after(async () => { store.close(); await rm(root, {recursive:true,force:true,maxRetries:8,retryDelay:100}); });
+  store.grantAcl("project",7,true);
+  store.db.exec(`
+    INSERT INTO knowledge_wiki_pages(id,page_key,title,body,status,created_by,created_at,updated_at)
+      VALUES ('a','a','Alpha','one','published',0,'now','now'),('b','b','Beta','two','draft',0,'now','now'),
+        ('c','c','Gamma','three','draft',0,'now','now');
+    INSERT INTO knowledge_wiki_directory_assignments(identity_key,page_id,display_path,classification_source,taxonomy_version,created_at,updated_at)
+      SELECT 'page:'||id,id,'Guides/Sample','reading_topic',4,'now','now' FROM knowledge_wiki_pages;`);
+  const load = async (input: Record<string, unknown>, canProduct = true) => {
+    const [result] = await readKnowledgeInWorker(store.db,{kind:"navigation",canProduct,input:{actorId:7,...input}}) as any[];
+    assert.equal(result.index,undefined);
+    return result.navigation;
+  };
+  const path = "Guides/Sample";
+  assert.equal((await load({})).descendantTotal,3);
+  const window = await load({path,readTopic:true,limit:1,offset:1});
+  assert.equal(window.articles[0].body,"two");
+  assert.equal(window.total,3);
+  assert.equal((await load({actorId:8})).descendantTotal,1);
+  assert.equal((await load({status:"draft"})).descendantTotal,2);
+  assert.equal((await load({search:"Alpha"})).descendantTotal,1);
+  assert.equal((await load({},false)).descendantTotal,0);
+  store.db.exec("DELETE FROM knowledge_acl WHERE user_id=7");
+  assert.equal((await load({path})).descendantTotal,1);
+  store.grantAcl("project",7,true);
+  assert.equal((await load({path})).descendantTotal,3);
+  store.db.exec(`UPDATE knowledge_wiki_pages SET source_refs_json='["withdrawn"]' WHERE id='b'`);
+  assert.deepEqual((await load({path})).pages.map((p:any)=>p.id),["a","c"]);
+  store.db.exec("UPDATE knowledge_wiki_pages SET status='published' WHERE id='c'");
+  assert.equal((await load({status:"draft"})).descendantTotal,0);
+});
+
 test("the worker remains CommonJS when its parent uses --input-type=module", () => {
   const root = mkdtempSync(join(tmpdir(), "knowledge-read-esm-"));
   try {

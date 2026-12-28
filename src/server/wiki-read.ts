@@ -3,15 +3,20 @@ import type { KnowledgeStore } from "../knowledge/store.js";
 import { visibleWikiPageIds, wikiAccessSnapshot, wikiReadEpoch, wikiEngineSourceEpoch, type WikiAccessSnapshot, type WikiEngineSnapshot } from "../knowledge/wiki-access.js";
 import { authorizedEngineEntries, type EngineListCheck } from "../knowledge/engine-wiki.js";
 import { applyWikiDirectoryPlan, planWikiDirectoryAssignments, wikiDirectoryNeedsRepair, type WikiDirectoryScope } from "../knowledge/wiki-directory-assignments.js";
-import { WikiService, type WikiNavigationQuery, type WikiNavigationResult, type WikiPageListQuery, type WikiPageListResult } from "../knowledge/wiki.js";
+import { WikiService, type WikiNavigationQuery, type WikiNavigationResult, type WikiOutlineIndex, type WikiOutlineLevel, type WikiPageListQuery, type WikiPageListResult } from "../knowledge/wiki.js";
+
+export interface WikiOutlineHint {
+  access: WikiAccessSnapshot;
+  level: WikiOutlineLevel;
+}
 
 export type WikiRead =
-  | { kind: "navigation"; input: WikiNavigationQuery; canProduct: boolean }
+  | { kind: "navigation"; input: WikiNavigationQuery; canProduct: boolean; cached?: WikiOutlineHint; buildIndex?: boolean }
   | { kind: "engine"; input: WikiPageListQuery; canProduct: boolean; check: EngineListCheck; initial: WikiAccessSnapshot; rejected: WikiEngineSnapshot[] }
   | { kind: "list"; input: WikiPageListQuery; canProduct: boolean; merge: boolean };
 
 export type WikiSnapshot = { access: WikiAccessSnapshot } &
-  ({ navigation: WikiNavigationResult } | { directoryEpoch: number }
+  ({ navigation: WikiNavigationResult; index?: WikiOutlineIndex } | { directoryEpoch: number }
     | { allowed: number[]; engine: WikiEngineSnapshot } | { local: WikiPageListResult; visiblePageIds: string[] });
 
 export type WikiRepair = { kind: "directoryRepair"; scope: WikiDirectoryScope; directoryEpoch: number };
@@ -49,14 +54,24 @@ export function readWikiSnapshot(db: Database.Database, job: WikiRead): WikiSnap
     return { access, allowed, engine: { ids, epoch: wikiEngineSourceEpoch(store, ids),
       globalDrafts: drafts.some(item => !item.projectId), projectDrafts: drafts.some(item => !!item.projectId) } };
   }
+  if (job.kind === "navigation" && job.cached) {
+    // Validate inside this worker's read transaction. A queued request can
+    // outlive a grant, an article revision or a change to any cited source.
+    const { access: prior, level } = job.cached;
+    if (prior.epoch === access.epoch && prior.drafts === access.drafts &&
+        prior.projectReview === access.projectReview && prior.globalReview === access.globalReview)
+      return { access, navigation: wiki.navigationWindow(job.input, level) };
+  }
   if (job.kind === "navigation" && wikiDirectoryNeedsRepair(store, job.input)) {
     // Reconciliation includes global entries even for project-only readers.
     return { access, directoryEpoch: wikiReadEpoch(store, job.input, true) };
   }
   const visiblePageIds = visibleWikiPageIds(store, job.canProduct, job.input.projectId);
   if (job.kind === "navigation") {
-    const navigation = wiki.listNavigation({ ...job.input, visiblePageIds });
-    return { access, navigation };
+    const index = wiki.navigationIndex({ ...job.input, visiblePageIds });
+    const path = (job.input.path ?? "").split(/[\\/]+/).map(part => part.trim()).filter(Boolean).join("/");
+    const navigation = wiki.navigationWindow(job.input, index.get(path)!);
+    return { access, navigation, ...(job.buildIndex ? {index} : {}) };
   }
   const input = { ...job.input, visiblePageIds };
   const local = job.merge ? wiki.listForMerge(input) : wiki.list(input);

@@ -127,8 +127,7 @@ function wikiJobScopeMatches(payload: Record<string, unknown>, input: { projectI
 export function enqueueWikiGenerationDetailed(store: KnowledgeStore, input: { topicGroupIds?: string[]; projectId?: string; environment?: string; triggerId?: string; triggerKind?: "manual" | "automatic" }): WikiGenerationEnqueueResult {
   const catalog = wikiCatalog(store, input);
   const work = pendingWikiWork(catalog,{topicGroupIds:input.topicGroupIds ??
-    [...new Set(catalog.plans.map(plan => plan.apiParent && plan.topicGroupId.startsWith(plan.apiParent + ":")
-      ? plan.apiParent : plan.topicGroupId))]});
+    [...new Set(catalog.plans.map(plan => plan.apiParent ?? plan.topicGroupId))]});
   const requested = work.topicGroupIds.sort();
   if (!requested.length) return { queuedTopicGroupIds: [], skippedTopicGroupIds: [] };
   const triggerId = input.triggerId ?? randomUUID();
@@ -331,7 +330,7 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         topicGroupIds: string[]; projectId?: string; environment?: string; cursor?: number; article?: unknown;
         chapterSources?:Record<string,string[]>; completedChapters?:Record<string,string[]>; chapterParents?:Record<string,string>;
         guideKeys?:Record<string,string>; guideMembers?:Record<string,string[]>; chapterVersions?:Record<string,string>;
-        failedVersions?:Record<string,string>;
+        failedParents?:Record<string,string>;
       };
       const control = store.db.prepare("SELECT control_state,result_json FROM knowledge_ingest_jobs WHERE id=? AND status='running' AND owner_token=?").get(id, ownerToken) as { control_state?: string; result_json?: string } | undefined;
       if (!control) return ingestJobSnapshot(store, id);
@@ -348,6 +347,11 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
       const previousResult = control.result_json ? JSON.parse(control.result_json) as { generatedTotal?: unknown; failureTotal?: unknown; generated?: unknown; failures?: unknown } : {};
       const priorGenerated = Number(previousResult.generatedTotal ?? (Array.isArray(previousResult.generated) ? previousResult.generated.length : 0)) || 0;
       let priorFailures = Number(previousResult.failureTotal ?? (Array.isArray(previousResult.failures) ? previousResult.failures.length : 0)) || 0;
+      const retireFailure = (topicGroupId:string) => {
+        const previous = failures.findIndex(item=>item.topicGroupId === topicGroupId);
+        if (previous >= 0) failures.splice(previous,1);
+        else priorFailures = Math.max(0,priorFailures-1);
+      };
       const progress = () => ({ processed:nextCursor, total:payload.topicGroupIds.length, generated, failures,
         generatedTotal:priorGenerated + generated.length, failureTotal:priorFailures + failures.length });
       const checkpoint = store.db.prepare(`UPDATE knowledge_ingest_jobs SET payload_json=?,result_json=?,updated_at=?
@@ -406,20 +410,25 @@ export async function executeIngestJob(store: KnowledgeStore, id: string, execut
         if (attempted) recordWikiAttempt(payload.completedChapters ??= {},topicGroupId,failure === undefined ? attempted : []);
         nextCursor++;
         const whole = plan && !attempted && Object.hasOwn(payload.chapterParents ?? {},topicGroupId);
+        const siblings = whole ? latest.resolveIds(plan.apiParent!) : [];
         if (whole) {
           inBatchVersions[topicGroupId] = dispatchedVersion!;
-          if (recordChapterResult(payload,topicGroupId,dispatchedVersion!,failure !== undefined)) {
-            // A replacement supersedes the earlier attempt in this batch
-            // or a previous checkpoint. Count only unresolved failures.
-            const previous = failures.findIndex(item=>item.topicGroupId === topicGroupId);
-            if (previous >= 0) failures.splice(previous,1);
-            else priorFailures = Math.max(0,priorFailures-1);
+          if (recordChapterResult(payload,topicGroupId,dispatchedVersion!,failure !== undefined)) retireFailure(topicGroupId);
+          // A type can collapse or repartition while another chapter runs.
+          // Retire only failures of obsolete editions of this same owner.
+          if (failure === undefined && payload.failedParents) {
+            for (const [old,parent] of Object.entries(payload.failedParents)) {
+              if (parent !== plan.apiParent || siblings.includes(old)) continue;
+              retireFailure(old);
+              delete payload.failedParents[old];
+              payload.chapterVersions![old] = "";
+              catalogKey = undefined;
+            }
           }
         }
         if (failure !== undefined) failures.push({topicGroupId,error:failure});
         // An import can create siblings. Image analysis and reparsing can
         // also invalidate an earlier chapter without a catalog epoch change.
-        const siblings = whole ? latest.resolveIds(plan.apiParent!) : [];
         const changed = whole && (latest.key !== catalog.key ||
           (siblings.every(id=>Object.hasOwn(payload.chapterVersions!,id)) &&
             siblings.some(id=>id !== topicGroupId && payload.chapterVersions![id] !== latest.chapterVersion(latest.byId.get(id)!))));

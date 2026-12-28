@@ -117,7 +117,7 @@ test("paused synthesis IDs expand to new API types and any remaining guides only
   assert.deepEqual(new Set(resolveIds(old)),new Set(plans.map(plan=>plan.topicGroupId)));
   for (const plan of plans) assert.deepEqual(resolveIds(plan.topicGroupId),[plan.topicGroupId]);
   assert.equal(statuses(store).filter(topic=>topic.generationStatus==="paused").length,3);
-  assert.equal(enqueueWikiGenerationDetailed(store,{}).coveredByJobId,queued.job!.id);
+  assert.equal(enqueueWikiGenerationDetailed(store,{topicGroupIds:plans.map(p=>p.topicGroupId)}).coveredByJobId,queued.job!.id);
   const guide = plans.find(p=>!p.apiType)!;
   const guideWork = pendingWikiWork(wikiCatalog(store,{}),{topicGroupIds:[guide.topicGroupId]});
   store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='guide2'");
@@ -303,7 +303,7 @@ test("only a whole type request follows a replacement for its sole API member", 
   const parent = pendingWikiWork(catalog,{topicGroupIds:[catalog.plans[0].apiParent!]});
   const queued = enqueueWikiGenerationDetailed(store,{topicGroupIds:["topic-Name"]});
   store.db.prepare("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id=?").run(queued.job!.id);
-  const whole = enqueueWikiGenerationDetailed(store,{topicGroupIds:[catalog.plans[0].apiParent!]});
+  const whole = enqueueWikiGenerationDetailed(store,{});
   assert.deepEqual(whole.queuedTopicGroupIds,["topic-Name"]);
   assert.notEqual(whole.job!.id,queued.job!.id);
   store.db.exec("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='Name'");
@@ -522,7 +522,8 @@ test("whole-type jobs revisit changed chapters, discover new kinds on the last c
   assert.deepEqual(calls,[first,second,first,second,parent+":Properties:1"]);
 });
 
-for (const acrossBatches of [false,true]) test("reparsing a failed chapter during the final call clears the superseded failure " +
+for (const collapse of [false,true]) for (const acrossBatches of [false,true]) test(
+  (collapse ? "collapsing" : "reparsing") + " a failed chapter during the final call clears the superseded failure " +
   (acrossBatches ? "across batches" : "within a batch"), async t => {
   const {store,add}=fixture(t);
   for (let i=10;i<=50;i++) add("item"+i,"Run Method");
@@ -547,7 +548,8 @@ for (const acrossBatches of [false,true]) test("reparsing a failed chapter durin
       const count = versions.mock.callCount();
       enqueueWikiGenerationDetailed(store,{topicGroupIds:["unrelated"]});
       unrelatedReads = versions.mock.callCount()-count;
-      store.db.prepare("UPDATE knowledge_chunks SET content_sha256='new' WHERE document_id='item10'").run();
+      if (collapse) store.db.prepare("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='item10'").run();
+      else store.db.prepare("UPDATE knowledge_chunks SET content_sha256='new' WHERE document_id='item10'").run();
       coveredBy = enqueueWikiGenerationDetailed(store,{topicGroupIds:[first]}).coveredByJobId;
     }
     return {topicGroupId};
@@ -565,8 +567,9 @@ for (const acrossBatches of [false,true]) test("reparsing a failed chapter durin
   assert.deepEqual(summary.failures,[]);
   assert.equal(coveredBy,job);
   assert.equal(unrelatedReads,0);
-  assert.equal(wikiCatalog(store,{}).key,catalog.key);
-  assert.deepEqual(calls,[first,second,first]);
+  const updated = wikiCatalog(store,{});
+  assert.equal(updated.key !== catalog.key,collapse);
+  assert.deepEqual(calls,[first,second,collapse ? updated.plans.find(plan=>plan.apiType)!.topicGroupId : first]);
 });
 
 test("an in-flight reparse retries the changed input before counting a generation failure", async t => {

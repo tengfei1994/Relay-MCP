@@ -232,13 +232,13 @@ export function recordWikiAttempt(covered: Record<string,string[]>, id: string, 
 }
 
 export function recordChapterResult(payload: {
-  chapterVersions?:Record<string,string>; failedVersions?:Record<string,string>;
+  chapterVersions?:Record<string,string>; chapterParents?:Record<string,string>; failedParents?:Record<string,string>;
 }, id:string, version:string, failed:boolean) {
-  const supersedesFailure = Object.hasOwn(payload.failedVersions ?? {},id);
+  const supersedesFailure = Object.hasOwn(payload.failedParents ?? {},id);
   const entry = {value:version,writable:true,enumerable:true,configurable:true};
   Object.defineProperty(payload.chapterVersions ??= {},id,entry);
-  if (failed) Object.defineProperty(payload.failedVersions ??= {},id,entry);
-  else delete payload.failedVersions?.[id];
+  if (failed) Object.defineProperty(payload.failedParents ??= {},id,{...entry,value:payload.chapterParents?.[id]});
+  else delete payload.failedParents?.[id];
   return supersedesFailure;
 }
 
@@ -258,12 +258,10 @@ export function restoreWikiProgress(payload: Record<string,unknown>, value: unkn
   const saved = payload.chapterSources as Record<string,string[]> | undefined;
   const guides = payload.guideMembers as Record<string,string[]> | undefined;
   const failed = new Set((Array.isArray(result.failures) ? result.failures : []).map(f=>f?.topicGroupId));
-  if (result.inBatchVersions && typeof result.inBatchVersions === "object") {
-    for (const [id,version] of Object.entries(result.inBatchVersions))
-      recordChapterResult(payload,id,version,failed.has(id));
-  }
+  const versions = result.inBatchVersions as Record<string,string> | undefined;
   const covered = (payload.completedChapters ??= {}) as Record<string,string[]>;
   for (const id of payload.topicGroupIds.slice(start,end)) {
+    if (versions && Object.hasOwn(versions,id)) recordChapterResult(payload,id,versions[id],failed.has(id));
     const attempted = saved && Object.hasOwn(saved,id) ? saved[id] : guides?.[id];
     if (!Array.isArray(attempted)) continue;
     recordWikiAttempt(covered,id,failed.has(id) ? [] : attempted);

@@ -379,6 +379,14 @@ export function listWikiTopicGenerationStatuses(store: KnowledgeStore, input: { 
     .all() as {document_id:string; n:number}[]).map(row => [row.document_id, row.n]));
   const scopeProject = input.projectId ?? "", scopeEnvironment = input.environment ?? "";
   const states = new Map((store.db.prepare("SELECT topic_group_id,status,generated_page_id,attempt_count,source_fingerprint,last_error,updated_at FROM knowledge_wiki_generation_state WHERE project_id=? AND environment=?").all(scopeProject, scopeEnvironment) as Row[]).map(row => [String(row.topic_group_id), row] as const));
+  // A new chapter identity may replace a previously merged draft. Match
+  // its cited documents within this scope, including a now standalone guide.
+  const outlineSources = new Set(store.db.prepare(`SELECT r.document_id
+    FROM knowledge_wiki_pages p INDEXED BY idx_wiki_article_topic
+    CROSS JOIN knowledge_wiki_read_refs r ON r.page_id=p.id
+    WHERE p.topic_group_id GLOB 'outline:*' AND p.project_id IS ? AND p.environment IS ?
+      AND p.id NOT LIKE 'engine-wiki:%' AND p.status<>'deprecated'`)
+    .pluck().all(input.projectId ?? null,input.environment ?? null));
   const active = new Map<string, { jobId: string; status: "queued" | "running" | "paused"; triggerKind?: "manual" | "automatic"; updatedAt?: string }>();
   const jobs = store.db.prepare("SELECT id,status,control_state,trigger_kind,payload_json,result_json,updated_at FROM knowledge_ingest_jobs WHERE kind='wiki_generation' AND status IN ('queued','running') ORDER BY updated_at DESC").all() as Row[];
   for (const row of jobs) {
@@ -403,7 +411,8 @@ export function listWikiTopicGenerationStatuses(store: KnowledgeStore, input: { 
     const generationStatus = current?.status ?? (state?.status === "failed" && !page?.protected && (!page || page.fingerprint !== fingerprint)
       ? "failed" : page ? "succeeded" : "not_started");
     const migrationPending = page ? !page.planned : !state &&
-      [...plan.memberTopics,...(plan.previousTopics ?? [])].some(member => states.has(member) || target(member));
+      ([...plan.memberTopics,...(plan.previousTopics ?? [])].some(member => states.has(member) || target(member)) ||
+        plan.sources.some(source=>outlineSources.has(source.id)));
     return {
       ...group, title: articleLabel(plan), imageCount, currentFingerprint: fingerprint, protected: Boolean(page?.protected), needsUpdate, migrationPending,
       generationStatus,

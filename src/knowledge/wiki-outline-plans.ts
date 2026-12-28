@@ -157,7 +157,22 @@ export function groupOutlinePlans(
       maxCost=Math.max(maxCost,cost);
     }
     const path=readingSection(items[0].entry);
-    for (const [index,[slotKey,batch]] of [...batches].entries()) {
+    // Subjects are indivisible. Keep one independent if its latest-edition
+    // entries straddle a batch boundary, instead of moving the later entry
+    // into the preceding chapter. Reviewed chapters keep their membership.
+    const positions=new Map(items.map(({plan,entry})=>[plan,entry]));
+    const slots=[...batches];
+    for (const [index,[slotKey,plansInSlot]] of slots.entries()) {
+      const next=slots[index+1]?.[1][0];
+      const end=next ? positions.get(next)!.order : Infinity;
+      const batch=protectedChapters.has(slotKey) || !next ? plansInSlot : plansInSlot.filter(plan=>{
+        const latest=plan.sources.reduce((v,s)=>versions.compare(s.version,v)>0 ? s.version : v,"");
+        if (!plan.sources.some(s=>s.version===latest && entries.get(s.id)!.order>=end)) return true;
+        plan.outlinePath=path;
+        plan.sources=orderedSources([plan],entries);
+        return false;
+      });
+      if (!batch.length) continue;
       if (batch.length===1 && !protectedChapters.has(slotKey)) {
         batch[0].outlinePath=path;
         batch[0].sources=orderedSources(batch,entries);

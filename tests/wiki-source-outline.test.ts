@@ -400,6 +400,9 @@ test("a standalone guide citing only the previous edition follows the current of
   assert.ok(wikiDirectoryNeedsRepair(store,{}));
   ensureWikiDirectoryAssignments(store);
   assert.equal(listWikiDirectoryAssignments(store)[0].officialOrder,3);
+  write("a",undefined);
+  ensureWikiDirectoryAssignments(store);
+  assert.equal(listWikiDirectoryAssignments(store)[0].officialOrder,undefined);
 });
 
 test("the directory follows the latest chapter for editions linked by an active binding",t=>{
@@ -522,6 +525,21 @@ test("a guide completed before the archive is linked follows its scoped source i
   assert.deepEqual(calls,["topic-a","topic-other",wikiCatalog(store,{}).byId.get("topic-a")!.topicGroupId]);
 });
 
+test("a new partition reports migration for displaced chapters without replacing the original draft",async t=>{
+  const {store,add,chapter,write}=fixture(t);
+  const original=Array.from({length:12},(_,i)=>"old"+(i+1));
+  for(const [i,id] of original.entries()) {add(id);write(id,{...chapter,order:i+1});}
+  const driver=new WikiGenerationService(store,undefined,{chat:async()=>({text:JSON.stringify({sections:[
+    {key:"main",title:"Read",kind:"common",body:"Notes",sourceRefs:original},
+  ]})})} as ManagedProviderHandle);
+  const generated=await driver.generate({topicGroupId:"topic-old1"});
+  add("intro");write("intro",{...chapter,order:0});
+  const current=listWikiTopicGenerationStatuses(store);
+  assert.equal(current.length,2);
+  assert.ok(current.every(plan=>plan.migrationPending && plan.topicGroupId!==generated.topicGroupId));
+  assert.equal(new WikiService(store).get({actorId:0,isAdmin:true,id:generated.pageId}).sourceRefs.length,12);
+});
+
 test("completed outline work follows only the selected members after a chapter boundary shifts",t=>{
   const {store,add,chapter,write}=fixture(t);
   for (let i=1;i<=14;i++) {add("item"+i);write("item"+i,{...chapter,order:i});}
@@ -583,6 +601,16 @@ test("publisher order crosses pre-grouped family boundaries and different inferr
   assert.deepEqual(catalog.byId.get("topic-b")!.sources.map(s=>s.id),["b","c","a"]);
   assert.deepEqual(catalog.byId.get("topic-other")!.sources.map(s=>s.id),["other"]);
   assert.equal(listWikiTopicGenerationStatuses(store).find(s=>s.topicGroupId===catalog.byId.get("topic-b")!.topicGroupId)?.migrationPending,true);
+});
+
+test("interleaved subjects do not pull the end of a long section into its first chapter",t=>{
+  const {store,add,chapter,write}=fixture(t);
+  add("a",{title:"Reports overview"});add("b",{title:"Creating a report"});
+  write("a",chapter);write("b",{...chapter,order:15});
+  for(let i=2;i<=13;i++) {add("item"+i);write("item"+i,{...chapter,order:i});}
+  const plan=wikiCatalog(store,{}).byId.get("topic-a")!;
+  assert.deepEqual(plan.sources.map(s=>s.id),["a","b"]);
+  assert.equal(plan.previousTopics,undefined);
 });
 
 test("outline write invalidates existing navigation, retains manual work and verifies every cited family",async t=>{
@@ -699,6 +727,9 @@ test("a missing child chunk never turns an index page into a leaf and localized 
   assert.equal(parseHelpOutlines([missing,script("VGL/_toc/c3.js",scriptBody("c0").replace(/\[.*\]/,"[]"))],undefined,scanned).size,0);
   assert.equal(scanned.size,0);
   assert.equal(parseHelpOutlines([script(outline+"toc.js",tree),script(outline+"toc_Chunk1.js",chunk)]).size,0);
+  const shortTree=tree.replace(",{i:2,c:0}","");
+  assert.equal(parseHelpOutlines([script(outline+"toc.js",shortTree),script(outline+"toc_Chunk0.js",chunk)],undefined,scanned).size,0);
+  assert.equal(scanned.size,0);
   for (const suffix of ["","});"]) {
     const damaged=chunk.slice(0,chunk.lastIndexOf("b:[")+3)+suffix;
     assert.equal(parseHelpOutlines([script(outline+"toc.js",tree),script(outline+"toc_Chunk0.js",damaged)],undefined,scanned).size,0);

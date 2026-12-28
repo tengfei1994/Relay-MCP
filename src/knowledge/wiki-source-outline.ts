@@ -68,6 +68,7 @@ function madcap(files:OutlineScript[]) {
     return id;
   }
   const roots = (tree.n as Branch[]).map(child=>visit(child,1));
+  if (nodes.size!==entries.size) throw Error("Unreachable MadCap entries");
   return {roots,nodes};
 }
 

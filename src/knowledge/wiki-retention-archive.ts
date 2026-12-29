@@ -12,15 +12,38 @@ interface Batch {
 }
 
 function syncDirectory(path:string) {
-  if (process.platform==="win32") return;
   const directory = openSync(path,"r");
   try { fsyncSync(directory); } finally { closeSync(directory); }
+}
+
+function windowsArchiveCommand(script:string, variables:Record<string,string>) {
+  execFileSync(join(process.env.SystemRoot!,"System32","WindowsPowerShell","v1.0","powershell.exe"),
+    ["-NoProfile","-NonInteractive","-Command",script],{windowsHide:true,timeout:15000,stdio:"ignore",
+      env:{...process.env,PSModulePath:join(process.env.SystemRoot!,"System32","WindowsPowerShell","v1.0","Modules"),...variables}});
+}
+
+function publishArchive(part:string,file:string) {
+  if (process.platform!=="win32") {
+    renameSync(part,file);
+    return;
+  }
+  // Node's rename does not request MOVEFILE_WRITE_THROUGH (0x8).
+  windowsArchiveCommand(`
+    $ErrorActionPreference = 'Stop'
+    Add-Type -Namespace WikiArchive -Name Native -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode, SetLastError=true)]
+public static extern bool MoveFileEx(string source, string destination, uint flags);
+'@
+    if (![WikiArchive.Native]::MoveFileEx($env:RELAY_ARCHIVE_PART,$env:RELAY_ARCHIVE_FILE,8)) {
+      throw 'Wiki archive publication failed'
+    }
+  `,{RELAY_ARCHIVE_PART:part,RELAY_ARCHIVE_FILE:file});
 }
 
 // Windows ignores POSIX mode bits. Restrict a new, empty directory to the
 // service identity, then verify its inheritable ACL on every run. Do not
 // change permissions on an existing directory.
-function privateDirectory(dir:string) {
+function privateDirectory(store:KnowledgeStore,dir:string) {
   const created = mkdirSync(dir,{recursive:true,mode:0o700});
   const info = lstatSync(dir);
   if (!info.isDirectory()) throw Error("Unsafe Wiki archive directory");
@@ -44,19 +67,18 @@ function privateDirectory(dir:string) {
           $rules[0].AccessControlType -ne 'Allow' -or $rules[0].InheritanceFlags -ne $flags -or
           $rules[0].PropagationFlags -ne 'None') { throw 'Unprotected Wiki archive' }
     `;
-    execFileSync(join(process.env.SystemRoot!,"System32","WindowsPowerShell","v1.0","powershell.exe"),
-      ["-NoProfile","-NonInteractive","-Command",script],{windowsHide:true,timeout:15000,stdio:"ignore",
-        env:{...process.env,RELAY_ARCHIVE_DIRECTORY:dir,RELAY_ARCHIVE_NEW:created?"1":"0"}});
+    windowsArchiveCommand(script,{RELAY_ARCHIVE_DIRECTORY:dir,RELAY_ARCHIVE_NEW:created?"1":"0"});
   } else {
     if ((info.mode & 0o077) || info.uid!==process.getuid?.()) throw Error("Unsafe Wiki archive permissions");
     syncDirectory(dirname(dir));
   }
-  // A killed worker can leave only an unpublished part. Never age out a
-  // verified archive. The worker deadline is two minutes.
+  // Even after a filesystem recovery, preserve any part associated with a
+  // committed batch. Only abandoned worker output can expire.
+  const committed=store.db.prepare("SELECT 1 FROM knowledge_audit WHERE entity_type='wiki_retention' AND entity_id=? AND action='wiki.retention.run' LIMIT 1");
   for (const item of readdirSync(dir,{withFileTypes:true})) {
     if (!item.isFile() || !/^[a-f0-9-]{36}\.json\.gz\.part$/.test(item.name)) continue;
     const path=join(dir,item.name);
-    if (Date.now()-lstatSync(path).mtimeMs>86_400_000) unlinkSync(path);
+    if (Date.now()-lstatSync(path).mtimeMs>86_400_000 && !committed.get(item.name.slice(0,-5))) unlinkSync(path);
   }
 }
 
@@ -82,7 +104,7 @@ export function archiveWikiRows(store: KnowledgeStore, batch: Batch) {
   const args = {pages:JSON.stringify(batch.drafts),revisions:JSON.stringify(batch.revisions),jobs:JSON.stringify(batch.jobs)};
   const counts = new Map<string,number>();
   const dir = db.name+".wiki-archives";
-  privateDirectory(dir);
+  privateDirectory(store,dir);
   const name = randomUUID()+".json.gz";
   const file = join(dir,name);
   const part = file+".part";
@@ -119,9 +141,9 @@ export function archiveWikiRows(store: KnowledgeStore, batch: Batch) {
       flush();
       fsyncSync(fd);
     } finally { closeSync(fd); }
-    renameSync(part,file);
+    publishArchive(part,file);
     published = true;
-    syncDirectory(dir);
+    if (process.platform!=="win32") syncDirectory(dir);
   } catch (error) {
     discard();
     throw error;

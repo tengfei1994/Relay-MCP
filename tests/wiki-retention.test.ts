@@ -142,6 +142,8 @@ test("a section-only link or one stale sibling citation blocks removal of the dr
   assert.equal(preview().drafts,0);
   run("UPDATE knowledge_wiki_page_revisions SET body=? WHERE page_id=?", "[link](/knowledge/wiki?wiki%4Bey="+encodeURIComponent(old.pageKey)+")",referrer.id);
   assert.equal(preview().drafts,0);
+  run("UPDATE knowledge_wiki_page_revisions SET body=? WHERE page_id=?", "<a href='/knowledge/wiki?wikiPage="+old.id+"'>Read</a>",referrer.id);
+  assert.equal(preview().drafts,0);
   run("UPDATE knowledge_wiki_page_revisions SET body='none' WHERE page_id=?",referrer.id);
   assert.equal(preview().drafts,1);
   run(`INSERT INTO knowledge_wiki_section_citations(id,section_id,document_id,chunk_id,quote_hash,created_at)
@@ -229,9 +231,12 @@ test("multi-block backups round-trip large jobs with non-ASCII content",t=>{
   const abandoned=join(archives,"12345678-1234-1234-1234-123456789012.json.gz.part");
   writeFileSync(abandoned,"partial");
   utimesSync(abandoned,initial,initial);
+  const recovered=result.backup+".part";
+  writeFileSync(join(archives,recovered),"recovered");
+  utimesSync(join(archives,recovered),initial,initial);
   job("another","succeeded");
   const second=runWikiRetention(store,{},new Date("2026-03-04T00:00:00Z"))!;
-  assert.deepEqual(readdirSync(archives).sort(),[result.backup,second.backup].sort());
+  assert.deepEqual(readdirSync(archives).sort(),[result.backup,second.backup,recovered].sort());
 });
 
 test("failed worker backs off and shutdown waits for a different scope's in-flight batch",async t=>{

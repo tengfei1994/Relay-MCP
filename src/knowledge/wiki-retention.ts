@@ -92,13 +92,13 @@ function linkedTargets(store: KnowledgeStore, scope: Scope) {
       WHERE json_type(section.value,'$.body')='text'
     UNION ALL SELECT body FROM knowledge_wiki_page_revisions`);
   for (const {body} of rows.iterate() as Iterable<{body:string}>) {
-    for (const match of body.matchAll(/(?:[?&]|\b(?=wiki(?:Page|Key)=))([^\s#\]")<>]+)/gu)) {
+    for (const match of body.matchAll(/(?:[?&]|\b(?=wiki(?:Page|Key)=))([^\s#\]"')<>]+)/gu)) {
       const params = new URLSearchParams(match[1].replaceAll("&amp;","&"));
       for (const [key,value] of params) {
         if (key==="wikiPage" || key==="wikiKey") record(value.trim());
       }
     }
-    for (const match of body.matchAll(/(?:\/knowledge\/wiki\/|\[\[)([^\s&?#|\]")<>]+)/gu)) {
+    for (const match of body.matchAll(/(?:\/knowledge\/wiki\/|\[\[)([^\s&?#|\]"')<>]+)/gu)) {
       try { record(decodeURIComponent(match[1])); }
       catch { record(match[1]); }
     }
@@ -245,7 +245,8 @@ export function runWikiRetention(store: KnowledgeStore, scope: Scope, now = new 
           WHERE project_id=? AND environment=?`).run(JSON.stringify(result),now.toISOString(),
             new Date(now.getTime()+delay).toISOString(),...keys(scope));
         if (result.status==="completed") store.audit({actorId:0,projectId:scope.projectId,action:"wiki.retention.run",
-          entityType:"wiki_retention",entityId:scope.environment ?? "default",details:{...result,version:policy.version}});
+          entityType:"wiki_retention",entityId:result.backup ?? scope.environment ?? "default",
+          details:{...result,environment:scope.environment,version:policy.version}});
         return result;
       };
       if (ingestBusy(store)) return finish({...empty,status:"busy"},15*60_000);

@@ -76,6 +76,10 @@ const machineDraft = `
 function linkedTargets(store: KnowledgeStore) {
   const targets = new Set<string>();
   const rows = store.db.prepare(`SELECT body FROM knowledge_wiki_pages
+    UNION ALL SELECT body FROM knowledge_wiki_sections
+    UNION ALL SELECT json_extract(section.value,'$.body') AS body
+      FROM knowledge_wiki_article_revisions r CROSS JOIN json_each(r.sections_json,'$.sections') section
+      WHERE json_type(section.value,'$.body')='text'
     UNION ALL SELECT body FROM knowledge_wiki_page_revisions`);
   for (const {body} of rows.iterate() as Iterable<{body:string}>) {
     for (const match of body.matchAll(/(?:wikiPage=|wikiKey=|\/knowledge\/wiki\/|\[\[)([^\s&?#|\]")<>]+)/gu)) {
@@ -88,7 +92,7 @@ function linkedTargets(store: KnowledgeStore) {
 
 // Match the reader's coverage rules, then require that every original section
 // source also has a live citation. A new replacement revision restarts the grace period.
-function coveredDrafts(store: KnowledgeStore, scope: Scope, cutoff: number) {
+function coveredDrafts(store: KnowledgeStore, scope: Scope, cutoff: number, limit: number) {
   const pairs = store.db.prepare(`SELECT old.id,old.page_key,old.updated_at AS changed,p.id AS replacement,p.updated_at AS since
     FROM knowledge_wiki_article_revisions r
     CROSS JOIN knowledge_wiki_pages p ON p.id=r.page_id AND p.current_revision=r.revision
@@ -98,25 +102,36 @@ function coveredDrafts(store: KnowledgeStore, scope: Scope, cutoff: number) {
     WHERE p.project_id IS ? AND p.environment IS ? AND p.status IN ('draft','published')
       AND p.id NOT LIKE 'engine-wiki:%' AND p.external_slug IS NULL AND old.id<>p.id
       AND ${machineDraft}
+      -- Never retire an article that still stands in for another draft.
+      AND NOT EXISTS (SELECT 1 FROM knowledge_wiki_article_revisions prior
+        CROSS JOIN json_each(prior.member_topics_json) member
+        CROSS JOIN knowledge_wiki_pages dependent INDEXED BY idx_wiki_article_topic ON dependent.topic_group_id=member.value
+          AND dependent.project_id IS old.project_id AND dependent.environment IS old.environment
+        WHERE prior.page_id=old.id AND prior.revision=old.current_revision AND dependent.id<>old.id AND dependent.status='draft')
       AND json_array_length(old.source_refs_json)>0
       AND NOT EXISTS (SELECT value FROM json_each(old.source_refs_json) EXCEPT SELECT value FROM json_each(p.source_refs_json))
+      -- One intact chunk must not mask a missing or stale sibling citation.
+      AND NOT EXISTS (SELECT 1 FROM knowledge_wiki_sections s
+        LEFT JOIN knowledge_wiki_section_citations c ON c.section_id=s.id
+        LEFT JOIN knowledge_documents d ON d.id=c.document_id AND d.source_sha256=c.quote_hash
+        LEFT JOIN knowledge_chunks k ON k.document_id=d.id AND k.id=c.chunk_id
+        WHERE s.page_id=p.id AND (k.id IS NULL OR d.kind<>'product_document' OR d.lifecycle NOT IN ('approved','verified')))
       AND NOT EXISTS (SELECT value FROM json_each(old.source_refs_json)
         UNION SELECT c.document_id FROM knowledge_wiki_sections s JOIN knowledge_wiki_section_citations c ON c.section_id=s.id WHERE s.page_id=old.id
+        UNION SELECT value FROM json_each(p.source_refs_json)
         EXCEPT SELECT c.document_id FROM knowledge_wiki_sections s JOIN knowledge_wiki_section_citations c ON c.section_id=s.id
-          JOIN knowledge_documents d ON d.id=c.document_id AND d.source_sha256=c.quote_hash
-          JOIN knowledge_chunks k ON k.document_id=d.id AND k.id=c.chunk_id WHERE s.page_id=p.id)
+          WHERE s.page_id=p.id)
       AND NOT EXISTS (SELECT 1 FROM knowledge_wiki_generation_state g WHERE g.generated_page_id=old.id AND g.status<>'succeeded')`)
-    .all(scope.projectId ?? null,scope.environment ?? null) as Array<{
+    .iterate(scope.projectId ?? null,scope.environment ?? null) as Iterable<{
       id:string; page_key:string; changed:string; replacement:string; since:string;
     }>;
   const drafts = new Set<string>(), waiting = new Set<string>();
-  if (!pairs.length) return {drafts:[],waiting:0};
-  const links = linkedTargets(store);
-  const replacements = new Set(pairs.map(p=>p.replacement));
+  let links: Set<string> | undefined;
   const access = new Map<string,number>();
   const page = store.db.prepare("SELECT id,project_id,source_refs_json FROM knowledge_wiki_pages WHERE id=?");
   const audience = (id:string) => {
     if (!access.has(id)) {
+      if (access.size>=1024) access.clear();
       const row = page.get(id) as Record<string,unknown>;
       access.set(id, Number(wikiPageVisible(store,row,true,scope.projectId)) +
         2 * Number(wikiPageVisible(store,row,false,scope.projectId)));
@@ -124,11 +139,13 @@ function coveredDrafts(store: KnowledgeStore, scope: Scope, cutoff: number) {
     return access.get(id)!;
   };
   for (const {id,page_key,changed,replacement,since} of pairs) {
-    if (replacements.has(id) || links.has(id) || links.has(page_key)) continue;
+    links ??= linkedTargets(store);
+    if (links.has(id) || links.has(page_key)) continue;
     const readers = audience(id);
     if (!readers || (readers & audience(replacement)) !== readers) continue;
     if (Math.max(Date.parse(changed),Date.parse(since)) <= cutoff) drafts.add(id);
-    else waiting.add(id);
+    else if (!Number.isFinite(limit)) waiting.add(id);
+    if (drafts.size>=limit) break;
   }
   for (const id of drafts) waiting.delete(id);
   return {drafts:[...drafts].sort(),waiting:waiting.size};
@@ -139,21 +156,42 @@ function ingestBusy(store: KnowledgeStore) {
     OR (status='queued' AND control_state<>'paused') LIMIT 1`).get();
 }
 
-function plan(store: KnowledgeStore, scope: Scope, rules: Rules, now: Date) {
+function plan(store: KnowledgeStore, scope: Scope, rules: Rules, now: Date, preview=false) {
   const busy = ingestBusy(store);
-  const {drafts,waiting} = coveredDrafts(store,scope,now.getTime()-rules.draftDays*day);
+  // Fetch one extra item to decide whether to run another batch. Preview
+  // streams counts without materializing the history or the job backlog.
+  const limit = preview ? Infinity : batchSize+1;
+  const {drafts,waiting} = coveredDrafts(store,scope,now.getTime()-rules.draftDays*day,limit);
   const removing = new Set(drafts);
-  const revisions = (store.db.prepare(`SELECT page_id,revision FROM (
+  const revisions: Array<{page_id:string;revision:number}> = [];
+  const jobs: string[] = [];
+  const totals = {drafts:drafts.length,revisions:0,jobs:0};
+  if (drafts.length<limit) {
+    const rows = store.db.prepare(`SELECT page_id,revision FROM (
       SELECT h.page_id,h.revision,row_number() OVER (PARTITION BY h.page_id ORDER BY h.revision DESC) AS rank
       FROM knowledge_wiki_pages old JOIN knowledge_wiki_page_revisions h ON h.page_id=old.id
       WHERE old.project_id IS ? AND old.environment IS ? AND h.revision<=old.current_revision AND ${machineDraft}
-    ) WHERE rank>? ORDER BY page_id,revision`).all(scope.projectId ?? null,scope.environment ?? null,rules.keepRevisions) as
-    Array<{page_id:string;revision:number}>).filter(r=>!removing.has(r.page_id));
-  const jobs = store.db.prepare(`SELECT id FROM knowledge_ingest_jobs WHERE kind='wiki_generation'
-    AND status='succeeded' AND control_state='active' AND julianday(finished_at)<=julianday(?)
-    AND COALESCE(json_extract(payload_json,'$.projectId'),'')=? AND COALESCE(json_extract(payload_json,'$.environment'),'')=?
-    ORDER BY finished_at,id`).pluck().all(new Date(now.getTime()-rules.jobDays*day).toISOString(),...keys(scope)) as string[];
-  return {drafts,revisions,jobs,waiting,busy};
+    ) WHERE rank>?`).iterate(scope.projectId ?? null,scope.environment ?? null,rules.keepRevisions) as
+      Iterable<{page_id:string;revision:number}>;
+    for (const row of rows) {
+      if (removing.has(row.page_id)) continue;
+      totals.revisions++;
+      if (!preview) revisions.push(row);
+      if (drafts.length+revisions.length>=limit) break;
+    }
+  }
+  if (drafts.length+revisions.length<limit) {
+    const ids = store.db.prepare(`SELECT id FROM knowledge_ingest_jobs WHERE kind='wiki_generation'
+      AND status='succeeded' AND control_state='active' AND julianday(finished_at)<=julianday(?)
+      AND COALESCE(json_extract(payload_json,'$.projectId'),'')=? AND COALESCE(json_extract(payload_json,'$.environment'),'')=?`)
+      .pluck().iterate(new Date(now.getTime()-rules.jobDays*day).toISOString(),...keys(scope)) as Iterable<string>;
+    for (const id of ids) {
+      totals.jobs++;
+      if (!preview) jobs.push(id);
+      if (drafts.length+revisions.length+jobs.length>=limit) break;
+    }
+  }
+  return {drafts,revisions,jobs,waiting,busy,totals};
 }
 
 function counts(work: ReturnType<typeof plan>): Counts {
@@ -162,8 +200,8 @@ function counts(work: ReturnType<typeof plan>): Counts {
 
 export function previewWikiRetention(store: KnowledgeStore, scope: Scope, rules: Rules, now = new Date()) {
   return store.db.transaction(() => {
-    const work = plan(store,retentionScope.parse(scope),retentionRules.parse(rules),now);
-    return {...counts(work), waiting:work.waiting, busy:work.busy, batchSize};
+    const work = plan(store,retentionScope.parse(scope),retentionRules.parse(rules),now,true);
+    return {...work.totals, waiting:work.waiting, busy:work.busy, batchSize};
   }).deferred();
 }
 

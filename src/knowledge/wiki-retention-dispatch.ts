@@ -44,11 +44,26 @@ export async function dispatchDueWikiRetention(store: KnowledgeStore) {
   const scope = dueWikiRetention(store);
   if (!scope) return;
   const {version,nextRun,enabled} = wikiRetentionPolicy(store,scope);
-  if (enabled && nextRun) await dispatch({file:store.db.name,mode:"run",scope,version,nextRun});
+  if (!enabled || !nextRun) return;
+  try {
+    await dispatch({file:store.db.name,mode:"run",scope,version,nextRun});
+  } catch (error) {
+    // Covers spawn failures, timeouts and OOMs as well as normal errors.
+    // Never postpone another worker's run or a newly configured policy.
+    if (store.db.open) store.db.prepare(`UPDATE knowledge_wiki_retention
+      SET last_result_json=?,last_run_at=?,next_run_at=?
+      WHERE project_id=? AND environment=? AND enabled=1 AND version=? AND next_run_at=?`)
+      .run(JSON.stringify({status:"failed",drafts:0,revisions:0,jobs:0}),new Date().toISOString(),
+        new Date(Date.now()+900_000).toISOString(),scope.projectId??"",scope.environment??"",version,nextRun);
+    throw error;
+  }
 }
 
-export function startWikiRetention(store: KnowledgeStore, onError: () => void) {
-  const timer = setInterval(()=>{ void dispatchDueWikiRetention(store).catch(onError); },60_000);
+export function startWikiRetention(store: KnowledgeStore, onError: () => void, intervalMs=60_000) {
+  let running: Promise<void> | undefined;
+  const timer = setInterval(()=>{
+    if (!running) running = dispatchDueWikiRetention(store).catch(onError).finally(()=>{running=undefined;});
+  },intervalMs);
   timer.unref();
-  return () => clearInterval(timer);
+  return async () => { clearInterval(timer); await running; };
 }

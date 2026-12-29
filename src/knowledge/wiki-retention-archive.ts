@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
 import type { KnowledgeStore } from "./store.js";
 
@@ -8,6 +9,53 @@ interface Batch {
   drafts: string[];
   revisions: {page_id:string;revision:number}[];
   jobs: string[];
+}
+
+function syncDirectory(path:string) {
+  if (process.platform==="win32") return;
+  const directory = openSync(path,"r");
+  try { fsyncSync(directory); } finally { closeSync(directory); }
+}
+
+// Windows ignores POSIX mode bits. Restrict a new, empty directory to the
+// service identity, then verify its inheritable ACL on every run. Do not
+// change permissions on an existing directory.
+function privateDirectory(dir:string) {
+  const created = mkdirSync(dir,{recursive:true,mode:0o700});
+  const info = lstatSync(dir);
+  if (!info.isDirectory()) throw Error("Unsafe Wiki archive directory");
+  if (process.platform==="win32") {
+    const script = `
+      $ErrorActionPreference = 'Stop'
+      $path = $env:RELAY_ARCHIVE_DIRECTORY
+      $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+      $flags = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
+      if ($env:RELAY_ARCHIVE_NEW -eq '1') {
+        $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetAccessRuleProtection($true,$false)
+        $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl',$flags,'None','Allow'))
+        [System.IO.Directory]::SetAccessControl($path,$acl)
+      }
+      $acl = [System.IO.Directory]::GetAccessControl($path)
+      $rules = $acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])
+      if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $sid -or
+          $rules[0].AccessControlType -ne 'Allow' -or $rules[0].InheritanceFlags -ne $flags -or
+          $rules[0].PropagationFlags -ne 'None') { throw 'Unprotected Wiki archive' }
+    `;
+    execFileSync(join(process.env.SystemRoot!,"System32","WindowsPowerShell","v1.0","powershell.exe"),
+      ["-NoProfile","-NonInteractive","-Command",script],{windowsHide:true,timeout:15000,stdio:"ignore",
+        env:{...process.env,RELAY_ARCHIVE_DIRECTORY:dir,RELAY_ARCHIVE_NEW:created?"1":"0"}});
+  } else {
+    if ((info.mode & 0o077) || info.uid!==process.getuid?.()) throw Error("Unsafe Wiki archive permissions");
+    syncDirectory(dirname(dir));
+  }
+  // A killed worker can leave only an unpublished part. Never age out a
+  // verified archive. The worker deadline is two minutes.
+  for (const item of readdirSync(dir,{withFileTypes:true})) {
+    if (!item.isFile() || !/^[a-f0-9-]{36}\.json\.gz\.part$/.test(item.name)) continue;
+    const path=join(dir,item.name);
+    if (Date.now()-lstatSync(path).mtimeMs>86_400_000) unlinkSync(path);
+  }
 }
 
 // Archive only the rows being retired. A full DB backup per batch would
@@ -32,13 +80,13 @@ export function archiveWikiRows(store: KnowledgeStore, batch: Batch) {
   const args = {pages:JSON.stringify(batch.drafts),revisions:JSON.stringify(batch.revisions),jobs:JSON.stringify(batch.jobs)};
   const counts = new Map<string,number>();
   const dir = db.name+".wiki-archives";
-  mkdirSync(dir,{recursive:true,mode:0o700});
-  const info = lstatSync(dir);
-  if (!info.isDirectory() || (process.platform!=="win32" && (info.mode & 0o077))) throw Error("Unsafe Wiki archive directory");
+  privateDirectory(dir);
   const name = randomUUID()+".json.gz";
   const file = join(dir,name);
-  const discard = () => unlinkSync(file);
-  const fd = openSync(file,"wx+",0o600);
+  const part = file+".part";
+  let published = false;
+  const discard = () => unlinkSync(published ? file : part);
+  const fd = openSync(part,"wx+",0o600);
   try {
     try {
       // A single job can include thousands of topics. Use concatenated
@@ -69,10 +117,9 @@ export function archiveWikiRows(store: KnowledgeStore, batch: Batch) {
       flush();
       fsyncSync(fd);
     } finally { closeSync(fd); }
-    if (process.platform!=="win32") {
-      const directory = openSync(dir,"r");
-      try { fsyncSync(directory); } finally { closeSync(directory); }
-    }
+    renameSync(part,file);
+    published = true;
+    syncDirectory(dir);
   } catch (error) {
     discard();
     throw error;

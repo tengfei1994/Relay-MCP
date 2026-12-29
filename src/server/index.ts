@@ -164,7 +164,7 @@ const engineStartup = createEngineStartupReconciler({
 });
 const candidateDispatcher = startCandidateInsightDispatcher(() => getKnowledgeStore(), {intake:intakeAccess,onError:()=>app.log.warn("Candidate worker cycle failed; queued work remains durable")});
 const stopWikiRetention = startWikiRetention(getKnowledgeStore(), () => app.log.warn("Wiki retention failed, check archive storage and database access"));
-app.addHook("onClose", async () => { stopWikiRetention(); await candidateDispatcher.stop(); await engineStartup.stop(); });
+app.addHook("onClose", async () => { await stopWikiRetention(); await candidateDispatcher.stop(); await engineStartup.stop(); });
 await app.listen({ port, host });
 void engineStartup.start();
 let shuttingDown = false;

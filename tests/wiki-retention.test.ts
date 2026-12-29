@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import Database from "better-sqlite3";
 import { createKnowledgeStore } from "../src/knowledge/store.js";
 import { WikiService } from "../src/knowledge/wiki.js";
 import { dueWikiRetention, previewWikiRetention, runWikiRetention, setWikiRetention, wikiRetentionPolicy } from "../src/knowledge/wiki-retention.js";
-import { dispatchDueWikiRetention, wikiRetentionPreview } from "../src/knowledge/wiki-retention-dispatch.js";
+import { dispatchDueWikiRetention, startWikiRetention, wikiRetentionPreview } from "../src/knowledge/wiki-retention-dispatch.js";
 
 const initial = new Date("2026-01-01T00:00:00.000Z");
 const due = new Date("2026-03-01T00:00:00.000Z");
@@ -129,6 +129,21 @@ test("human, published, stale, referenced, cross-scope, incomplete and revoked r
   assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_page_revisions WHERE author_id=7"),1);
 });
 
+test("a section-only link or one stale sibling citation blocks removal of the draft",t=>{
+  const {generate,run,preview}=fixture(t);
+  const old=generate("old");
+  const replacement=generate("merged",["old"]);
+  const referrer=generate("referrer");
+  assert.equal(preview().drafts,1);
+  run("UPDATE knowledge_wiki_sections SET body=? WHERE page_id=?", "[open](/knowledge/wiki?wikiPage="+old.id+")",referrer.id);
+  assert.equal(preview().drafts,0);
+  run("UPDATE knowledge_wiki_sections SET body='elsewhere' WHERE page_id=?",referrer.id);
+  assert.equal(preview().drafts,1);
+  run(`INSERT INTO knowledge_wiki_section_citations(id,section_id,document_id,chunk_id,quote_hash,created_at)
+    SELECT 'missing-sibling',id,'a','missing','a','now' FROM knowledge_wiki_sections WHERE page_id=?`,replacement.id);
+  assert.equal(preview().drafts,0);
+});
+
 test("busy ingest defers, failed backup and failed commit leave all rows intact",t=>{
   const {store,run,scalar,job,enable,archives}=fixture(t);
   job("old","succeeded");job("active","running");enable();
@@ -206,6 +221,33 @@ test("multi-block backups round-trip large jobs with non-ASCII content",t=>{
   const jobs=archived.rows.knowledge_ingest_jobs;
   assert.equal(jobs.length,2);
   assert.equal(JSON.parse(jobs.find((item:{id:string})=>item.id==="bulk").payload_json).text,text);
+  const abandoned=join(archives,"12345678-1234-1234-1234-123456789012.json.gz.part");
+  writeFileSync(abandoned,"partial");
+  utimesSync(abandoned,initial,initial);
+  job("another","succeeded");
+  const second=runWikiRetention(store,{},new Date("2026-03-04T00:00:00Z"))!;
+  assert.deepEqual(readdirSync(archives).sort(),[result.backup,second.backup].sort());
+});
+
+test("failed worker backs off and shutdown waits for a different scope's in-flight batch",async t=>{
+  const {store,job,archives,scalar}=fixture(t);
+  const scope={projectId:"1"};
+  job("blocked","succeeded",{},"wiki_generation","2000-01-01");
+  job("second","succeeded",scope,"wiki_generation","2000-01-01");
+  setWikiRetention(store,config,1,new Date(0));
+  setWikiRetention(store,{...config,scope},1,new Date(1000));
+  writeFileSync(archives,"unavailable");
+  await assert.rejects(dispatchDueWikiRetention(store));
+  assert.equal(wikiRetentionPolicy(store,{}).lastResult?.status,"failed");
+  assert.equal(dueWikiRetention(store)?.projectId,"1");
+  rmSync(archives);
+  const errors:unknown[]=[];
+  const stop=startWikiRetention(store,()=>errors.push("dispatch failure"),5);
+  await new Promise(resolve=>setTimeout(resolve,40));
+  await stop();
+  assert.deepEqual(errors,[]);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_ingest_jobs WHERE id='blocked'"),1);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_ingest_jobs WHERE id='second'"),0);
 });
 
 test("real preview and scheduled child respect the switch, daily cadence and 100-row budget",async t=>{

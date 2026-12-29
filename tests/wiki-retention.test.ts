@@ -217,7 +217,7 @@ test("compact GFM table links survive a competing WAL edit during indexing",t=>{
   let edited=false;
   t.mock.method(db,"prepare",(sql:string)=>{
     const stmt=prepare(sql);
-    if (sql.startsWith("INSERT OR IGNORE INTO knowledge_wiki_retention_links")) {
+    if (sql.startsWith("INSERT INTO knowledge_wiki_retention_links(page_id,target,resume)")) {
       const add=stmt.run.bind(stmt);
       t.mock.method(stmt,"run",(...args:unknown[])=>{
         if (!edited) {
@@ -263,6 +263,33 @@ test("cold previews can resume link indexing while cleanup stays disabled",t=>{
     assert.equal(wikiRetentionPolicy(store,{}).enabled,false);
     assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_pages"),3);
   } finally { db.close(); }
+});
+
+test("link indexing resumes inside one page history and invalidates partial progress on edit",t=>{
+  const {generate,run,store,scalar,preview}=fixture(t);
+  const old=generate("old");
+  generate("merged",["old"]);
+  assert.equal(prepareRetentionLinks(store).ready,true);
+  let referrer=generate("referrer");
+  for(let i=0;i<5;i++) referrer=generate("referrer");
+  const update="UPDATE knowledge_wiki_page_revisions SET body=? WHERE page_id=? AND revision=5";
+  const link="[Later](/knowledge/wiki?wikiPage="+old.id+")";
+  run(update,link,referrer.id);
+  const resume=()=>scalar("SELECT resume FROM knowledge_wiki_retention_links WHERE page_id=? AND target=''",referrer.id);
+  const step=()=>prepareRetentionLinks(store,0);
+  assert.equal(step().ready,false);
+  const first=resume();
+  assert.ok(first);
+  assert.equal(preview().drafts,0,"preview must include the unscanned tail");
+  assert.equal(step().ready,false);
+  assert.notEqual(resume(),first);
+  run(update,"clear",referrer.id);
+  assert.equal(resume(),undefined);
+  assert.equal(preview().drafts,1);
+  run(update,link,referrer.id);
+  for(let i=0;i<30 && !step().ready;i++) assert.equal(preview().drafts,0);
+  assert.equal(resume(),"");
+  assert.equal(preview().drafts,0);
 });
 
 test("a partial indexing checkpoint yields to other due scopes and ignores obsolete schedules",t=>{

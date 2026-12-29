@@ -117,16 +117,31 @@ function renderedLinks(body:string, record:(target:string)=>void) {
   if (/[<\[]|https?:\/\/|www\./i.test(body)) visit(fromMarkdown(body,markdownOptions));
 }
 
-// Include destinations that would be restored by a rollback.
+// Include destinations that would be restored by a rollback. The same
+// triggers invalidate the resume token and every destination on any edit.
 function scanPage(store:KnowledgeStore) {
-  const rows = store.db.prepare(`SELECT body FROM knowledge_wiki_pages WHERE id=@id
-    UNION ALL SELECT body FROM knowledge_wiki_sections WHERE page_id=@id
-    UNION ALL SELECT json_extract(section.value,'$.body') AS body
-      FROM knowledge_wiki_article_revisions r CROSS JOIN json_each(r.sections_json,'$.sections') section
-      WHERE r.page_id=@id AND json_type(section.value,'$.body')='text'
-    UNION ALL SELECT body FROM knowledge_wiki_page_revisions WHERE page_id=@id`);
-  return (id:string,record:(target:string)=>void) => {
-    for (const {body} of rows.iterate({id}) as Iterable<{body:string}>) scanBody(body,record);
+  const stages = [
+    "SELECT body FROM knowledge_wiki_pages WHERE id=?",
+    "SELECT body FROM knowledge_wiki_sections WHERE page_id=? ORDER BY id",
+    "SELECT body FROM knowledge_wiki_page_revisions WHERE page_id=? ORDER BY revision",
+    "SELECT sections_json AS snapshot FROM knowledge_wiki_article_revisions WHERE page_id=? ORDER BY revision",
+  ].map(sql=>store.db.prepare(sql+" LIMIT -1 OFFSET ?"));
+  const checkpoint=store.db.prepare("SELECT resume FROM knowledge_wiki_retention_links WHERE page_id=? AND target=''").pluck();
+  return (id:string,record:(target:string)=>void,shouldYield:()=>boolean) => {
+    const resume=checkpoint.get(id);
+    let [stage,offset]:[number,number]=resume ? JSON.parse(String(resume)) : [0,0];
+    for (;stage<stages.length;stage++,offset=0) {
+      const rows=stages[stage].iterate(id,offset) as Iterable<{body:string}|{snapshot:string}>;
+      for (const row of rows) {
+        if ("body" in row) scanBody(row.body,record);
+        else for (const section of JSON.parse(row.snapshot).sections ?? []) {
+          if (typeof section.body==="string") scanBody(section.body,record);
+        }
+        offset++;
+        if (shouldYield()) return JSON.stringify([stage,offset]);
+      }
+    }
+    return "";
   };
 }
 
@@ -148,7 +163,7 @@ function scanBody(body:string,record:(target:string)=>void) {
 }
 
 const unscanned = `SELECT p.id FROM knowledge_wiki_pages p
-  WHERE NOT EXISTS (SELECT 1 FROM knowledge_wiki_retention_links l WHERE l.page_id=p.id AND l.target='')`;
+  WHERE NOT EXISTS (SELECT 1 FROM knowledge_wiki_retention_links l WHERE l.page_id=p.id AND l.target='' AND l.resume='')`;
 
 // A link can predate its page. Store fixed-size fingerprints of destinations
 // without copying arbitrary URL parameters or fragments of the source text.
@@ -159,6 +174,8 @@ function checkpointLinks(store:KnowledgeStore, budgetMs:number, allowed:(first:b
   const scan = scanPage(store);
   const next = store.db.prepare(unscanned+" AND p.id>? ORDER BY p.id LIMIT ?").pluck();
   const add = store.db.prepare("INSERT OR IGNORE INTO knowledge_wiki_retention_links(page_id,target) VALUES(?,?)");
+  const mark = store.db.prepare(`INSERT INTO knowledge_wiki_retention_links(page_id,target,resume) VALUES(?,'',?)
+    ON CONFLICT(page_id,target) DO UPDATE SET resume=excluded.resume`);
   const deadline = Date.now()+budgetMs;
   let cursor = "", pageLimit=128;
   const step = store.db.transaction(()=>{
@@ -167,15 +184,22 @@ function checkpointLinks(store:KnowledgeStore, budgetMs:number, allowed:(first:b
     if (ingestBusy(store)) return "busy";
     const ids = next.all(cursor,pageLimit) as string[];
     if (!ids.length) return "done";
-    const pending = new Map<string,Set<string>>();
+    const pending = new Map<string,{links:Set<string>;resume:string}>();
+    let rows=0,targets=0;
     for (const id of ids) {
-      const links = new Set([""]);
-      scan(id,target=>{if (target) links.add(linkDigest(target));});
-      pending.set(id,links);
+      const links = new Set<string>();
+      const resume=scan(id,target=>{if (target) links.add(linkDigest(target));},
+        ()=>++rows>=pageLimit*4 || targets+links.size>=4096 || Date.now()>=deadline);
+      pending.set(id,{links,resume});
+      if (resume) break;
+      targets+=links.size;
       cursor=id;
       if (Date.now()>=deadline) break;
     }
-    for (const [id,links] of pending) for (const target of links) add.run(id,target);
+    for (const [id,{links,resume}] of pending) {
+      for (const target of links) add.run(id,target);
+      mark.run(id,resume);
+    }
     return "more";
   });
   do {
@@ -236,11 +260,12 @@ function linkedTargets(store:KnowledgeStore,scope:Scope) {
   const scan = scanPage(store);
   for (const id of store.db.prepare(unscanned).pluck().iterate() as Iterable<string>) {
     if (Date.now()>=deadline) throw new WikiLinkIndexRequired();
-    scan(id,target=>{
+    const resume=scan(id,target=>{
       if (!target) return;
       for (const match of lookup.all({target,project:scope.projectId??null,environment:scope.environment??null}))
         targets.add(String(match));
-    });
+    },()=>Date.now()>=deadline);
+    if (resume) throw new WikiLinkIndexRequired();
   }
   return (id:string,key:string) => targets.has(id) || !!cached.get(linkDigest(id),linkDigest(key));
 }

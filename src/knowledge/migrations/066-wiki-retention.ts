@@ -15,19 +15,19 @@ CREATE TABLE knowledge_wiki_retention (
 ) WITHOUT ROWID;
 CREATE INDEX idx_wiki_retention_due ON knowledge_wiki_retention(next_run_at) WHERE enabled=1;
 CREATE INDEX idx_wiki_generated_page ON knowledge_wiki_generation_state(generated_page_id);
--- One empty target denotes a scanned page, including pages without links.
+-- The empty target stores a checkpoint. An empty resume token means complete.
 -- Content changes invalidate all links on that page in the same transaction.
 CREATE TABLE knowledge_wiki_retention_links (
-  page_id TEXT NOT NULL, target TEXT NOT NULL, PRIMARY KEY(page_id,target)
+  page_id TEXT NOT NULL, target TEXT NOT NULL, resume TEXT NOT NULL DEFAULT '', PRIMARY KEY(page_id,target)
 ) WITHOUT ROWID;
 CREATE INDEX idx_wiki_retention_target ON knowledge_wiki_retention_links(target) WHERE target<>'';
 ${[
-  ["pages","id","body"],
-  ["sections","page_id","body"],
-  ["page_revisions","page_id","body"],
-  ["article_revisions","page_id","sections_json"],
-].flatMap(([table,id,content])=>["INSERT","UPDATE","DELETE"].map(event=>`
-CREATE TRIGGER wiki_retention_${table}_${event} AFTER ${event}${event==="UPDATE"?" OF "+id+","+content:""} ON knowledge_wiki_${table}
+  ["pages","id"],
+  ["sections","page_id"],
+  ["page_revisions","page_id"],
+  ["article_revisions","page_id"],
+].flatMap(([table,id])=>["INSERT","UPDATE","DELETE"].map(event=>`
+CREATE TRIGGER wiki_retention_${table}_${event} AFTER ${event} ON knowledge_wiki_${table}
 BEGIN
   DELETE FROM knowledge_wiki_retention_links WHERE page_id IN (${event==="UPDATE"?"OLD."+id+",NEW."+id:(event==="INSERT"?"NEW.":"OLD.")+id});
 END;`)).join("\n")}

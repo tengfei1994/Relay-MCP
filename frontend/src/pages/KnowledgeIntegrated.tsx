@@ -1,13 +1,14 @@
 import { LazyKnowledgeMarkup as KnowledgeMarkup } from "../components/LazyKnowledgeMarkup";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, Navigate, NavLink, useLocation, useSearchParams } from "react-router-dom";
-import { CheckCircle2, Plus, Library, ChevronLeft, ChevronRight, FileText, GitCompare, History, Boxes, Pencil, RefreshCw, ServerCog, ShieldAlert, Workflow, BookOpen } from "lucide-react";
+import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
+import { CheckCircle2, Plus, Library, ChevronLeft, ChevronRight, FileText, GitCompare, History, Pencil, RefreshCw, ShieldAlert, Workflow, BookOpen } from "lucide-react";
 import { api } from "../api/client";
 import { useAuth } from "../App";
 import { Badge, cardClass, formatDate, inputClass, StatePanel, StatusBadge } from "../components/KnowledgePrimitives";
 import { Button, ConfirmDialog, Dialog, Drawer, Field, Input, Textarea, useToast } from "../components/ui";
 import { ProviderSettings } from "../components/knowledge/ProviderSettings";
-import { StandardPage } from "../components/knowledge/KnowledgeFrame";
+import { ManageFrame, useManageLink } from "../components/knowledge/ManageFrame";
+import { knowledgeRouteScope, managePage, managePages } from "../components/shell/navigation";
 import { knowledgeItemScope, legacyKnowledgeRedirect, withKnowledgeScope, type KnowledgeScope } from "../knowledge/integrated-search";
 import { type WikiDirectoryPage } from "../knowledge/wiki-directory";
 import { WikiTopicReader, IllustratedSection, type ReadingArticle, type WikiFigure } from "../components/knowledge/WikiTopicReader";
@@ -223,10 +224,6 @@ function CandidatesPane({ isAdmin }: { isAdmin: boolean }) {
 
 const WIKI_STATUSES = ["draft", "published", "deprecated"] as const;
 
-function useKnowledgeScope(): KnowledgeScope {
-  return {};
-}
-
 function slugHeading(value: string) {
   return value.replace(/[`*_~]/g, "").trim().toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replace(/\s+/g, "-");
 }
@@ -439,7 +436,7 @@ function isWikiPageSelected(page: WikiDirectoryPage, selectedId?: string): boole
 
 
 
-function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; scope: KnowledgeScope; isAdmin: boolean; onRefresh: (updated: JsonRecord) => Promise<void> }) {
+function WikiDetail({ page, scope, outlineScope, isAdmin, onRefresh }: { page: JsonRecord; scope: KnowledgeScope; outlineScope: KnowledgeScope; isAdmin: boolean; onRefresh: (updated: JsonRecord) => Promise<void> }) {
   const toast = useToast();
   const sections = wikiSections(page);
   const pageCitations = records(page.citations);
@@ -558,10 +555,10 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
         {visible.length > 0 ? <div className="space-y-8">{visible.map((section, index) => {
           return <article key={text(section.id, `${section.kind}-${index}`)} id={`wiki-section-${text(section.id, `${section.kind}-${index}`)}`} className="scroll-mt-6">
             <div className="flex flex-wrap items-center gap-2"><h3 className="text-base font-semibold text-fg">{section.title}</h3>{section.kind === "version" && <Badge tone="blue">{section.productVersion}</Badge>}{section.kind === "difference" && <Badge tone="amber">Difference</Badge>}</div>
-            <div className="mt-2"><IllustratedSection section={section} version={selectedVersion} scope={scope} pageKey={text(page.pageKey)} /></div>
+            <div className="mt-2"><IllustratedSection section={section} version={selectedVersion} scope={scope} linkScope={outlineScope} pageKey={text(page.pageKey)} /></div>
           </article>;
         })}</div> : sections.length ? <p className="text-sm text-muted">No sections are available for this view.</p>
-          : <KnowledgeMarkup source={text(page.body)} wikiScope={scope} wikiPageKey={text(page.pageKey)} />}
+          : <KnowledgeMarkup source={text(page.body)} wikiScope={outlineScope} wikiPageKey={text(page.pageKey)} />}
       </div>
       {headings.length > 1 && <aside className="wiki-reader-aside lg:sticky lg:top-5 lg:self-start" aria-label="On this page">
         <p className="text-xs font-medium text-muted">On this page</p>
@@ -664,7 +661,7 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
             </div>
           </div>
           <div className="mt-4">
-            {revisionDiffMode === "snapshot" ? <div className="rounded-md border border-white/10 p-3"><KnowledgeMarkup source={selectedRevisionBody} wikiScope={scope} wikiPageKey={text(page.pageKey)} /></div>
+            {revisionDiffMode === "snapshot" ? <div className="rounded-md border border-white/10 p-3"><KnowledgeMarkup source={selectedRevisionBody} wikiScope={outlineScope} wikiPageKey={text(page.pageKey)} /></div>
               : diffLoading ? <p className="text-sm text-muted">Loading revision diff…</p>
                 : revisionDiffMode === "incremental" && !canComparePrevious ? <p className="rounded-md border border-white/10 bg-black/10 p-3 text-sm text-muted">No previous revision is available. Select Snapshot to read this version.</p>
                   : diff ? <pre className="max-h-[32rem] overflow-auto whitespace-pre-wrap rounded-md border border-white/10 bg-black/20 p-3 font-mono text-xs leading-5 text-fg">{diff}</pre>
@@ -679,16 +676,25 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
 
 
 export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
-  const scope = useKnowledgeScope();
+  const [params] = useSearchParams();
+  const scope = knowledgeRouteScope(params);
+  return <WikiReader key={JSON.stringify(scope)} isAdmin={isAdmin} scope={scope}/>;
+}
+
+function WikiReader({ isAdmin, scope }: { isAdmin: boolean; scope: KnowledgeScope }) {
   const [params, setParams] = useSearchParams();
   const selectedPage = params.get("wikiPage");
   const selectedKey = params.get("wikiKey");
   const selectedTopic = params.get("wikiTopic") ?? "";
+  // A project outline can include global pages. Keep the outline scope when reading one.
+  const globalPage = params.get("wikiPageScope") === "global";
+  const detailScope: KnowledgeScope = globalPage ? {} : scope;
   const [searchInput, setSearchInput] = useState("");
   const [filters, setFilters] = useState({ search: "", status: "", version: "" });
   const [levels, setLevels] = useState<Map<string, WikiNavigationLevel>>(new Map());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [page, setPage] = useState<JsonRecord>();
+  const articleScope = knowledgeItemScope(page);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const toast = useToast();
@@ -770,7 +776,16 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
     (async () => {
       try {
         const options = { signal: controller.signal };
-        const data = selectedKey ? await api.knowledgeWikiResolve(selectedKey, scope, options) : await api.knowledgeWikiPage(selectedPage!, scope, options);
+        const readArticle = (target: KnowledgeScope) => selectedKey
+          ? api.knowledgeWikiResolve(selectedKey, target, options)
+          : api.knowledgeWikiPage(selectedPage!, target, options);
+        const data = await readArticle(detailScope).catch((err: unknown) => {
+          // Older bookmarks kept the outline project even for global pages.
+          // Only retry a scope mismatch, using the independently authorized global reader.
+          if (controller.signal.aborted || !detailScope.projectId || !(err instanceof Error) ||
+              !["Knowledge access denied", "Wiki page not found in the selected scope"].includes(err.message)) throw err;
+          return readArticle({});
+        });
         const detail = asRecord(data.page);
         if (!controller.signal.aborted) setPage(detail);
       } catch (err) {
@@ -778,7 +793,7 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
       }
     })();
     return () => controller.abort();
-  }, [selectedPage, selectedKey, scope.projectId, scope.environment]);
+  }, [selectedPage, selectedKey, detailScope.projectId, detailScope.environment]);
   useEffect(() => {
     if (!showCreate) return;
     api.productDocumentsList({ ...scope, status: "published", limit: 100, offset: 0 }).then((data) => setSources(records(data.documents))).catch((err) => setError(errText(err, "Unable to load published sources")));
@@ -789,12 +804,14 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
     const id = text(item.id), key = text(item.pageKey);
     if (id) { next.set("wikiPage", id); next.delete("wikiKey"); }
     else if (key) { next.set("wikiKey", key); next.delete("wikiPage"); }
+    if (scope.projectId && !knowledgeItemScope(item).projectId) next.set("wikiPageScope", "global");
+    else next.delete("wikiPageScope");
     if (text(item.directoryPath) !== selectedTopic) next.delete("wikiTopic");
     return next;
   });
   const closePage = () => setParams((current) => {
     const next = new URLSearchParams(current);
-    next.delete("wikiPage"); next.delete("wikiKey");
+    next.delete("wikiPage"); next.delete("wikiKey"); next.delete("wikiPageScope");
     if (!selectedPage && !selectedKey) next.delete("wikiTopic");
     return next;
   });
@@ -811,7 +828,7 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
     if (!levels.get(path)?.readerRequested || levels.get(path)?.error) void loadLevel(path, false, undefined, true);
     setParams((current) => {
       const next = new URLSearchParams(current);
-      next.set("wikiTopic", path); next.delete("wikiPage"); next.delete("wikiKey");
+      next.set("wikiTopic", path); next.delete("wikiPage"); next.delete("wikiKey"); next.delete("wikiPageScope");
       return next;
     });
   };
@@ -883,7 +900,8 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
       dirty={Boolean(create.pageKey || create.title || create.body || create.productVersion || create.reason || sourceRefs.length)}
       onClose={() => { setShowCreate(false); setCreateError(""); }}
       title="Create Wiki page"
-      description="Link one or more published product sources and provide an audited creation reason."
+      description={(scope.projectId ? ["Project " + scope.projectId, scope.environment].filter(Boolean).join(" · ") : "Global Wiki") +
+        ". Link published product sources and provide a reason for creating the page."}
       footer={<>
         <Button type="button" variant="ghost" disabled={createBusy} onClick={() => { setShowCreate(false); setCreateError(""); }}>Cancel</Button>
         <Button type="submit" form="create-wiki-page-form" variant="primary" loading={createBusy} disabled={!sourceRefs.length || !create.pageKey.trim() || !create.title.trim() || !create.body.trim() || !create.reason.trim()}>Create page</Button>
@@ -925,8 +943,9 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
     </Dialog>
     <section className="wiki-reading-panel" ref={reader} aria-label="Wiki article">
       {reading && <button type="button" className="wiki-back" onClick={closePage}><ChevronLeft size={15} />{selectedTopic && (selectedPage || selectedKey) ? "Back to topic" : "Back to outline"}</button>}
+      {page && scope.projectId && !articleScope.projectId && <p className="text-sm text-muted">Global Wiki article · Changes apply across projects.</p>}
       {selectedPage || selectedKey
-        ? page ? <WikiDetail key={wikiPageId(page)} page={page} scope={scope} isAdmin={isAdmin} onRefresh={async (updated) => {
+        ? page ? <WikiDetail key={wikiPageId(page)} page={page} scope={articleScope} outlineScope={scope} isAdmin={isAdmin} onRefresh={async (updated) => {
             setPage(updated);
             for (const [path, level] of levels) {
               if (level.pages.some(item => isWikiPageSelected(item, selectedId))) void loadLevel(path);
@@ -947,41 +966,54 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
   </div>;
 }
 function GatesPane() {
+  const href = useManageLink();
   const [gates, setGates] = useState<JsonRecord>();
   const [error, setError] = useState("");
-  const load = () => { setError(""); api.knowledgeReleaseGates().then((value) => setGates(asRecord(value))).catch((err) => setError(errText(err, "Unable to load release gates"))); };
-  useEffect(() => { load(); }, []);
-  if (error && !gates) return <StatePanel state="error" message={error} onRetry={load} />;
-  if (!gates) return <StatePanel state="loading" message="Running release gates…" />;
+  const [busy, setBusy] = useState(false);
+  const load = async () => {
+    setBusy(true); setError("");
+    try { setGates(asRecord(await api.knowledgeReleaseGates())); }
+    catch (err) { setError(errText(err, "Unable to load release checks")); }
+    finally { setBusy(false); }
+  };
+  useEffect(() => { void load(); }, []);
+  if (!gates) return error ? <StatePanel state="error" message={error} onRetry={load} /> :
+    <StatePanel state="loading" message="Running release checks…" />;
   const checks = Object.entries(gates.checks ?? {}) as Array<[string, JsonRecord]>;
-  return <div className="knowledge-integrated-surface space-y-4">
-    <section className={cardClass}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2"><CheckCircle2 size={16} className={gates.ready ? "text-mint" : "text-coral"} /><h3 className="font-medium text-fg">Release gates</h3></div>
-        <div className="flex items-center gap-2"><StatusBadge value={gates.ready ? "ready" : "blocked"} /><button className={btnGhost} onClick={load}><RefreshCw size={13} /> Re-run</button></div>
-      </div>
-      <p className="mt-1 text-xs text-muted">Checked at {formatDate(gates.checkedAt)}</p>
-      <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {checks.map(([name, check]) => <div key={name} className="rounded-md border border-white/10 p-3">
-          <div className="flex items-center justify-between gap-2"><span className="text-xs text-fg">{name}</span><StatusBadge value={check?.ok ? "ok" : "failed"} /></div>
-          <p className="mt-1 text-[11px] text-muted">{Object.entries(check ?? {}).filter(([key]) => key !== "ok" && key !== "findings").map(([key, value]) => `${key}: ${String(value)}`).join(" — ") || "no details"}</p>
-          {Array.isArray(check?.findings) && check.findings.length > 0 && <ul className="mt-1 list-disc pl-4 text-[11px] text-coral">{check.findings.map((finding: string) => <li key={finding}>{finding}</li>)}</ul>}
-        </div>)}
-      </div>
-    </section>
-    {!gates.ready && <section className="rounded-lg border border-coral/40 bg-coral/10 p-4 text-sm text-coral">
-      <div className="flex items-center gap-2"><ShieldAlert size={15} /><p className="font-medium">Findings</p></div>
-      <ul className="mt-2 list-disc pl-5">{(gates.failures ?? []).map((failure: string) => <li key={failure}>{failure}</li>)}</ul>
+  const issues = checks.filter(([, check]) => !check.ok).length;
+  const destinations: Record<string, [string, string]> = {
+    providers: ["Models", "/knowledge/integrated/models"],
+    reindex: ["Search index", "/knowledge/operations/index?panel=reindex"],
+    importMetrics: ["Ingest", "/knowledge/operations/ingest"],
+    wiki: ["Wiki generation", "/knowledge/operations/wiki-generation"],
+  };
+  return <>
+    <header className="km-head">
+      <div><h2>Release checks</h2><p>Checked {formatDate(gates.checkedAt)} · {gates.ready ? "Ready for release" : "Release blocked"}</p></div>
+      <Button variant="primary" size="sm" loading={busy} onClick={load}><RefreshCw size={16}/>Run checks</Button>
+    </header>
+    {error && <p role="alert" className="ui-field-error">{error}</p>}
+    {!gates.ready && <section className="km-warning">
+      <strong><ShieldAlert className="inline" size={17}/> {issues || "Release"} {issues === 1 ? "issue" : "issues"} to review</strong>
+      <ul>{(gates.failures ?? []).map(failure => <li key={failure}>{failure}</li>)}</ul>
     </section>}
-  </div>;
+    {checks.sort(([,a],[,b]) => Number(Boolean(a.ok)) - Number(Boolean(b.ok))).map(([name, check]) => {
+      const target = destinations[name];
+      const label = name.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+      return <div className="km-row" key={name}>
+        <span className={check.ok ? "km-icon green" : "km-icon orange"}>{check.ok ? <CheckCircle2/> : <ShieldAlert/>}</span>
+        <div className="km-copy"><strong>{label[0].toUpperCase() + label.slice(1)}</strong>
+          <small>{Object.entries(check).filter(([key]) => key !== "ok" && key !== "findings")
+            .map(([key,value]) => key.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase() + " " + String(value)).join(" · ")}</small>
+          {Array.isArray(check.findings) && check.findings.map(item => <small key={item}>{item}</small>)}
+          {!check.ok && target && <Link className="km-link" to={href(target[1])}>Open {target[0]}</Link>}
+        </div>
+        <StatusBadge value={check.ok ? "ok" : "failed"} />
+      </div>;
+    })}
+  </>;
 }
 
-const TABS = [
-  ["providers", "Providers", ServerCog],
-  ["models", "Models", Boxes],
-  ["engines", "Engine assignments", Workflow],
-  ["gates", "Release gates", CheckCircle2],
-] as const;
 const legacyTabRedirects: Record<string, string> = {
   sessions: "/knowledge/sessions",
   candidates: "/knowledge/candidate-insights",
@@ -990,19 +1022,18 @@ const legacyTabRedirects: Record<string, string> = {
 
 export default function KnowledgeIntegrated() {
   const { user } = useAuth();
-  const isAdmin = Boolean(user?.isAdmin);
-  const location = useLocation();
+  const { pathname } = useLocation();
   const [params] = useSearchParams();
-  const pathTab = TABS.find(([key]) => location.pathname.endsWith("/" + key))?.[0];
-  const requestedTab = pathTab ?? params.get("tab");
-  const legacyRoute = requestedTab ? legacyTabRedirects[requestedTab] : undefined;
-  if (legacyRoute) return <Navigate to={legacyKnowledgeRedirect(legacyRoute, params)} replace />;
-  const tab = TABS.find(([key]) => key === requestedTab)?.[0] ?? "providers";
-  return <StandardPage>
-    <nav className="shell-page-tabs settings-tabs mb-6" aria-label="Control plane sections">
-      {TABS.map(([key, label, Icon]) => <NavLink key={key} to={`/knowledge/integrated/${key}`} className={`shell-page-tab${tab === key ? " active" : ""}`} aria-current={tab === key ? "page" : undefined}><Icon size={14} /> {label}</NavLink>)}
-    </nav>
-    {tab !== "gates" && <ProviderSettings key={tab} tab={tab} isAdmin={isAdmin} />}
-    {tab === "gates" && <GatesPane />}
-  </StandardPage>;
+  const tab = managePage(pathname)?.id;
+  if (!tab) {
+    const requested = params.get("tab") ?? "providers";
+    const path = Object.hasOwn(legacyTabRedirects, requested) ? legacyTabRedirects[requested]
+      : managePages.find(p => p.id === requested)?.path ?? "/knowledge/integrated/providers";
+    return <Navigate to={legacyKnowledgeRedirect(path, params)} replace />;
+  }
+  return <ManageFrame>
+    {tab === "gates" && <GatesPane/>}
+    {(tab === "models" || tab === "engines" || tab === "providers") &&
+      <ProviderSettings key={tab} tab={tab} isAdmin={Boolean(user?.isAdmin)} />}
+  </ManageFrame>;
 }

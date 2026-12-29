@@ -46,9 +46,40 @@ export const primaryNavigation: readonly PrimaryNavItem[] = [
   { label: "Tokens", path: "/tokens", icon: KeyRound, userOnly: true },
   { label: "Admin", path: "/admin", icon: ShieldCheck, adminOnly: true },
 ];
+// Wiki endpoints accept an environment only within an explicit project.
+export function knowledgeRouteScope(params: URLSearchParams) {
+  const projectId = params.get("projectId")?.trim() || undefined;
+  const environment = projectId ? params.get("environment")?.trim() || undefined : undefined;
+  return { projectId, environment };
+}
+
+export const managePages = [
+  { id: "capture", label: "Capture", group: "Operations", path: "/knowledge/operations/capture", adminOnly: true },
+  { id: "ingest", label: "Ingest", group: "Operations", path: "/knowledge/operations/ingest", adminOnly: true },
+  { id: "index", label: "Search index", group: "Operations", path: "/knowledge/operations/index", adminOnly: true },
+  { id: "wiki-generation", label: "Wiki generation", group: "Operations", path: "/knowledge/operations/wiki-generation", adminOnly: true },
+  { id: "gates", label: "Release checks", group: "Operations", path: "/knowledge/integrated/gates", adminOnly: true },
+  { id: "providers", label: "Connections", group: "Configuration", path: "/knowledge/integrated/providers", adminOnly: false },
+  { id: "models", label: "Models", group: "Configuration", path: "/knowledge/integrated/models", adminOnly: false },
+  { id: "engines", label: "Engine assignments", group: "Configuration", path: "/knowledge/integrated/engines", adminOnly: true },
+] as const;
+
+export function managePage(path: string) {
+  // Match the router's decoded path, keeping encoded separators inside their segment.
+  try {
+    const decoded = decodeURI(path).toLowerCase();
+    return managePages.find(item => matchesPath(decoded, item.path, true));
+  } catch { return undefined; }
+}
+
+export function manageHome(isAdmin: boolean, lastPath?: string | null) {
+  const last = managePage(lastPath ?? "");
+  if (last && (!last.adminOnly || isAdmin)) return last.path;
+  return isAdmin ? "/knowledge/operations/index" : "/knowledge/integrated/providers";
+}
+
 export const knowledgeNavigation = [
   { label: "Overview", path: "/knowledge", matches: (pathname: string) => matchesPath(pathname, "/knowledge", true) },
-  { label: "Control plane", path: "/knowledge/integrated/providers", matches: (pathname: string) => matchesPath(pathname, "/knowledge/integrated") },
   { label: "Wiki", path: "/knowledge/wiki", matches: (pathname: string) => matchesPath(pathname, "/knowledge/wiki") },
   { label: "Product docs", path: "/knowledge/product-docs", matches: (pathname: string) => matchesPath(pathname, "/knowledge/product-docs") },
   { label: "Solutions", path: "/knowledge/solution", matches: (pathname: string) => matchesPath(pathname, "/knowledge/solution") },
@@ -68,7 +99,7 @@ export const knowledgeNavigation = [
       "/knowledge/memory-submissions",
     ].some((path) => matchesPath(pathname, path)),
   },
-  { label: "Operations", adminOnly: true, path: "/knowledge/operations/capture", matches: (pathname: string) => matchesPath(pathname, "/knowledge/operations") },
+  { label: "Manage", path: "/knowledge/integrated/providers", matches: (path: string) => Boolean(managePage(path)) },
 ];
 
 export const pageTabNavigation = {
@@ -83,12 +114,6 @@ export const pageTabNavigation = {
     { label: "Project memory", path: "/knowledge/memory", end: true, matches: (pathname: string) => matchesPath(pathname, "/knowledge/memory", true) },
     { label: "Review", path: "/knowledge/memory-submissions", end: true, matches: (pathname: string) => matchesPath(pathname, "/knowledge/memory-submissions", true) },
   ],
-  operations: [
-    { label: "Capture", path: "/knowledge/operations/capture", end: true, matches: (pathname: string) => matchesPath(pathname, "/knowledge/operations/capture") },
-    { label: "Ingest", path: "/knowledge/operations/ingest", end: true, matches: (pathname: string) => matchesPath(pathname, "/knowledge/operations/ingest") },
-    { label: "Index and providers", path: "/knowledge/operations/index", end: true, matches: (pathname: string) => matchesPath(pathname, "/knowledge/operations/index") },
-    { label: "Wiki generation", path: "/knowledge/operations/wiki-generation", end: true, adminOnly: true, matches: (pathname: string) => matchesPath(pathname, "/knowledge/operations/wiki-generation") },
-  ],
 } as const;
 
 const otherPages: Record<string, string> = {
@@ -96,8 +121,6 @@ const otherPages: Record<string, string> = {
   "/knowledge/candidate-insights": "Candidate insights", "/knowledge/confirmed-memory": "Confirmed memory",
   "/account": "Account", "/knowledge/candidates": "Historical candidates",
   "/knowledge/cases": "Cases", "/knowledge/patterns": "Patterns",
-  "/knowledge/integrated/providers": "Providers", "/knowledge/integrated/gates": "Release gates",
-  "/knowledge/integrated/models": "Models", "/knowledge/integrated/engines": "Engine assignments",
 };
 
 export function routeLabel(path: string, search: string) {
@@ -114,7 +137,7 @@ export function routeLabel(path: string, search: string) {
   }
   if (path === "/tokens/agents") return "Agent tokens";
   const section = knowledgeNavigation.find(item => item.matches(path));
-  const label = otherPages[path] ?? Object.values(pageTabNavigation).flat().find(item => item.path === path)?.label;
+  const label = managePage(path)?.label ?? otherPages[path] ?? Object.values(pageTabNavigation).flat().find(item => item.path === path)?.label;
   if (section && path !== "/knowledge") return label ? label + " · " + section.label : section.label;
   return label ?? primaryNavigation.find(item => item.path === path)?.label ?? "Workspace";
 }

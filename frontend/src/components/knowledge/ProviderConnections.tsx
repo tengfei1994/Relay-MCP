@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, Search, Trash2 } from "lucide-react";
 import { api, type ProviderSummary } from "../../api/client";
 import { providerName, type RuntimeModel } from "../../knowledge/provider-models";
 import { formatDate } from "../KnowledgePrimitives";
@@ -8,22 +8,29 @@ import { Button, ConfirmDialog, Dialog, Field, Input, useToast } from "../ui";
 export function ProviderConnections({ connections, providers, reload, isAdmin }: {
   connections: ProviderSummary[]; providers: RuntimeModel[]; reload: () => void; isAdmin: boolean;
 }) {
+  const [query, setQuery] = useState("");
+  const match = (name: string, endpoint?: string) => (name + " " + (endpoint ?? "")).toLowerCase().includes(query.trim().toLowerCase());
   const [target, setTarget] = useState<ProviderSummary | "new">();
   const [removing, setRemoving] = useState<ProviderSummary>();
   const external = [...new Map(providers.filter(p => !isAdmin || !p.connectionId)
     .map(p => [p.connectionId ?? p.id, p])).values()];
-  return <section className="settings-section" aria-label="Providers">
+  return <section className="settings-section" aria-label="Connections">
     <header className="settings-header">
-      <div><h2>Providers</h2><p>Manage the Base URL and encrypted API token for each provider.</p></div>
+      <div><h2>Connections</h2><p>{isAdmin ? "Manage endpoints and encrypted API tokens." : "Provider connections for this workspace."}</p></div>
+      <div className="settings-tools">
+      <label className="settings-search"><Search size={15}/><Input type="search" aria-label="Search connections" placeholder="Find a connection"
+        value={query} onChange={event => setQuery(event.target.value)}/></label>
       {isAdmin && <Button size="sm" variant="primary" onClick={() => setTarget("new")}><Plus size={15}/>Add provider</Button>}
+      </div>
     </header>
     <div className="settings-list">
       <div className="settings-row provider-row settings-columns" aria-hidden="true">
         <span>Provider</span><span>Base URL</span><span>API token</span><span/>
       </div>
       {!connections.length && !external.length && <p className="settings-empty">No providers connected.</p>}
-      {connections.map(c => <div className="settings-row provider-row" key={c.id}>
-        <strong>{c.name}</strong>
+      {query.trim() && !connections.some(c => match(c.name, c.baseUrl)) && !external.some(p => match(providerName(p), p.baseUrl)) && <p className="settings-empty">No matching connections.</p>}
+      {connections.filter(c => match(c.name, c.baseUrl)).map(c => <div className="settings-row provider-row" key={c.id}>
+        <strong><span className="km-icon" aria-hidden="true">{c.name.slice(0, 2).toUpperCase()}</span>{c.name}</strong>
         <span className="settings-url">{c.baseUrl}</span>
         <span className="settings-meta">Encrypted</span>
         <div className="settings-actions">
@@ -33,8 +40,8 @@ export function ProviderConnections({ connections, providers, reload, isAdmin }:
             onClick={() => setRemoving(c)}><Trash2 size={15}/></Button>
         </div>
       </div>)}
-      {external.map(p => <div className="settings-row provider-row" key={p.id}>
-        <strong>{providerName(p)}</strong><span>{p.baseUrl || "—"}</span>
+      {external.filter(p => match(providerName(p), p.baseUrl)).map(p => <div className="settings-row provider-row" key={p.id}>
+        <strong><span className="km-icon" aria-hidden="true">{providerName(p).slice(0, 2).toUpperCase()}</span>{providerName(p)}</strong><span>{p.baseUrl || "—"}</span>
         <span className="settings-meta">{p.tokenConfigured ? "Configured" : "Missing"}</span><span className="settings-meta">Read only</span>
       </div>)}
     </div>

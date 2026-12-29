@@ -2,8 +2,26 @@ import type { EngineStatus, IntakeStats, ProviderConnection } from "../api/clien
 
 export interface RuntimeModel {
   id: string; provider?: string; connectionId?: string; connectionName?: string;
-  kind: string; modelId: string; status: string; lastTestAt?: string; lastErrorCode?: string;
+  kind: string; modelId: string; status: string; lastTestAt?: string; lastErrorCode?: string; reindexRequired?: boolean;
   baseUrl?: string; tokenConfigured?: boolean; dimensions?: number; indexVersion?: number;
+}
+
+export function modelTestStatus(record: RuntimeModel) {
+  if (record.lastErrorCode || (record.lastTestAt && record.status === "degraded")) return "Test failed";
+  if (record.reindexRequired || record.status === "pending_reindex") return "Reindex pending";
+  return record.lastTestAt ? "Test passed" : "Untested";
+}
+
+export function modelLibraryStatus(records: RuntimeModel[], missing = false) {
+  const active = records.filter(record => record.status !== "disabled");
+  const warnings: string[] = missing ? ["Missing from catalog"] : [];
+  if (!records.length) return missing ? warnings[0] : "Untested";
+  if (!active.length) return [...warnings, "Disabled"].join(" · ");
+  if (active.some(record => modelTestStatus(record) === "Test failed")) warnings.push("Test failed");
+  if (active.some(record => record.reindexRequired || record.status === "pending_reindex")) warnings.push("Reindex pending");
+  if (active.some(record => !record.lastTestAt && !record.lastErrorCode)) warnings.push("Untested");
+  if (active.length < records.length) warnings.push("Partially disabled");
+  return warnings.join(" · ") || "Test passed";
 }
 
 export interface ModelChoice {

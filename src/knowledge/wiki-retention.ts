@@ -173,16 +173,23 @@ const linkDigest = (target:string) => createHash("sha256").update(target).digest
 function checkpointLinks(store:KnowledgeStore, budgetMs:number, allowed:(first:boolean)=>"stale"|"done"|"scan") {
   const scan = scanPage(store);
   const next = store.db.prepare(unscanned+" AND p.id>? ORDER BY p.id LIMIT ?").pluck();
+  const first = store.db.prepare(unscanned+" ORDER BY p.id LIMIT ?").pluck();
   const add = store.db.prepare("INSERT OR IGNORE INTO knowledge_wiki_retention_links(page_id,target) VALUES(?,?)");
   const mark = store.db.prepare(`INSERT INTO knowledge_wiki_retention_links(page_id,target,resume) VALUES(?,'',?)
     ON CONFLICT(page_id,target) DO UPDATE SET resume=excluded.resume`);
   const deadline = Date.now()+budgetMs;
-  let cursor = "", pageLimit=128;
+  let cursor:string|undefined, pageLimit=128;
   const step = store.db.transaction(()=>{
     const state=allowed(!cursor);
     if (state!=="scan") return state;
     if (ingestBusy(store)) return "busy";
-    const ids = next.all(cursor,pageLimit) as string[];
+    // An earlier page can be invalidated between transactions. Before
+    // declaring completion check the entire index in the same snapshot.
+    let ids = cursor===undefined ? [] : next.all(cursor,pageLimit) as string[];
+    if (!ids.length) {
+      cursor=undefined;
+      ids=first.all(pageLimit) as string[];
+    }
     if (!ids.length) return "done";
     const pending = new Map<string,{links:Set<string>;resume:string}>();
     let rows=0,targets=0;
@@ -399,6 +406,7 @@ export function runWikiRetention(store: KnowledgeStore, scope: Scope, now = new 
   if (store.db.pragma("foreign_keys",{simple:true}) !== 1 || store.db.inTransaction)
     throw Error("Wiki retention requires an independent connection with foreign keys");
   let backup: ReturnType<typeof archiveWikiRows> | undefined;
+  let commitPending=false;
   try {
     // The read snapshot covers policy, selection and backup. If a concurrent
     // edit commits, WAL refuses to upgrade it to a writer (BUSY_SNAPSHOT).
@@ -424,13 +432,17 @@ export function runWikiRetention(store: KnowledgeStore, scope: Scope, now = new 
       work.jobs = work.jobs.slice(0,batchSize-work.drafts.length-work.revisions.length);
       backup = archiveWikiRows(store,work);
       backup.removeRows();
-      return finish({...counts(work),status:"completed",backup:backup.name},total>batchSize ? 15*60_000 : day);
+      const completed=finish({...counts(work),status:"completed",backup:backup.name},total>batchSize ? 15*60_000 : day);
+      commitPending=true;
+      return completed;
     }).deferred();
     // A failure to clear a marker must never discard a committed backup.
     backup?.committed();
     return result;
   } catch (error) {
-    backup?.discard();
+    // Once the transaction callback returned, COMMIT may have succeeded
+    // even if the caller received an error. Preserve its recovery marker.
+    if (!commitPending && !store.db.inTransaction) backup?.discard();
     throw error;
   }
 }

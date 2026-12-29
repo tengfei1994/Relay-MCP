@@ -237,6 +237,29 @@ test("compact GFM table links survive a competing WAL edit during indexing",t=>{
   } finally {editor.close();}
 });
 
+test("index completion rechecks a page edited behind the scan cursor",t=>{
+  const {db,store,generate,run,scalar,preview}=fixture(t);
+  const old=generate("old");
+  generate("merged",["old"]);
+  const referrer=generate("referrer");
+  const transaction=db.transaction.bind(db);
+  let edited=false;
+  t.mock.method(db,"transaction",(fn:()=>unknown)=>{
+    const tx=transaction(fn);
+    return {deferred(){
+      const result=tx.deferred();
+      if (!edited) {
+        edited=true;
+        run("UPDATE knowledge_wiki_pages SET body=? WHERE id=?","[Read](?wikiPage="+old.id+")",referrer.id);
+      }
+      return result;
+    }};
+  });
+  assert.deepEqual(prepareRetentionLinks(store),{ready:true,busy:false});
+  assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_retention_links WHERE page_id=?",referrer.id),2);
+  assert.equal(preview().drafts,0);
+});
+
 test("cold previews can resume link indexing while cleanup stays disabled",t=>{
   const {store,file,generate,scalar,job,run}=fixture(t);
   const old=generate("old");
@@ -373,6 +396,23 @@ test("concurrent edits invalidate the exact selection after backup, preserving b
     setWikiRetention(store,{...config,version:1},1,initial);
     assert.equal(runWikiRetention(store,{},due,original),undefined);
   } finally { editor.close(); }
+});
+
+test("a reported error after commit preserves the verified backup and recovery marker",t=>{
+  const {store,db,job,enable,archives,scalar}=fixture(t);
+  job("old","succeeded");
+  enable();
+  const transaction=db.transaction.bind(db);
+  t.mock.method(db,"transaction",(fn:()=>unknown)=>{
+    const tx=transaction(fn);
+    return {deferred(){ tx.deferred(); throw Error("commit outcome unknown"); }};
+  });
+  assert.throws(()=>runWikiRetention(store,{},due),/commit outcome unknown/);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_ingest_jobs"),0);
+  const name=wikiRetentionPolicy(store,{}).lastResult!.backup!;
+  assert.deepEqual(readdirSync(archives).sort(),[name,name+".pending-"+process.pid]);
+  const archive=JSON.parse(gunzipSync(readFileSync(join(archives,name))).toString());
+  assert.equal(archive.rows.knowledge_ingest_jobs[0].id,"old");
 });
 
 test("multi-block backups round-trip large jobs with non-ASCII content",t=>{

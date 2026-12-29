@@ -53,6 +53,10 @@ test("Knowledge navigation gives every capability one canonical visible owner", 
   assert.equal(manageHome(true,"https://other.example"), "/knowledge/operations/index");
   assert.equal(managePage("/knowledge/integrated/gates/extra"), undefined);
   assert.equal(managePage("/knowledge/integrated/GATES")?.adminOnly, true);
+  assert.equal(managePage("/knowledge/operations/%69ndex")?.adminOnly, true);
+  assert.equal(managePage("/knowledge/%6fperations/capture")?.id, "capture");
+  assert.equal(managePage("/knowledge/operations%2Findex"), undefined);
+  assert.equal(managePage("/knowledge/operations/%"), undefined);
 });
 
 test("Manage and Wiki keep the explicit project together with its environment", () => {

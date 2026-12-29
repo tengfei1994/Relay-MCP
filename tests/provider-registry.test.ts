@@ -34,6 +34,7 @@ test("standalone tests follow configuration changes and survive reindex completi
   assert.equal(registry.upsert({ ...input, timeoutMs: 45000 }).lastTestAt, tested.lastTestAt);
   assert.equal(registry.upsert({ ...input, modelId: "m2" }).lastTestAt, undefined);
   registry.markTest(input.id, { ok: false, errorCode: "timeout" });
+  assert.equal(registry.upsert({ ...input, modelId: "m2", timeoutMs: 90000 }).status, "degraded");
   const changed = registry.upsert({ ...input, modelId: "m2", baseUrl: "https://two.test/v1" });
   assert.equal(changed.lastTestAt, undefined);
   assert.equal(changed.lastErrorCode, undefined);

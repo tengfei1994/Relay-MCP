@@ -151,7 +151,8 @@ export class ProviderRegistry {
       (input.secretRef !== undefined && existing.secret_ref !== input.secretRef)
     )));
     const indexVersion = changedEmbedding ? Number(existing?.index_version ?? 1) + 1 : Number(existing?.index_version ?? 1);
-    const status: ManagedProviderStatus = changedEmbedding ? "pending_reindex" : "ready";
+    const status: ManagedProviderStatus = changedEmbedding ? "pending_reindex" :
+      !resetTest && existing?.last_error_code ? "degraded" : existing?.reindex_required ? "pending_reindex" : "ready";
     this.store.db.prepare(`INSERT INTO knowledge_provider_configs(id,kind,provider,base_url,model_id,dimensions,batch_size,timeout_ms,concurrency,max_retries,data_residency,status,secret_ref,token_configured,reindex_required,index_version,quota_max_calls,quota_window_ms,last_test_at,last_error_code,created_by,created_at,updated_at,disabled_at,connection_id)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,provider=excluded.provider,base_url=excluded.base_url,model_id=excluded.model_id,dimensions=excluded.dimensions,batch_size=excluded.batch_size,timeout_ms=excluded.timeout_ms,concurrency=excluded.concurrency,max_retries=excluded.max_retries,data_residency=excluded.data_residency,status=excluded.status,secret_ref=COALESCE(excluded.secret_ref,knowledge_provider_configs.secret_ref),token_configured=CASE WHEN excluded.secret_ref IS NOT NULL THEN 1 ELSE knowledge_provider_configs.token_configured END,reindex_required=CASE WHEN excluded.reindex_required=1 THEN 1 ELSE knowledge_provider_configs.reindex_required END,index_version=excluded.index_version,quota_max_calls=excluded.quota_max_calls,quota_window_ms=excluded.quota_window_ms,
@@ -171,7 +172,28 @@ export class ProviderRegistry {
   get(id: string): ProviderConfigMetadata | undefined { const row = this.row(id); return row ? rowToConfig(row) : undefined; }
   list(): ProviderConfigMetadata[] { return (this.store.db.prepare(`SELECT p.*, c.name AS connection_name FROM knowledge_provider_configs p
     LEFT JOIN knowledge_provider_connections c ON c.id=p.connection_id ORDER BY p.kind,p.provider,p.id`).all() as Array<Record<string, unknown>>).map(rowToConfig); }
-  rotateSecret(id: string, secretRef: string, actorId: number): ProviderConfigMetadata { assertSecretRef(secretRef); const now = this.clock().toISOString(); const result = this.store.db.prepare("UPDATE knowledge_provider_configs SET secret_ref=?,token_configured=1,last_test_at=NULL,last_error_code=NULL,updated_at=?,disabled_at=NULL,status=CASE WHEN status='disabled' THEN 'ready' ELSE status END WHERE id=? AND connection_id IS NULL").run(secretRef, now, id); if (!result.changes) throw new Error("Provider not found"); this.store.audit({ actorId, action: "knowledge.provider.rotate_secret", entityType: "provider", entityId: id, details: { tokenConfigured: true } }); return this.get(id)!; }
+  rotateSecret(id: string, secretRef: string, actorId: number): ProviderConfigMetadata {
+    assertSecretRef(secretRef);
+    return this.store.db.transaction(() => {
+      const result = this.store.db.prepare(`UPDATE knowledge_provider_configs
+        SET secret_ref=?,token_configured=1,last_test_at=NULL,last_error_code=NULL,updated_at=?,disabled_at=NULL,
+            status=CASE WHEN status='disabled' THEN 'ready' ELSE status END
+        WHERE id=? AND connection_id IS NULL`).run(secretRef, this.clock().toISOString(), id);
+      if (!result.changes) throw new Error("Provider not found");
+      this.store.audit({ actorId, action: "knowledge.provider.rotate_secret", entityType: "provider", entityId: id, details: { tokenConfigured: true } });
+      return this.get(id)!;
+    }).immediate();
+  }
+
+  // The audit event is written in the same transaction as rotation. Its ID also
+  // distinguishes replacements at an unchanged vault reference and timestamp.
+  private lastRotation(id: string): string | undefined {
+    const row = this.store.db.prepare(`SELECT id FROM knowledge_audit
+      WHERE entity_type='provider' AND entity_id=? AND action='knowledge.provider.rotate_secret'
+      ORDER BY rowid DESC LIMIT 1`).get(id) as { id: string } | undefined;
+    return row?.id;
+  }
+
   disable(id: string, actorId: number): ProviderConfigMetadata { const now = this.clock().toISOString(); const result = this.store.db.prepare("UPDATE knowledge_provider_configs SET status='disabled',disabled_at=?,updated_at=? WHERE id=?").run(now, now, id); if (!result.changes) throw new Error("Provider not found"); this.store.audit({ actorId, action: "knowledge.provider.disable", entityType: "provider", entityId: id }); return this.get(id)!; }
   markTest(id: string, result: { ok: boolean; errorCode?: string }, actorId?: number): ProviderConfigMetadata { const now = this.clock().toISOString(); this.store.db.prepare("UPDATE knowledge_provider_configs SET last_test_at=?,last_error_code=?,status=CASE WHEN ?=1 THEN CASE WHEN status='pending_reindex' THEN status ELSE 'ready' END ELSE 'degraded' END,updated_at=? WHERE id=?").run(now, result.ok ? null : result.errorCode ?? "provider_error", result.ok ? 1 : 0, now, id); if (actorId) this.store.audit({ actorId, action: "knowledge.provider.test", entityType: "provider", entityId: id, details: { ok: result.ok, errorCode: result.errorCode } }); return this.get(id)!; }
 
@@ -216,6 +238,7 @@ export class ProviderRegistry {
    * only numeric, credential-free fields.
    */
   async probe(id: string, actorId?: number): Promise<ProviderProbeReport> {
+    const rotation = this.lastRotation(id);
     const row = this.row(id);
     if (!row) throw new Error("Provider not found");
     if (String(row.status) === "disabled") return { ok: false, errorCode: "provider_disabled" };
@@ -229,9 +252,9 @@ export class ProviderRegistry {
     }
     return this.store.db.transaction(() => {
       const current = this.row(id);
-      const keys = ["kind", "base_url", "model_id", "index_version", "dimensions", "secret_ref"];
+      const keys = ["kind", "provider", "base_url", "model_id", "index_version", "dimensions", "secret_ref"];
       // A late response from a previous credential cannot certify its replacement.
-      if (!current || current.status === "disabled" || keys.some(key => current[key] !== row[key])) {
+      if (!current || current.status === "disabled" || this.lastRotation(id) !== rotation || keys.some(key => current[key] !== row[key])) {
         report = { ok: false, errorCode: "provider_changed" };
       } else {
         this.markTest(id, report);

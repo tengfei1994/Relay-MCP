@@ -227,6 +227,6 @@ function IngestOps() {
 export default function KnowledgeOperations() {
   const section = managePage(useLocation().pathname)?.id;
   return <ManageFrame>
-    {section === "capture" ? <CaptureOps/> : section === "ingest" ? <IngestOps/> : <SearchIndex/>}
+    {section === "capture" ? <CaptureOps/> : section === "ingest" ? <IngestOps/> : section === "index" ? <SearchIndex/> : null}
   </ManageFrame>;
 }

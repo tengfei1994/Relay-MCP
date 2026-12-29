@@ -189,6 +189,28 @@ test("embedding model/dimension changes create pending reindex jobs and completi
   });
 });
 
+test("a probe cannot certify a token rotated at the same reference and timestamp", async () => {
+  let replace: (() => void) | undefined;
+  const http = fakeHttp(call => {
+    replace?.();
+    replace = undefined;
+    return openAiOk(call);
+  });
+  await withRuntime(http, async ({ registry, secrets }) => {
+    const ref = "vault://embedding";
+    secrets.set(ref, "first-mock-token");
+    registry.upsert({ id: "embed", kind: "embedding", provider: "openai-compatible", baseUrl: "https://fake.test/v1", modelId: "embed-v1", dimensions: 3, secretRef: ref, actorId: 7 });
+    replace = () => {
+      secrets.set(ref, "second-mock-token");
+      registry.rotateSecret("embed", ref, 7);
+    };
+    assert.equal((await registry.probe("embed")).errorCode, "provider_changed");
+    assert.equal(registry.get("embed")?.lastTestAt, undefined);
+    assert.equal((await registry.probe("embed")).ok, true);
+    assert.ok(registry.get("embed")?.lastTestAt);
+  });
+});
+
 test("rotation takes effect immediately and the old token is never used again", async () => {
   const http = fakeHttp(openAiOk);
   await withRuntime(http, async ({ registry, secrets, store }) => {

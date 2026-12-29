@@ -65,7 +65,11 @@ export const managePages = [
 ] as const;
 
 export function managePage(path: string) {
-  return managePages.find(item => matchesPath(path.toLowerCase(), item.path, true));
+  // Match the router's decoded path, keeping encoded separators inside their segment.
+  try {
+    const decoded = decodeURI(path).toLowerCase();
+    return managePages.find(item => matchesPath(decoded, item.path, true));
+  } catch { return undefined; }
 }
 
 export function manageHome(isAdmin: boolean, lastPath?: string | null) {

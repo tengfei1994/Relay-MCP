@@ -167,9 +167,9 @@ export default function App() {
           <Route path="knowledge/cases" element={<KnowledgeProject />} />
           <Route path="knowledge/patterns" element={<KnowledgeProject />} />
           <Route path="knowledge/playbooks" element={<Navigate to={{ pathname: "/knowledge/candidates", search: location.search }} replace />} />
-          <Route path="knowledge/operations/capture" element={<KnowledgeOperations />} />
-          <Route path="knowledge/operations/ingest" element={<KnowledgeOperations />} />
-          <Route path="knowledge/operations/index" element={<KnowledgeOperations />} />
+          <Route path="knowledge/operations/capture" element={user?.isAdmin ? <KnowledgeOperations /> : <Navigate to="/knowledge" replace />} />
+          <Route path="knowledge/operations/ingest" element={user?.isAdmin ? <KnowledgeOperations /> : <Navigate to="/knowledge" replace />} />
+          <Route path="knowledge/operations/index" element={user?.isAdmin ? <KnowledgeOperations /> : <Navigate to="/knowledge" replace />} />
           <Route path="knowledge/operations/wiki-generation" element={user?.isAdmin ? <KnowledgeWikiGeneration /> : <Navigate to={{ pathname: "/knowledge/wiki", search: location.search }} replace />} />
           <Route path="tokens/agents" element={user?.isAdmin ? <Navigate to="/admin?view=tokens&section=agents" replace /> : <TokensPage />} />
           <Route path="tokens" element={user?.isAdmin ? <Navigate to="/admin?view=tokens" replace /> : <TokensPage />} />

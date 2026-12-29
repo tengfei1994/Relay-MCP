@@ -268,10 +268,11 @@ export function indexRetentionLinks(store:KnowledgeStore, scope:Scope, expected:
       WHERE project_id=? AND environment=? AND enabled=1 AND version=? AND next_run_at=?`)
     .run(JSON.stringify({...empty,status:"busy"}),now.toISOString(),new Date(now.getTime()+900_000).toISOString(),
       ...keys(scope),expected.version,expected.nextRun);
-  // Give other due policies a turn without overwriting a new schedule.
+  // Give other due policies a turn. Leave room for process startup before
+  // the parent's next 60-second tick, which starts before this worker.
   if (state==="more") store.db.prepare(`UPDATE knowledge_wiki_retention SET next_run_at=?
       WHERE project_id=? AND environment=? AND enabled=1 AND version=? AND next_run_at=?`)
-    .run(new Date(now.getTime()+60_000).toISOString(),...keys(scope),expected.version,expected.nextRun);
+    .run(new Date(now.getTime()+30_000).toISOString(),...keys(scope),expected.version,expected.nextRun);
   return false;
 }
 

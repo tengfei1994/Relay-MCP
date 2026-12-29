@@ -326,7 +326,8 @@ test("a partial indexing checkpoint yields to other due scopes and ignores obsol
   assert.equal(indexRetentionLinks(store,{},first,due,0),false);
   assert.equal(dueWikiRetention(store,due)?.projectId,"7");
   const next=wikiRetentionPolicy(store,{});
-  assert.equal(next.nextRun,new Date(due.getTime()+60_000).toISOString());
+  assert.ok(Date.parse(next.nextRun!)>due.getTime());
+  assert.ok(Date.parse(next.nextRun!)<=due.getTime()+55_000,"ready by the next tick after a five-second startup");
   assert.equal(indexRetentionLinks(store,{},first,due),false);
   assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_retention_links"),1);
   assert.equal(indexRetentionLinks(store,{},next,new Date(next.nextRun!)),true);

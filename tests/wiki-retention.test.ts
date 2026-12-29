@@ -150,6 +150,7 @@ test("a section-only link or one stale sibling citation blocks removal of the dr
     "See www.example.org/knowledge/wiki/"+old.pageKey+".",
     "See https://host/knowledge/wiki?wikiPage="+old.id+".",
     "访问 https://host/knowledge/wiki?wikiKey="+encodeURIComponent(old.pageKey)+"。",
+    "<div>".repeat(5500)+"<a href='?wikiKey="+old.pageKey.replaceAll("/","&#47;")+"'>Link</a>"+"</div>".repeat(5500),
     "[Legacy](/knowledge/wiki/"+old.pageKey.replaceAll("/","&#47;")+")",
     "[Escaped](/knowledge/wiki/"+old.pageKey.replaceAll("-","\\-")+")",
     "<a href='/knowledge/wiki?wikiKey="+old.pageKey.replaceAll("/","&#x2F;")+"'>Read</a>"]) {
@@ -484,6 +485,9 @@ test("multi-block backups round-trip large jobs with non-ASCII content",t=>{
     writeFileSync(join(archives,item),"simulated staging");
     utimesSync(join(archives,item),initial,initial);
   }
+  const idle=runWikiRetention(store,{},new Date("2026-03-03T00:00:00Z"))!;
+  assert.equal(idle.backup,undefined);
+  assert.equal(readdirSync(archives).includes(result.backup+".pending-"+exited.pid),false);
   job("another","succeeded");
   const second=runWikiRetention(store,{},new Date("2026-03-04T00:00:00Z"))!;
   assert.deepEqual(readdirSync(archives).sort(),[

@@ -94,6 +94,14 @@ function privateDirectory(store:KnowledgeStore,dir:string) {
   }
 }
 
+// A crash after the final batch can leave recovery markers even if no
+// further rows expire. Do not create an archive directory for an empty run.
+export function reconcileWikiArchives(store:KnowledgeStore) {
+  if (!store.db.name || store.db.memory) return;
+  const dir=store.db.name+".wiki-archives";
+  if (lstatSync(dir,{throwIfNoEntry:false})) privateDirectory(store,dir);
+}
+
 function removeIfPresent(path:string) {
   try { unlinkSync(path); }
   catch (error) { if ((error as NodeJS.ErrnoException).code!=="ENOENT") throw error; }

@@ -6,7 +6,7 @@ import { gfm } from "micromark-extension-gfm";
 import { parseFragment, type DefaultTreeAdapterTypes as HTML } from "parse5";
 import type { KnowledgeStore } from "./store.js";
 import { wikiPageVisible } from "./wiki-access.js";
-import { archiveWikiRows } from "./wiki-retention-archive.js";
+import { archiveWikiRows, reconcileWikiArchives } from "./wiki-retention-archive.js";
 
 export const retentionScope = z.object({
   projectId: z.string().trim().min(1).max(200).optional(),
@@ -98,12 +98,19 @@ function renderedLinks(body:string, record:(target:string)=>void) {
       if (name==="wikiPage" || name==="wikiKey") record(target.trim());
     }
   };
-  const html = (node:HTML.Node) => {
-    if ("attrs" in node) for (const attr of node.attrs) if (attr.name==="href") link(attr.value);
-    if ("childNodes" in node) node.childNodes.forEach(html);
+  const html = (root:HTML.Node) => {
+    const pending=[root];
+    while (pending.length) {
+      const node=pending.pop()!;
+      if ("attrs" in node) for (const attr of node.attrs) if (attr.name==="href") link(attr.value);
+      if ("childNodes" in node) for (const child of node.childNodes) pending.push(child);
+    }
   };
   type MarkdownNode = { type:string; url?:string; value?:string; children?:MarkdownNode[] };
-  const visit = (node:MarkdownNode) => {
+  if (!/[<\[]|https?:\/\/|www\./i.test(body)) return;
+  const pending:MarkdownNode[]=[fromMarkdown(body,markdownOptions)];
+  while (pending.length) {
+    const node=pending.pop()!;
     if (node.url) link(node.url);
     if (node.type==="html" && node.value) html(parseFragment(node.value));
     if (node.type==="text" && node.value) {
@@ -117,9 +124,8 @@ function renderedLinks(body:string, record:(target:string)=>void) {
         if (end!==url.length) link(url.slice(0,end));
       }
     }
-    node.children?.forEach(visit);
-  };
-  if (/[<\[]|https?:\/\/|www\./i.test(body)) visit(fromMarkdown(body,markdownOptions));
+    if (node.children) for (const child of node.children) pending.push(child);
+  }
 }
 
 // Include destinations that would be restored by a rollback. The same
@@ -443,7 +449,10 @@ export function runWikiRetention(store: KnowledgeStore, scope: Scope, now = new 
       if (ingestBusy(store)) return finish({...empty,status:"busy"},15*60_000);
       const work = plan(store,policy.scope,policy.rules,now);
       const total = work.drafts.length+work.revisions.length+work.jobs.length;
-      if (!total) return finish({...empty,status:"completed"},day);
+      if (!total) {
+        reconcileWikiArchives(store);
+        return finish({...empty,status:"completed"},day);
+      }
       work.drafts = work.drafts.slice(0,batchSize);
       const continuing=work.revisions[batchSize-work.drafts.length]?.page_id;
       work.revisions = work.revisions.slice(0,batchSize-work.drafts.length);

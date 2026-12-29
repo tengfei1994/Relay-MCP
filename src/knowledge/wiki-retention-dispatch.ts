@@ -2,20 +2,25 @@ import { fork } from "node:child_process";
 import { setPriority } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { KnowledgeStore } from "./store.js";
-import { dueWikiRetention, wikiRetentionPolicy, type RetentionPolicy, type previewWikiRetention } from "./wiki-retention.js";
+import { dueWikiRetention, wikiRetentionPolicy, type RetentionPolicy, type previewWikiRetention, type prepareRetentionLinks } from "./wiki-retention.js";
 
 type Preview = Pick<RetentionPolicy,"scope"|"rules">;
-export type RetentionRequest = {file:string} & (({mode:"preview"} & Preview) |
+export type RetentionRequest = {file:string} & ({mode:"index"} | ({mode:"preview"} & Preview) |
   ({mode:"run"} & Pick<RetentionPolicy,"scope"|"version"|"nextRun">));
-type Report = ReturnType<typeof previewWikiRetention>;
+type Results = {
+  preview: ReturnType<typeof previewWikiRetention> | {needsIndex:true};
+  index: ReturnType<typeof prepareRetentionLinks>;
+  run: true;
+};
 
 // Keep both scans and compression off the Web process, including manual
 // previews. Permit just one child per DB per server instance.
 const active = new Set<string>();
-function dispatch(request: RetentionRequest) {
+function dispatch<T extends RetentionRequest>(request:T) {
+  type Report = Results[T["mode"]];
   if (active.has(request.file)) return Promise.reject(Error("Wiki retention busy"));
   active.add(request.file);
-  return new Promise<Report | true>((resolve,reject) => {
+  return new Promise<Report>((resolve,reject) => {
     const source = import.meta.url.endsWith(".ts");
     const child = fork(fileURLToPath(new URL(source ? "./wiki-retention-process.ts" : "./wiki-retention-process.js",import.meta.url)),[],{
       execArgv:["--max-old-space-size=256",...(source ? ["--import","tsx"] : [])],
@@ -23,8 +28,8 @@ function dispatch(request: RetentionRequest) {
     });
     if (child.pid) { try { setPriority(child.pid,10); } catch { /* best effort */ } }
     const timer = setTimeout(()=>child.kill("SIGKILL"),120_000);
-    let result: Report | true | undefined;
-    child.once("message", message=>{ result=(message as {result:Report|true}).result; });
+    let result: Report | undefined;
+    child.once("message", message=>{ result=(message as {result:Report}).result; });
     child.once("error",()=>child.kill());
     child.once("close",code=>{
       clearTimeout(timer);
@@ -37,6 +42,10 @@ function dispatch(request: RetentionRequest) {
 
 export function wikiRetentionPreview(store: KnowledgeStore, input: Preview) {
   return dispatch({file:store.db.name,mode:"preview",scope:input.scope,rules:input.rules});
+}
+
+export function prepareWikiRetentionIndex(store:KnowledgeStore) {
+  return dispatch({file:store.db.name,mode:"index"});
 }
 
 export async function dispatchDueWikiRetention(store: KnowledgeStore) {

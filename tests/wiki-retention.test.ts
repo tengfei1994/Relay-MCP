@@ -8,7 +8,7 @@ import Database from "better-sqlite3";
 import { spawnSync } from "node:child_process";
 import { createKnowledgeStore } from "../src/knowledge/store.js";
 import { WikiService } from "../src/knowledge/wiki.js";
-import { dueWikiRetention, indexRetentionLinks, previewWikiRetention, runWikiRetention, setWikiRetention, wikiRetentionPolicy } from "../src/knowledge/wiki-retention.js";
+import { dueWikiRetention, indexRetentionLinks, prepareRetentionLinks, previewWikiRetention, runWikiRetention, setWikiRetention, wikiRetentionPolicy, WikiLinkIndexRequired } from "../src/knowledge/wiki-retention.js";
 import { dispatchDueWikiRetention, startWikiRetention, wikiRetentionPreview } from "../src/knowledge/wiki-retention-dispatch.js";
 
 const initial = new Date("2026-01-01T00:00:00.000Z");
@@ -146,6 +146,9 @@ test("a section-only link or one stale sibling citation blocks removal of the dr
   run("UPDATE knowledge_wiki_page_revisions SET body=? WHERE page_id=?", "<a href='/knowledge/wiki?wikiPage="+old.id+"'>Read</a>",referrer.id);
   assert.equal(preview().drafts,0);
   for (const escaped of ["[Read](/knowledge/wiki?wikiKey="+old.pageKey.replaceAll("/","&#47;")+")",
+    "**https://host/knowledge/wiki?wikiKey="+old.pageKey+"**",
+    "See https://host/knowledge/wiki?wikiPage="+old.id+".",
+    "访问 https://host/knowledge/wiki?wikiKey="+encodeURIComponent(old.pageKey)+"。",
     "[Legacy](/knowledge/wiki/"+old.pageKey.replaceAll("/","&#47;")+")",
     "[Escaped](/knowledge/wiki/"+old.pageKey.replaceAll("-","\\-")+")",
     "<a href='/knowledge/wiki?wikiKey="+old.pageKey.replaceAll("/","&#x2F;")+"'>Read</a>"]) {
@@ -194,6 +197,51 @@ test("edits invalidate cached inbound links across pages, sections and both revi
   setWikiRetention(store,{...config,version:expected.version,enabled:false},1,due);
   assert.equal(index(),false);
   assert.equal(indexed(),0);
+});
+
+test("cold previews can resume link indexing while cleanup stays disabled",t=>{
+  const {store,file,generate,scalar,job,run}=fixture(t);
+  const old=generate("old");
+  generate("merged",["old"]);
+  generate("referrer",[],{body:"**https://host/knowledge/wiki?wikiKey="+old.pageKey+"**"});
+  const db=new Database(file,{readonly:true});
+  const preview=()=>previewWikiRetention({db} as typeof store,{},rules,due);
+  let clock=0;
+  const time=t.mock.method(Date,"now",()=>clock+=16000);
+  try {
+    assert.throws(preview,WikiLinkIndexRequired);
+    time.mock.restore();
+    const indexed=()=>scalar("SELECT count(*) FROM knowledge_wiki_retention_links WHERE target=''");
+    assert.equal(indexed(),0);
+    assert.deepEqual(prepareRetentionLinks(store,0),{ready:false,busy:false});
+    assert.equal(indexed(),1);
+    job("import","running");
+    assert.deepEqual(prepareRetentionLinks(store),{ready:false,busy:true});
+    assert.equal(indexed(),1);
+    run("UPDATE knowledge_ingest_jobs SET status='failed'");
+    assert.deepEqual(prepareRetentionLinks(store),{ready:true,busy:false});
+    assert.equal(indexed(),3);
+    assert.equal(preview().drafts,0);
+    assert.equal(wikiRetentionPolicy(store,{}).enabled,false);
+    assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_pages"),3);
+  } finally { db.close(); }
+});
+
+test("a partial indexing checkpoint yields to other due scopes and ignores obsolete schedules",t=>{
+  const {store,generate,enable,scalar}=fixture(t);
+  generate("old");
+  generate("merged",["old"]);
+  const first=enable()!;
+  setWikiRetention(store,{...config,scope:{projectId:"7"}},1,new Date(initial.getTime()+1));
+  assert.equal(dueWikiRetention(store,due)?.projectId,undefined);
+  assert.equal(indexRetentionLinks(store,{},first,due,0),false);
+  assert.equal(dueWikiRetention(store,due)?.projectId,"7");
+  const next=wikiRetentionPolicy(store,{});
+  assert.equal(next.nextRun,new Date(due.getTime()+60_000).toISOString());
+  assert.equal(indexRetentionLinks(store,{},first,due),false);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_retention_links"),1);
+  assert.equal(indexRetentionLinks(store,{},next,new Date(next.nextRun!)),true);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_retention_links"),2);
 });
 
 test("busy ingest defers, failed backup and failed commit leave all rows intact",t=>{
@@ -321,7 +369,7 @@ test("real preview and scheduled child respect the switch, daily cadence and 100
   const {store,job,scalar,enable}=fixture(t);
   for(let i=0;i<103;i++) job("job-"+i,"succeeded",{},"wiki_generation","2001-01-01T00:00:00Z");
   const result=await wikiRetentionPreview(store,{scope:{},rules});
-  assert.ok(result!==true && result.jobs===103);
+  assert.ok("jobs" in result && result.jobs===103);
   await dispatchDueWikiRetention(store);
   assert.equal(scalar("SELECT count(*) FROM knowledge_ingest_jobs"),103);
   setWikiRetention(store,config,1,new Date(0));

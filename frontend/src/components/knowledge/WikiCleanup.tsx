@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Archive, ChevronDown } from "lucide-react";
 import { api, type WikiCleanupPolicy, type WikiCleanupPreview, type WikiCleanupRules } from "../../api/client";
 import type { KnowledgeScope } from "../../knowledge/integrated-search";
@@ -18,13 +18,16 @@ export function WikiCleanup({scope}:{scope:KnowledgeScope}) {
   const [rules,setRules] = useState<WikiCleanupRules>();
   const [preview,setPreview] = useState<WikiCleanupPreview>();
   const [error,setError] = useState("");
-  const [busy,setBusy] = useState<"preview"|"save">();
+  const [busy,setBusy] = useState<"preview"|"save"|"index">();
+  const [needsIndex,setNeedsIndex] = useState(false);
+  const indexing=useRef<AbortController>();
+  useEffect(()=>()=>indexing.current?.abort(),[]);
   const [confirmed,setConfirmed] = useState(false);
   const [reload,setReload] = useState(0);
   const label = scope.projectId ? `Project ${scope.projectId} · ${scope.environment || "default environment"}` : "Global Wiki";
   const last = policy?.lastResult;
   function reset(next:WikiCleanupPolicy) {
-    setPolicy(next); setRules(next.rules); setPreview(undefined); setConfirmed(false); setError("");
+    setPolicy(next); setRules(next.rules); setPreview(undefined); setConfirmed(false); setError(""); setNeedsIndex(false);
   }
   useEffect(()=>{
     let cancelled=false;
@@ -33,11 +36,27 @@ export function WikiCleanup({scope}:{scope:KnowledgeScope}) {
     return ()=>{cancelled=true;};
   },[scope,reload]);
 
-  async function check() {
+  async function check(prepare=false) {
     if (!rules || busy) return;
-    setBusy("preview"); setError(""); setConfirmed(false); setPreview(undefined);
-    try { setPreview(await api.previewWikiCleanup(scope,rules)); }
-    catch(err) { setError(message(err)); }
+    setError(""); setConfirmed(false); setPreview(undefined);
+    const controller=new AbortController();
+    try {
+      if (prepare) {
+        indexing.current=controller;
+        setBusy("index");
+        while (!controller.signal.aborted) {
+          const state=await api.prepareWikiCleanupIndex(controller.signal);
+          if (state.busy) throw new Error("Wait for imports and generation to finish, then resume indexing.");
+          if (state.ready) break;
+        }
+        if (controller.signal.aborted) return;
+      }
+      setBusy("preview");
+      const result=await api.previewWikiCleanup(scope,rules);
+      setNeedsIndex("needsIndex" in result);
+      if (!("needsIndex" in result)) setPreview(result);
+    }
+    catch(err) { if (!controller.signal.aborted) setError(message(err)); }
     finally { setBusy(undefined); }
   }
   async function save(enabled:boolean) {
@@ -80,7 +99,7 @@ export function WikiCleanup({scope}:{scope:KnowledgeScope}) {
               <span className="flex items-center gap-2">
                 <input type="number" min={1} max={max} step={1} required disabled={!!busy} className={inputClass+" w-24"}
                   value={rules[key] || ""} onChange={event=>{
-                    setRules({...rules,[key]:Number(event.target.value)});setPreview(undefined);setConfirmed(false);
+                    setRules({...rules,[key]:Number(event.target.value)});setPreview(undefined);setConfirmed(false);setNeedsIndex(false);
                   }}/>
                 {unit}
               </span>
@@ -90,6 +109,13 @@ export function WikiCleanup({scope}:{scope:KnowledgeScope}) {
             {busy==="preview" ? "Checking…" : "Preview cleanup"}
           </button>
         </form>
+        {needsIndex && <div className="space-y-2" aria-live="polite">
+          <p>To finish this preview, prepare a link index across all Wiki pages and revisions.
+            This saves page IDs and link fingerprints in batches. It does not enable cleanup or remove content.</p>
+          {busy==="index" ? <button type="button" className="underline" onClick={()=>indexing.current?.abort()}>Pause after this batch</button>
+            : <button type="button" className="ui-button ui-button-ghost ui-button-sm" disabled={!!busy}
+                onClick={()=>void check(true)}>Prepare link index and retry</button>}
+        </div>}
         {preview && <div className="space-y-3 border-t border-line pt-4" aria-live="polite">
           <p className="font-medium text-fg">Eligible now · {counts(preview)}</p>
           <p>{preview.waiting} replaced drafts are still in the waiting period. Each batch backs up and verifies up to {preview.batchSize} items before removal.</p>

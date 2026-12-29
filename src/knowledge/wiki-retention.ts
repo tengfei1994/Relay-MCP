@@ -100,10 +100,17 @@ function renderedLinks(body:string, record:(target:string)=>void) {
     if (node.type==="html" && node.value) html(parseFragment(node.value));
     if (node.type==="text" && node.value) {
       for (const match of node.value.matchAll(/\[\[([^|\]\r\n]+)(?:\|[^\]\r\n]+)?\]\]/gu)) record(match[1].trim());
+      // GFM turns bare URLs into links after Markdown formatting is removed.
+      // Keep both the literal and the destination before trailing punctuation.
+      for (const [url] of node.value.matchAll(/(?:https?:\/\/|www\.)[^\s<>]+/giu)) {
+        link(url);
+        const trimmed=url.replace(/[!"&'),.:;<>?\]}*~。，、；：！？）】》”’]+$/u,"");
+        if (trimmed!==url) link(trimmed);
+      }
     }
     node.children?.forEach(visit);
   };
-  if (/[<\[]/.test(body)) visit(fromMarkdown(body));
+  if (/[<\[]|https?:\/\/|www\./i.test(body)) visit(fromMarkdown(body));
 }
 
 // Include destinations that would be restored by a rollback.
@@ -144,22 +151,16 @@ const unscanned = `SELECT p.id FROM knowledge_wiki_pages p
 const linkDigest = (target:string) => createHash("sha256").update(target).digest("base64url");
 
 // The worker commits small resumable checkpoints before selecting removals.
-export function indexRetentionLinks(store:KnowledgeStore, scope:Scope, expected:Pick<RetentionPolicy,"version"|"nextRun">, now=new Date()) {
+function checkpointLinks(store:KnowledgeStore, budgetMs:number, allowed:(first:boolean)=>"stale"|"done"|"scan") {
   const scan = scanPage(store);
   const next = store.db.prepare(unscanned+" AND p.id>? ORDER BY p.id LIMIT 128").pluck();
   const add = store.db.prepare("INSERT OR IGNORE INTO knowledge_wiki_retention_links(page_id,target) VALUES(?,?)");
-  const deadline = Date.now()+15_000;
+  const deadline = Date.now()+budgetMs;
   let cursor = "";
   const step = store.db.transaction(()=>{
-    const policy = wikiRetentionPolicy(store,scope);
-    if (!policy.enabled || policy.version!==expected.version || policy.nextRun!==expected.nextRun) return "stale";
-    if (ingestBusy(store)) return "done";
-    // Job and revision cleanup alone do not require a full link index.
-    if (!cursor && !store.db.prepare(`SELECT 1 FROM knowledge_wiki_article_revisions r
-      CROSS JOIN knowledge_wiki_pages p ON p.id=r.page_id AND p.current_revision=r.revision
-      WHERE p.project_id IS ? AND p.environment IS ? AND p.status IN ('draft','published')
-        AND julianday(p.updated_at)<=julianday(?) AND json_array_length(r.member_topics_json)>0 LIMIT 1`)
-      .get(scope.projectId??null,scope.environment??null,new Date(now.getTime()-policy.rules.draftDays*day).toISOString())) return "done";
+    const state=allowed(!cursor);
+    if (state!=="scan") return state;
+    if (ingestBusy(store)) return "busy";
     const ids = next.all(cursor) as string[];
     if (!ids.length) return "done";
     const pending = new Map<string,Set<string>>();
@@ -175,14 +176,44 @@ export function indexRetentionLinks(store:KnowledgeStore, scope:Scope, expected:
   });
   do {
     const state = step.deferred();
-    if (state!=="more") return state==="done";
+    if (state!=="more") return state;
   } while (Date.now()<deadline);
+  return "more";
+}
+
+// Explicit admin operation for an unusually large cold preview. No policy
+// or selection is changed, even if an enabled policy happens to be due.
+export function prepareRetentionLinks(store:KnowledgeStore, budgetMs=15_000) {
+  const state=checkpointLinks(store,budgetMs,()=>"scan");
+  return {ready:state==="done",busy:state==="busy"};
+}
+
+export function indexRetentionLinks(store:KnowledgeStore, scope:Scope, expected:Pick<RetentionPolicy,"version"|"nextRun">, now=new Date(), budgetMs=15_000) {
+  const state=checkpointLinks(store,budgetMs,first=>{
+    const policy = wikiRetentionPolicy(store,scope);
+    if (!policy.enabled || policy.version!==expected.version || policy.nextRun!==expected.nextRun) return "stale";
+    // Job and revision cleanup alone do not require a full link index.
+    if (first && !store.db.prepare(`SELECT 1 FROM knowledge_wiki_article_revisions r
+      CROSS JOIN knowledge_wiki_pages p ON p.id=r.page_id AND p.current_revision=r.revision
+      WHERE p.project_id IS ? AND p.environment IS ? AND p.status IN ('draft','published')
+        AND julianday(p.updated_at)<=julianday(?) AND json_array_length(r.member_topics_json)>0 LIMIT 1`)
+      .get(scope.projectId??null,scope.environment??null,new Date(now.getTime()-policy.rules.draftDays*day).toISOString())) return "done";
+    return "scan";
+  });
+  if (state==="done" || state==="busy") return true;
+  // Give other due policies a turn without overwriting a new schedule.
+  if (state==="more") store.db.prepare(`UPDATE knowledge_wiki_retention SET next_run_at=?
+      WHERE project_id=? AND environment=? AND enabled=1 AND version=? AND next_run_at=?`)
+    .run(new Date(now.getTime()+60_000).toISOString(),...keys(scope),expected.version,expected.nextRun);
   return false;
 }
+
+export class WikiLinkIndexRequired extends Error {}
 
 // A read-only preview also checks uncached pages. In a scheduled run these
 // normally consist only of edits committed since the last checkpoint.
 function linkedTargets(store:KnowledgeStore,scope:Scope) {
+  const deadline = store.db.readonly ? Date.now()+15_000 : Infinity;
   const cached = store.db.prepare(`SELECT 1 FROM knowledge_wiki_retention_links
     WHERE target<>'' AND target IN (?,?) LIMIT 1`);
   const targets = new Set<string>();
@@ -191,6 +222,7 @@ function linkedTargets(store:KnowledgeStore,scope:Scope) {
       AND old.environment IS @environment AND ${machineDraft}`).pluck();
   const scan = scanPage(store);
   for (const id of store.db.prepare(unscanned).pluck().iterate() as Iterable<string>) {
+    if (Date.now()>=deadline) throw new WikiLinkIndexRequired();
     scan(id,target=>{
       if (!target) return;
       for (const match of lookup.all({target,project:scope.projectId??null,environment:scope.environment??null}))

@@ -380,7 +380,9 @@ export const api = {
   knowledgeWikiGenerationStart: (body: Record<string, unknown>) => request<unknown>("POST", "/knowledge/wiki/generation", body),
   wikiCleanupPolicy: (scope:KnowledgeScope) => request<WikiCleanupPolicy>("GET",withKnowledgeScope("/knowledge/wiki/retention",scope)),
   previewWikiCleanup: (scope:KnowledgeScope,rules:WikiCleanupRules) =>
-    request<WikiCleanupPreview>("POST","/knowledge/wiki/retention/preview",{scope:buildKnowledgeScope(scope),rules}),
+    request<WikiCleanupPreview|{needsIndex:true}>("POST","/knowledge/wiki/retention/preview",{scope:buildKnowledgeScope(scope),rules}),
+  prepareWikiCleanupIndex: (signal:AbortSignal) =>
+    request<{ready:boolean;busy:boolean}>("POST","/knowledge/wiki/retention/index",{},undefined,{signal}),
   saveWikiCleanup: (scope:KnowledgeScope,rules:WikiCleanupRules,enabled:boolean,version:number) =>
     request<WikiCleanupPolicy>("PUT","/knowledge/wiki/retention",{scope:buildKnowledgeScope(scope),rules,enabled,version}),
   knowledgeWikiGenerationControl: (id: string, action: "pause" | "resume") => request<{ job: unknown }>("POST", `/knowledge/ingest-jobs/${encodeURIComponent(id)}/control`, { action }),

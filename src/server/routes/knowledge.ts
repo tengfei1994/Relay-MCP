@@ -9,7 +9,7 @@ import { db } from "../db/index.js";
 import { projects, users } from "../db/schema.js";
 import { getKnowledgeStore } from "../knowledge-context.js";
 import { retentionScope, retentionUpdate, retentionRules, setWikiRetention, wikiRetentionPolicy } from "../../knowledge/wiki-retention.js";
-import { wikiRetentionPreview } from "../../knowledge/wiki-retention-dispatch.js";
+import { prepareWikiRetentionIndex, wikiRetentionPreview } from "../../knowledge/wiki-retention-dispatch.js";
 import { readKnowledgeInWorker, repairWikiDirectoryInWorker, type KnowledgeReadStatement } from "../knowledge-read-worker.js";
 import { EvidenceStore } from "../../knowledge/evidence-store.js";
 import { KnowledgeRepository } from "../../knowledge/repository.js";
@@ -2358,6 +2358,15 @@ export async function knowledgeRoutes(app: FastifyInstance) {
       return report;
     } catch {
       return reply.status(503).send({error:"Wiki cleanup preview unavailable. Retry shortly."});
+    }
+  });
+  app.post("/api/knowledge/wiki/retention/index", { onRequest:[app.authenticate] }, async (request,reply) => {
+    if (!request.user.isAdmin || !canConfigureRetention(request.user.id))
+      return reply.status(403).send({error:"Administrator access required"});
+    try {
+      return await prepareWikiRetentionIndex(getKnowledgeStore());
+    } catch {
+      return reply.status(503).send({error:"Wiki link indexing unavailable. Retry shortly."});
     }
   });
   app.put("/api/knowledge/wiki/retention", { onRequest:[app.authenticate] }, async (request,reply) => {

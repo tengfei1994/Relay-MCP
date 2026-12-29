@@ -33,6 +33,7 @@ test("Wiki cleanup requires live admin privileges, scopes the policy and never p
     const headers={reader};
     assert.equal((await app.inject({url,headers})).statusCode,403);
     assert.equal((await app.inject({url:url+"/preview",headers,method:"POST",payload:{scope,rules}})).statusCode,403);
+    assert.equal((await app.inject({url:url+"/index",headers,method:"POST",payload:{}})).statusCode,403);
     assert.equal((await app.inject({url,headers,method:"PUT",payload})).statusCode,403);
   }
   assert.equal((await app.inject({url:url+"?environment=x"})).statusCode,400);
@@ -45,6 +46,9 @@ test("Wiki cleanup requires live admin privileges, scopes the policy and never p
   assert.equal(preview.statusCode,200,preview.body);
   assert.equal(preview.json().jobs,1);
   assert.doesNotMatch(preview.body,/expired/);
+  const prepared=await app.inject({url:url+"/index",method:"POST",payload:{}});
+  assert.deepEqual(prepared.json(),{ready:true,busy:false});
+  assert.equal((await app.inject({url})).json().enabled,false);
   const saved=await app.inject({url,method:"PUT",payload});
   assert.equal(saved.statusCode,200,saved.body);
   assert.equal(saved.json().version,1);

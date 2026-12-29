@@ -44,7 +44,7 @@ export async function dispatchDueWikiRetention(store: KnowledgeStore) {
   const scope = dueWikiRetention(store);
   if (!scope) return;
   const {version,nextRun,enabled} = wikiRetentionPolicy(store,scope);
-  if (!enabled || !nextRun) return;
+  if (!enabled || !nextRun || nextRun>new Date().toISOString()) return;
   try {
     await dispatch({file:store.db.name,mode:"run",scope,version,nextRun});
   } catch (error) {

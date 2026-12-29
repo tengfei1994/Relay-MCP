@@ -144,6 +144,11 @@ test("a section-only link or one stale sibling citation blocks removal of the dr
   assert.equal(preview().drafts,0);
   run("UPDATE knowledge_wiki_page_revisions SET body=? WHERE page_id=?", "<a href='/knowledge/wiki?wikiPage="+old.id+"'>Read</a>",referrer.id);
   assert.equal(preview().drafts,0);
+  for (const escaped of ["[Read](/knowledge/wiki?wikiKey="+old.pageKey.replaceAll("/","&#47;")+")",
+    "<a href='/knowledge/wiki?wikiKey="+old.pageKey.replaceAll("/","&#x2F;")+"'>Read</a>"]) {
+    run("UPDATE knowledge_wiki_page_revisions SET body=? WHERE page_id=?",escaped,referrer.id);
+    assert.equal(preview().drafts,0);
+  }
   run("UPDATE knowledge_wiki_page_revisions SET body='none' WHERE page_id=?",referrer.id);
   assert.equal(preview().drafts,1);
   run(`INSERT INTO knowledge_wiki_section_citations(id,section_id,document_id,chunk_id,quote_hash,created_at)

@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { parseFragment, type DefaultTreeAdapterTypes as HTML } from "parse5";
 import type { KnowledgeStore } from "./store.js";
 import { wikiPageVisible } from "./wiki-access.js";
 import { archiveWikiRows } from "./wiki-retention-archive.js";
@@ -72,6 +74,29 @@ const machineDraft = `
   AND EXISTS (SELECT 1 FROM knowledge_wiki_page_revisions h WHERE h.page_id=old.id AND h.revision=old.current_revision)
   AND NOT EXISTS (SELECT 1 FROM knowledge_wiki_page_revisions h WHERE h.page_id=old.id AND h.author_id<>0)`;
 
+// Use the Markdown and HTML parsers for escaped destinations, entities and
+// reference definitions. Parsing is local and never requests any assets.
+function renderedLinks(body:string, record:(target:string)=>void) {
+  const link = (value:string) => {
+    let url:URL;
+    try { url=new URL(value,"https://wiki.invalid/"); } catch { return; }
+    for (const [name,target] of url.searchParams) {
+      if (name==="wikiPage" || name==="wikiKey") record(target.trim());
+    }
+  };
+  const html = (node:HTML.Node) => {
+    if ("attrs" in node) for (const attr of node.attrs) if (attr.name==="href") link(attr.value);
+    if ("childNodes" in node) node.childNodes.forEach(html);
+  };
+  type MarkdownNode = { type:string; url?:string; value?:string; children?:MarkdownNode[] };
+  const visit = (node:MarkdownNode) => {
+    if (node.url) link(node.url);
+    if (node.type==="html" && node.value) html(parseFragment(node.value));
+    node.children?.forEach(visit);
+  };
+  if (/[?&]/.test(body) && /[<\[]/.test(body)) visit(fromMarkdown(body));
+}
+
 // Keep explicit local deep links, including links that would be restored by a rollback.
 function linkedTargets(store: KnowledgeStore, scope: Scope) {
   const targets = new Set<string>();
@@ -92,6 +117,8 @@ function linkedTargets(store: KnowledgeStore, scope: Scope) {
       WHERE json_type(section.value,'$.body')='text'
     UNION ALL SELECT body FROM knowledge_wiki_page_revisions`);
   for (const {body} of rows.iterate() as Iterable<{body:string}>) {
+    renderedLinks(body,record);
+    // Also protect raw URLs, legacy paths and Wiki-style text references.
     for (const match of body.matchAll(/(?:[?&]|\b(?=wiki(?:Page|Key)=))([^\s#\]"')<>]+)/gu)) {
       const params = new URLSearchParams(match[1].replaceAll("&amp;","&"));
       for (const [key,value] of params) {

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ChevronRight, Plus, RefreshCw, Search } from "lucide-react";
 import { api, type PendingReindex, type ProviderConnection } from "../../api/client";
@@ -141,6 +141,20 @@ export function ModelDetails({model, bound, close, onRemove, reload, isAdmin}: {
   const [error, setError] = useState("");
   const [requestId, requestTest] = useState("");
   const record = model.records.find(p => p.id === requestId);
+  const prompt = useRef<HTMLDivElement>(null);
+  const done = useRef<HTMLButtonElement>(null);
+  const buttons = useRef(new Map<string, HTMLButtonElement>());
+  const previous = useRef("");
+  useLayoutEffect(() => {
+    if (record?.id) {
+      previous.current = record.id;
+      prompt.current?.focus();
+    } else if (previous.current) {
+      const button = buttons.current.get(previous.current);
+      (button && !button.disabled ? button : done.current)?.focus();
+      previous.current = "";
+    }
+  }, [record?.id, busy]);
   const toast = useToast();
   const uses = bound ? usage(model, bound) : [];
   async function test(record: RuntimeModel) {
@@ -170,9 +184,9 @@ export function ModelDetails({model, bound, close, onRemove, reload, isAdmin}: {
       <Button loading={!!busy} onClick={() => void test(record)}>{record.status === "disabled" ? "Test and enable" : "Run model test"}</Button>
     </> : <>
       {isAdmin && onRemove && model.connectionId && <Button variant="danger" disabled={!!uses.length} onClick={onRemove}>Remove model</Button>}
-      <Button variant="ghost" onClick={close}>Done</Button>
+      <Button ref={done} variant="ghost" onClick={close}>Done</Button>
     </>}>
-    {record ? <div className="space-y-4">
+    {record ? <div ref={prompt} tabIndex={-1} className="space-y-4">
       <strong>Test {engines.find(e => e.kind === record.kind)?.label ?? record.kind} with {model.name}?</strong>
       <p>This sends a synthetic request to the provider. Charges may apply.</p>
       {record.status === "disabled" && <p>Passing the test will enable this model for this purpose.</p>}
@@ -186,6 +200,7 @@ export function ModelDetails({model, bound, close, onRemove, reload, isAdmin}: {
           {p.kind === "embedding" && <small>{p.dimensions ?? "Unknown"} dimensions · Index v{p.indexVersion ?? "—"}</small>}
         </div>
         {isAdmin && <Button variant="ghost" size="sm" disabled={p.status === "disabled" && !p.connectionId}
+          ref={button => { if (button) buttons.current.set(p.id, button); else buttons.current.delete(p.id); }}
           onClick={() => { setError(""); requestTest(p.id); }}>Review test</Button>}
       </div>)}
       {isAdmin && !!model.records.length && <p className="km-note">Tests use synthetic data. Provider charges may apply.</p>}

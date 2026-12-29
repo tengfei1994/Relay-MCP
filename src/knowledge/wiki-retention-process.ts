@@ -29,5 +29,9 @@ process.once("message", (request: RetentionRequest) => {
     }
   } catch {
     process.exitCode = 1;
-  } finally { process.disconnect?.(); }
+  } finally {
+    // Node 20 still accesses the IPC channel after delivering a message
+    // queued during module startup. Let that delivery finish before closing.
+    setImmediate(() => { if (process.connected) process.disconnect?.(); });
+  }
 });

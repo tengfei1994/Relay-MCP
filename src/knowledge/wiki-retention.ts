@@ -73,8 +73,18 @@ const machineDraft = `
   AND NOT EXISTS (SELECT 1 FROM knowledge_wiki_page_revisions h WHERE h.page_id=old.id AND h.author_id<>0)`;
 
 // Keep explicit local deep links, including links that would be restored by a rollback.
-function linkedTargets(store: KnowledgeStore) {
+function linkedTargets(store: KnowledgeStore, scope: Scope) {
   const targets = new Set<string>();
+  // Links can come from other scopes. Store only IDs of actual candidate
+  // drafts in this scope, never arbitrary targets from the input text.
+  const lookup = store.db.prepare(`SELECT old.id FROM knowledge_wiki_pages old
+    WHERE (old.id=@target OR old.page_key=@target) AND old.project_id IS @project
+      AND old.environment IS @environment AND ${machineDraft}`).pluck();
+  const record = (target:string) => {
+    if (!target) return;
+    for (const id of lookup.all({target, project:scope.projectId??null, environment:scope.environment??null}))
+      targets.add(String(id));
+  };
   const rows = store.db.prepare(`SELECT body FROM knowledge_wiki_pages
     UNION ALL SELECT body FROM knowledge_wiki_sections
     UNION ALL SELECT json_extract(section.value,'$.body') AS body
@@ -82,9 +92,15 @@ function linkedTargets(store: KnowledgeStore) {
       WHERE json_type(section.value,'$.body')='text'
     UNION ALL SELECT body FROM knowledge_wiki_page_revisions`);
   for (const {body} of rows.iterate() as Iterable<{body:string}>) {
-    for (const match of body.matchAll(/(?:wikiPage=|wikiKey=|\/knowledge\/wiki\/|\[\[)([^\s&?#|\]")<>]+)/gu)) {
-      try { targets.add(decodeURIComponent(match[1].replaceAll("+"," "))); }
-      catch { targets.add(match[1]); }
+    for (const match of body.matchAll(/(?:[?&]|\b(?=wiki(?:Page|Key)=))([^\s#\]")<>]+)/gu)) {
+      const params = new URLSearchParams(match[1].replaceAll("&amp;","&"));
+      for (const [key,value] of params) {
+        if (key==="wikiPage" || key==="wikiKey") record(value.trim());
+      }
+    }
+    for (const match of body.matchAll(/(?:\/knowledge\/wiki\/|\[\[)([^\s&?#|\]")<>]+)/gu)) {
+      try { record(decodeURIComponent(match[1])); }
+      catch { record(match[1]); }
     }
   }
   return targets;
@@ -93,7 +109,7 @@ function linkedTargets(store: KnowledgeStore) {
 // Match the reader's coverage rules, then require that every original section
 // source also has a live citation. A new replacement revision restarts the grace period.
 function coveredDrafts(store: KnowledgeStore, scope: Scope, cutoff: number, limit: number) {
-  const pairs = store.db.prepare(`SELECT old.id,old.page_key,old.updated_at AS changed,p.id AS replacement,p.updated_at AS since
+  const pairs = store.db.prepare(`SELECT old.id,old.updated_at AS changed,p.id AS replacement,p.updated_at AS since
     FROM knowledge_wiki_article_revisions r
     CROSS JOIN knowledge_wiki_pages p ON p.id=r.page_id AND p.current_revision=r.revision
     CROSS JOIN json_each(r.member_topics_json) m
@@ -123,7 +139,7 @@ function coveredDrafts(store: KnowledgeStore, scope: Scope, cutoff: number, limi
           WHERE s.page_id=p.id)
       AND NOT EXISTS (SELECT 1 FROM knowledge_wiki_generation_state g WHERE g.generated_page_id=old.id AND g.status<>'succeeded')`)
     .iterate(scope.projectId ?? null,scope.environment ?? null) as Iterable<{
-      id:string; page_key:string; changed:string; replacement:string; since:string;
+      id:string; changed:string; replacement:string; since:string;
     }>;
   const drafts = new Set<string>(), waiting = new Set<string>();
   let links: Set<string> | undefined;
@@ -138,9 +154,9 @@ function coveredDrafts(store: KnowledgeStore, scope: Scope, cutoff: number, limi
     }
     return access.get(id)!;
   };
-  for (const {id,page_key,changed,replacement,since} of pairs) {
-    links ??= linkedTargets(store);
-    if (links.has(id) || links.has(page_key)) continue;
+  for (const {id,changed,replacement,since} of pairs) {
+    links ??= linkedTargets(store,scope);
+    if (links.has(id)) continue;
     const readers = audience(id);
     if (!readers || (readers & audience(replacement)) !== readers) continue;
     if (Math.max(Date.parse(changed),Date.parse(since)) <= cutoff) drafts.add(id);

@@ -32,13 +32,15 @@ function privateDirectory(dir:string) {
       $flags = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
       if ($env:RELAY_ARCHIVE_NEW -eq '1') {
         $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetOwner($sid)
         $acl.SetAccessRuleProtection($true,$false)
         $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl',$flags,'None','Allow'))
         [System.IO.Directory]::SetAccessControl($path,$acl)
       }
       $acl = [System.IO.Directory]::GetAccessControl($path)
       $rules = $acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])
-      if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $sid -or
+      if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $sid -or
+          !$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $sid -or
           $rules[0].AccessControlType -ne 'Allow' -or $rules[0].InheritanceFlags -ne $flags -or
           $rules[0].PropagationFlags -ne 'None') { throw 'Unprotected Wiki archive' }
     `;

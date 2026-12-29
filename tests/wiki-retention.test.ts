@@ -138,6 +138,11 @@ test("a section-only link or one stale sibling citation blocks removal of the dr
   run("UPDATE knowledge_wiki_sections SET body=? WHERE page_id=?", "[open](/knowledge/wiki?wikiPage="+old.id+")",referrer.id);
   assert.equal(preview().drafts,0);
   run("UPDATE knowledge_wiki_sections SET body='elsewhere' WHERE page_id=?",referrer.id);
+  run("UPDATE knowledge_wiki_page_revisions SET body=? WHERE page_id=?", "[history](/knowledge/wiki?scope=global&amp;wiki%50age="+old.id+")",referrer.id);
+  assert.equal(preview().drafts,0);
+  run("UPDATE knowledge_wiki_page_revisions SET body=? WHERE page_id=?", "[link](/knowledge/wiki?wiki%4Bey="+encodeURIComponent(old.pageKey)+")",referrer.id);
+  assert.equal(preview().drafts,0);
+  run("UPDATE knowledge_wiki_page_revisions SET body='none' WHERE page_id=?",referrer.id);
   assert.equal(preview().drafts,1);
   run(`INSERT INTO knowledge_wiki_section_citations(id,section_id,document_id,chunk_id,quote_hash,created_at)
     SELECT 'missing-sibling',id,'a','missing','a','now' FROM knowledge_wiki_sections WHERE page_id=?`,replacement.id);

@@ -120,25 +120,31 @@ function renderedLinks(body:string, record:(target:string)=>void) {
 // Include destinations that would be restored by a rollback. The same
 // triggers invalidate the resume token and every destination on any edit.
 function scanPage(store:KnowledgeStore) {
+  // Resume by the indexed section key or revision, even when pruning has
+  // left gaps in the revision numbers. Avoid walking earlier rows again.
   const stages = [
-    "SELECT body FROM knowledge_wiki_pages WHERE id=?",
-    "SELECT body FROM knowledge_wiki_sections WHERE page_id=? ORDER BY id",
-    "SELECT body FROM knowledge_wiki_page_revisions WHERE page_id=? ORDER BY revision",
-    "SELECT sections_json AS snapshot FROM knowledge_wiki_article_revisions WHERE page_id=? ORDER BY revision",
-  ].map(sql=>store.db.prepare(sql+" LIMIT -1 OFFSET ?"));
+    ["SELECT id AS pos,body FROM knowledge_wiki_pages WHERE id=?","id"],
+    ["SELECT section_key AS pos,body FROM knowledge_wiki_sections WHERE page_id=?","section_key"],
+    ["SELECT revision AS pos,body FROM knowledge_wiki_page_revisions WHERE page_id=?","revision"],
+    ["SELECT revision AS pos,sections_json AS snapshot FROM knowledge_wiki_article_revisions WHERE page_id=?","revision"],
+  ].map(([sql,key])=>({
+    first:store.db.prepare(sql+" ORDER BY "+key),
+    next:store.db.prepare(sql+" AND "+key+">? ORDER BY "+key),
+  }));
   const checkpoint=store.db.prepare("SELECT resume FROM knowledge_wiki_retention_links WHERE page_id=? AND target=''").pluck();
   return (id:string,record:(target:string)=>void,shouldYield:()=>boolean) => {
     const resume=checkpoint.get(id);
-    let [stage,offset]:[number,number]=resume ? JSON.parse(String(resume)) : [0,0];
-    for (;stage<stages.length;stage++,offset=0) {
-      const rows=stages[stage].iterate(id,offset) as Iterable<{body:string}|{snapshot:string}>;
+    let [stage,after]:[number,string|number|null]=resume ? JSON.parse(String(resume)) : [0,null];
+    for (;stage<stages.length;stage++,after=null) {
+      const {first,next}=stages[stage];
+      const rows=(after===null ? first.iterate(id) : next.iterate(id,after)) as
+        Iterable<{pos:string|number} & ({body:string}|{snapshot:string})>;
       for (const row of rows) {
         if ("body" in row) scanBody(row.body,record);
         else for (const section of JSON.parse(row.snapshot).sections ?? []) {
           if (typeof section.body==="string") scanBody(section.body,record);
         }
-        offset++;
-        if (shouldYield()) return JSON.stringify([stage,offset]);
+        if (shouldYield()) return JSON.stringify([stage,row.pos]);
       }
     }
     return "";
@@ -244,7 +250,13 @@ export function indexRetentionLinks(store:KnowledgeStore, scope:Scope, expected:
       .get(scope.projectId??null,scope.environment??null,new Date(now.getTime()-policy.rules.draftDays*day).toISOString())) return "done";
     return "scan";
   });
-  if (state==="done" || state==="busy") return true;
+  if (state==="done") return true;
+  // Even if ingestion finishes just after this check, never run an
+  // unindexed selection. Resume at a fresh checkpoint on the next attempt.
+  if (state==="busy") store.db.prepare(`UPDATE knowledge_wiki_retention SET last_result_json=?,last_run_at=?,next_run_at=?
+      WHERE project_id=? AND environment=? AND enabled=1 AND version=? AND next_run_at=?`)
+    .run(JSON.stringify({...empty,status:"busy"}),now.toISOString(),new Date(now.getTime()+900_000).toISOString(),
+      ...keys(scope),expected.version,expected.nextRun);
   // Give other due policies a turn without overwriting a new schedule.
   if (state==="more") store.db.prepare(`UPDATE knowledge_wiki_retention SET next_run_at=?
       WHERE project_id=? AND environment=? AND enabled=1 AND version=? AND next_run_at=?`)
@@ -257,7 +269,7 @@ export class WikiLinkIndexRequired extends Error {}
 // A read-only preview also checks uncached pages. In a scheduled run these
 // normally consist only of edits committed since the last checkpoint.
 function linkedTargets(store:KnowledgeStore,scope:Scope) {
-  const deadline = store.db.readonly ? Date.now()+15_000 : Infinity;
+  const deadline = Date.now()+15_000;
   const cached = store.db.prepare(`SELECT 1 FROM knowledge_wiki_retention_links
     WHERE target<>'' AND target IN (?,?) LIMIT 1`);
   const targets = new Set<string>();

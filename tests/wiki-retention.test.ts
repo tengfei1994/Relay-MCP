@@ -332,6 +332,24 @@ test("a partial indexing checkpoint yields to other due scopes and ignores obsol
   assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_retention_links"),2);
 });
 
+test("an import that finishes after the indexing check cannot bypass a cold index",t=>{
+  const {store,job,generate,enable,scalar,run}=fixture(t);
+  generate("old");
+  generate("merged",["old"]);
+  job("import","running");
+  const policy=enable()!;
+  assert.equal(indexRetentionLinks(store,{},policy,due),false);
+  run("UPDATE knowledge_ingest_jobs SET status='succeeded' WHERE id='import'");
+  const deferred=wikiRetentionPolicy(store,{});
+  assert.equal(deferred.lastResult?.status,"busy");
+  assert.equal(deferred.nextRun,new Date(due.getTime()+900_000).toISOString());
+  assert.equal(runWikiRetention(store,{},due,policy),undefined);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_retention_links"),0);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_pages"),2);
+  assert.equal(indexRetentionLinks(store,{},deferred,new Date(deferred.nextRun!)),true);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_retention_links"),2);
+});
+
 test("busy ingest defers, failed backup and failed commit leave all rows intact",t=>{
   const {store,run,scalar,job,enable,archives}=fixture(t);
   job("old","succeeded");job("active","running");enable();

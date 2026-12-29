@@ -143,7 +143,7 @@ export function SearchIndex() {
   return <>
     {jobs}
     <header className="km-head">
-      <div><h2>Search index</h2><p><Globe2 size={15}/> All projects · Last rebuild {index.lastRebuild?.occurred_at ? formatDate(index.lastRebuild.occurred_at) : "not recorded"}</p></div>
+      <div><h2>Search index</h2><p><Globe2 size={15}/> All projects · Latest rebuild (any scope) {index.lastRebuild?.occurred_at ? formatDate(index.lastRebuild.occurred_at) : "not recorded"}</p></div>
       <div className="km-tools">
         <Button size="sm" variant="ghost" aria-label="Refresh status" title="Refresh status" loading={busy} onClick={load}>{!busy && <RefreshCw size={16}/>}</Button>
         <Button size="sm" disabled={!canModify} onClick={() => confirm("rebuild")}><ListRestart size={17}/>Rebuild text index</Button>

@@ -12,11 +12,11 @@ export function modelTestStatus(record: RuntimeModel) {
   return record.lastTestAt ? "Test passed" : "Untested";
 }
 
-export function modelLibraryStatus(records: RuntimeModel[]) {
+export function modelLibraryStatus(records: RuntimeModel[], missing = false) {
   const active = records.filter(record => record.status !== "disabled");
-  if (!records.length) return "Untested";
-  if (!active.length) return "Disabled";
-  const warnings: string[] = [];
+  const warnings: string[] = missing ? ["Missing from catalog"] : [];
+  if (!records.length) return missing ? warnings[0] : "Untested";
+  if (!active.length) return [...warnings, "Disabled"].join(" · ");
   if (active.some(record => modelTestStatus(record) === "Test failed")) warnings.push("Test failed");
   if (active.some(record => record.reindexRequired || record.status === "pending_reindex")) warnings.push("Reindex pending");
   if (active.some(record => !record.lastTestAt && !record.lastErrorCode)) warnings.push("Untested");

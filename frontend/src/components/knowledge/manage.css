@@ -89,6 +89,10 @@ button.km-row:hover { background-color: #f6f9ff; }
 .km-aux { text-align: right; max-width: 27%; overflow-wrap: anywhere; margin-right: 20px; }
 .km-row > svg { flex: none; color: #7284a1; }
 .km-note { margin-block: 14px; }
+.km-model-status { max-width: 45%; text-align: right; text-wrap: balance; }
+@container pane (max-width: 600px) {
+  .km-model-status { max-width: 100%; text-align: left; }
+}
 .km-copy .km-bad, .km-bad { color: #b32b40; }
 .km-good { color: #04745a; }
 .km-warn { color: #8d4608; }

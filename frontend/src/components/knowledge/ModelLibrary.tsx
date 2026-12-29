@@ -40,12 +40,12 @@ export function ModelLibrary({ connections, providers, isAdmin, jobs, bound, eng
       {!found.length && <p className="settings-empty">{library.length ? "No models match your search." : "No models added yet."}</p>}
       {found.map(model => {
         const uses = usage(model, bound);
-        const status = model.missing ? "Missing from catalog" : modelLibraryStatus(model.records);
+        const status = modelLibraryStatus(model.records, model.missing);
         return <button type="button" className="km-row" key={model.value} onClick={() => setManaging(model.value)}>
           <span className="km-icon" aria-hidden="true">{model.name.slice(0, 2).toUpperCase()}</span>
           <span className="km-copy"><strong>{model.modelId}</strong><small>{model.name}
             {isAdmin && " · " + (uses.join(", ") || (engineKnown ? "Unassigned" : "Assignments unavailable"))}</small></span>
-          <span className={status.includes("Test failed") || model.missing ? "km-bad" : status === "Test passed" ? "km-good" : "km-muted"}>{status}</span>
+          <span className={"km-model-status " + (status.includes("Test failed") || model.missing ? "km-bad" : status === "Test passed" ? "km-good" : "km-muted")}>{status}</span>
           <ChevronRight size={17} aria-hidden="true"/>
         </button>;
       })}

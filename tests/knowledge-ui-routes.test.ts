@@ -14,6 +14,9 @@ test("Model status distinguishes untested credentials from test results", () => 
   assert.equal(modelTestStatus(model), "Untested");
   const disabled = { ...model, status: "disabled", lastErrorCode: "timeout" };
   assert.equal(modelLibraryStatus([]), "Untested");
+  assert.equal(modelLibraryStatus([], true), "Missing from catalog");
+  assert.equal(modelLibraryStatus([{ ...model, lastTestAt, lastErrorCode: "timeout", reindexRequired: true }], true),
+    "Missing from catalog · Test failed · Reindex pending");
   assert.equal(modelLibraryStatus([disabled]), "Disabled");
   assert.equal(modelLibraryStatus([disabled, model]), "Untested · Partially disabled");
   assert.equal(modelLibraryStatus([{ ...model, reindexRequired: true }]), "Reindex pending · Untested");

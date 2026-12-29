@@ -97,9 +97,12 @@ function renderedLinks(body:string, record:(target:string)=>void) {
   const visit = (node:MarkdownNode) => {
     if (node.url) link(node.url);
     if (node.type==="html" && node.value) html(parseFragment(node.value));
+    if (node.type==="text" && node.value) {
+      for (const match of node.value.matchAll(/\[\[([^|\]\r\n]+)(?:\|[^\]\r\n]+)?\]\]/gu)) record(match[1].trim());
+    }
     node.children?.forEach(visit);
   };
-  if (/[?&]/.test(body) && /[<\[]/.test(body)) visit(fromMarkdown(body));
+  if (/[<\[]/.test(body)) visit(fromMarkdown(body));
 }
 
 // Keep explicit local deep links, including links that would be restored by a rollback.

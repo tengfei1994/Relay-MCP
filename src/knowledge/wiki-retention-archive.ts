@@ -83,9 +83,14 @@ function privateDirectory(store:KnowledgeStore,dir:string) {
     if (match[2]) {
       try { process.kill(Number(match[2]),0); continue; }
       catch (error) { if ((error as NodeJS.ErrnoException).code!=="ESRCH") continue; }
-      if (!committed.get(match[1])) removeIfPresent(join(dir,match[1]));
-      removeIfPresent(path);
-    } else if (!committed.get(match[1])) removeIfPresent(path);
+      if (committed.get(match[1])) {
+        removeIfPresent(path);
+        continue;
+      }
+    } else if (committed.get(match[1])) continue;
+    // A restored DB can lack the original commit. Isolate stale staging
+    // metadata for operator review, keeping every published archive intact.
+    renameSync(path,path+".unconfirmed");
   }
 }
 

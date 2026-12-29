@@ -80,6 +80,11 @@ function renderedLinks(body:string, record:(target:string)=>void) {
   const link = (value:string) => {
     let url:URL;
     try { url=new URL(value,"https://wiki.invalid/"); } catch { return; }
+    const prefix = "/knowledge/wiki/";
+    if (url.pathname.startsWith(prefix)) {
+      const path = url.pathname.slice(prefix.length);
+      try { record(decodeURIComponent(path)); } catch { record(path); }
+    }
     for (const [name,target] of url.searchParams) {
       if (name==="wikiPage" || name==="wikiKey") record(target.trim());
     }
@@ -263,7 +268,7 @@ export function runWikiRetention(store: KnowledgeStore, scope: Scope, now = new 
   try {
     // The read snapshot covers policy, selection and backup. If a concurrent
     // edit commits, WAL refuses to upgrade it to a writer (BUSY_SNAPSHOT).
-    return store.db.transaction(() => {
+    const result = store.db.transaction(() => {
       const policy = wikiRetentionPolicy(store,retentionScope.parse(scope));
       if (expected && (expected.version!==policy.version || expected.nextRun!==policy.nextRun)) return;
       if (!policy.enabled || !policy.nextRun || policy.nextRun>now.toISOString()) return;
@@ -287,6 +292,9 @@ export function runWikiRetention(store: KnowledgeStore, scope: Scope, now = new 
       backup.removeRows();
       return finish({...counts(work),status:"completed",backup:backup.name},total>batchSize ? 15*60_000 : day);
     }).deferred();
+    // A failure to clear a marker must never discard a committed backup.
+    backup?.committed();
+    return result;
   } catch (error) {
     backup?.discard();
     throw error;

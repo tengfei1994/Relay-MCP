@@ -5,6 +5,7 @@ import { gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
+import { spawnSync } from "node:child_process";
 import { createKnowledgeStore } from "../src/knowledge/store.js";
 import { WikiService } from "../src/knowledge/wiki.js";
 import { dueWikiRetention, previewWikiRetention, runWikiRetention, setWikiRetention, wikiRetentionPolicy } from "../src/knowledge/wiki-retention.js";
@@ -145,6 +146,7 @@ test("a section-only link or one stale sibling citation blocks removal of the dr
   run("UPDATE knowledge_wiki_page_revisions SET body=? WHERE page_id=?", "<a href='/knowledge/wiki?wikiPage="+old.id+"'>Read</a>",referrer.id);
   assert.equal(preview().drafts,0);
   for (const escaped of ["[Read](/knowledge/wiki?wikiKey="+old.pageKey.replaceAll("/","&#47;")+")",
+    "[Legacy](/knowledge/wiki/"+old.pageKey.replaceAll("/","&#47;")+")",
     "<a href='/knowledge/wiki?wikiKey="+old.pageKey.replaceAll("/","&#x2F;")+"'>Read</a>"]) {
     run("UPDATE knowledge_wiki_page_revisions SET body=? WHERE page_id=?",escaped,referrer.id);
     assert.equal(preview().drafts,0);
@@ -239,9 +241,18 @@ test("multi-block backups round-trip large jobs with non-ASCII content",t=>{
   const recovered=result.backup+".part";
   writeFileSync(join(archives,recovered),"recovered");
   utimesSync(join(archives,recovered),initial,initial);
+  const exited=spawnSync(process.execPath,["-e",""],{windowsHide:true});
+  assert.equal(exited.status,0);
+  const uncommitted="12345678-1234-1234-1234-123456789012.json.gz";
+  const active="12345678-1234-1234-1234-123456789013.json.gz";
+  const marker=active+".pending-"+process.pid;
+  for (const item of [active,marker,uncommitted,uncommitted+".pending-"+exited.pid,result.backup+".pending-"+exited.pid]) {
+    writeFileSync(join(archives,item),"simulated staging");
+    utimesSync(join(archives,item),initial,initial);
+  }
   job("another","succeeded");
   const second=runWikiRetention(store,{},new Date("2026-03-04T00:00:00Z"))!;
-  assert.deepEqual(readdirSync(archives).sort(),[result.backup,second.backup,recovered].sort());
+  assert.deepEqual(readdirSync(archives).sort(),[result.backup,second.backup,recovered,active,marker].sort());
 });
 
 test("failed worker backs off and shutdown waits for a different scope's in-flight batch",async t=>{

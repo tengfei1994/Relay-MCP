@@ -72,14 +72,26 @@ function privateDirectory(store:KnowledgeStore,dir:string) {
     if ((info.mode & 0o077) || info.uid!==process.getuid?.()) throw Error("Unsafe Wiki archive permissions");
     syncDirectory(dirname(dir));
   }
-  // Even after a filesystem recovery, preserve any part associated with a
-  // committed batch. Only abandoned worker output can expire.
+  // The audit insert commits atomically with removal. Reconcile only our
+  // own stale staging files, never an unmarked archive or a live worker.
   const committed=store.db.prepare("SELECT 1 FROM knowledge_audit WHERE entity_type='wiki_retention' AND entity_id=? AND action='wiki.retention.run' LIMIT 1");
   for (const item of readdirSync(dir,{withFileTypes:true})) {
-    if (!item.isFile() || !/^[a-f0-9-]{36}\.json\.gz\.part$/.test(item.name)) continue;
+    const match=/^([a-f0-9-]{36}\.json\.gz)\.(?:part|pending-([1-9]\d{0,9}))$/.exec(item.name);
+    if (!item.isFile() || !match) continue;
     const path=join(dir,item.name);
-    if (Date.now()-lstatSync(path).mtimeMs>86_400_000 && !committed.get(item.name.slice(0,-5))) unlinkSync(path);
+    if (Date.now()-lstatSync(path).mtimeMs<=86_400_000) continue;
+    if (match[2]) {
+      try { process.kill(Number(match[2]),0); continue; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code!=="ESRCH") continue; }
+      if (!committed.get(match[1])) removeIfPresent(join(dir,match[1]));
+      removeIfPresent(path);
+    } else if (!committed.get(match[1])) removeIfPresent(path);
   }
+}
+
+function removeIfPresent(path:string) {
+  try { unlinkSync(path); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code!=="ENOENT") throw error; }
 }
 
 // Archive only the rows being retired. A full DB backup per batch would
@@ -108,8 +120,12 @@ export function archiveWikiRows(store: KnowledgeStore, batch: Batch) {
   const name = randomUUID()+".json.gz";
   const file = join(dir,name);
   const part = file+".part";
+  const marker = file+".pending-"+process.pid;
   let published = false;
-  const discard = () => unlinkSync(published ? file : part);
+  const discard = () => {
+    removeIfPresent(published ? file : part);
+    removeIfPresent(marker);
+  };
   const fd = openSync(part,"wx+",0o600);
   try {
     try {
@@ -141,6 +157,8 @@ export function archiveWikiRows(store: KnowledgeStore, batch: Batch) {
       flush();
       fsyncSync(fd);
     } finally { closeSync(fd); }
+    writeFileSync(marker,name,{mode:0o600,flag:"wx",flush:true});
+    if (process.platform!=="win32") syncDirectory(dir);
     publishArchive(part,file);
     published = true;
     if (process.platform!=="win32") syncDirectory(dir);
@@ -148,7 +166,9 @@ export function archiveWikiRows(store: KnowledgeStore, batch: Batch) {
     discard();
     throw error;
   }
-  return {name,discard,removeRows() {
+  return {name,discard,committed() {
+    try { removeIfPresent(marker); } catch { /* Recover using the audit on the next run. */ }
+  },removeRows() {
     // Reverse dependency order. Read refs and navigation epochs are maintained
     // by the same triggers as normal edits, and are never restored from a file.
     for (const [table,where] of tables.reverse()) {

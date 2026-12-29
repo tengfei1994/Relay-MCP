@@ -102,10 +102,12 @@ function renderedLinks(body:string, record:(target:string)=>void) {
       for (const match of node.value.matchAll(/\[\[([^|\]\r\n]+)(?:\|[^\]\r\n]+)?\]\]/gu)) record(match[1].trim());
       // GFM turns bare URLs into links after Markdown formatting is removed.
       // Keep both the literal and the destination before trailing punctuation.
-      for (const [url] of node.value.matchAll(/(?:https?:\/\/|www\.)[^\s<>]+/giu)) {
+      for (const [literal] of node.value.matchAll(/(?:https?:\/\/|www\.)[^\s<>]+/giu)) {
+        const url=/^www\./i.test(literal) ? "http://"+literal : literal;
         link(url);
-        const trimmed=url.replace(/[!"&'),.:;<>?\]}*~。，、；：！？）】》”’]+$/u,"");
-        if (trimmed!==url) link(trimmed);
+        let end=url.length;
+        while (end>0 && /[!"&'),.:;<>?\]}*~。，、；：！？）】》”’]/u.test(url[end-1])) end--;
+        if (end!==url.length) link(url.slice(0,end));
       }
     }
     node.children?.forEach(visit);

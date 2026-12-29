@@ -147,6 +147,7 @@ test("a section-only link or one stale sibling citation blocks removal of the dr
   assert.equal(preview().drafts,0);
   for (const escaped of ["[Read](/knowledge/wiki?wikiKey="+old.pageKey.replaceAll("/","&#47;")+")",
     "**https://host/knowledge/wiki?wikiKey="+old.pageKey+"**",
+    "See www.example.org/knowledge/wiki/"+old.pageKey+".",
     "See https://host/knowledge/wiki?wikiPage="+old.id+".",
     "访问 https://host/knowledge/wiki?wikiKey="+encodeURIComponent(old.pageKey)+"。",
     "[Legacy](/knowledge/wiki/"+old.pageKey.replaceAll("/","&#47;")+")",

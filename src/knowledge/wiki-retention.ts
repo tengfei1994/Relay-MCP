@@ -54,6 +54,11 @@ export function setWikiRetention(store: KnowledgeStore, input: Update, actorId: 
   const {scope, rules, enabled, version} = retentionUpdate.parse(input);
   return store.db.transaction(() => {
     if (wikiRetentionPolicy(store,scope).version !== version) return undefined;
+    // A changed rule can end a multi-batch prune before the final batch.
+    store.db.prepare(`DELETE FROM knowledge_wiki_retention_links WHERE page_id IN (
+      SELECT l.page_id FROM knowledge_wiki_retention_links l JOIN knowledge_wiki_pages p ON p.id=l.page_id
+      WHERE l.pruning=1 AND p.project_id IS ? AND p.environment IS ?)`)
+      .run(scope.projectId??null,scope.environment??null);
     store.db.prepare(`INSERT INTO knowledge_wiki_retention
       (project_id,environment,enabled,draft_days,keep_revisions,job_days,version,updated_at,updated_by,next_run_at)
       VALUES(?,?,?,?,?,?,?,?,?,?)
@@ -372,7 +377,7 @@ function plan(store: KnowledgeStore, scope: Scope, rules: Rules, now: Date, prev
       SELECT h.page_id,h.revision,row_number() OVER (PARTITION BY h.page_id ORDER BY h.revision DESC) AS rank
       FROM knowledge_wiki_pages old JOIN knowledge_wiki_page_revisions h ON h.page_id=old.id
       WHERE old.project_id IS ? AND old.environment IS ? AND h.revision<=old.current_revision AND ${machineDraft}
-    ) WHERE rank>?`).iterate(scope.projectId ?? null,scope.environment ?? null,rules.keepRevisions) as
+    ) WHERE rank>? ORDER BY page_id,revision DESC`).iterate(scope.projectId ?? null,scope.environment ?? null,rules.keepRevisions) as
       Iterable<{page_id:string;revision:number}>;
     for (const row of rows) {
       if (removing.has(row.page_id)) continue;
@@ -440,9 +445,18 @@ export function runWikiRetention(store: KnowledgeStore, scope: Scope, now = new 
       const total = work.drafts.length+work.revisions.length+work.jobs.length;
       if (!total) return finish({...empty,status:"completed"},day);
       work.drafts = work.drafts.slice(0,batchSize);
+      const continuing=work.revisions[batchSize-work.drafts.length]?.page_id;
       work.revisions = work.revisions.slice(0,batchSize-work.drafts.length);
       work.jobs = work.jobs.slice(0,batchSize-work.drafts.length-work.revisions.length);
       backup = archiveWikiRows(store,work);
+      // Removing revisions cannot add destinations. Keep a conservative
+      // superset until the last batch for this page, when the ordinary
+      // delete trigger invalidates it. Inserts and edits always invalidate.
+      if (work.revisions.length) {
+        const mark=store.db.prepare(`UPDATE knowledge_wiki_retention_links SET pruning=?
+          WHERE page_id=? AND target='' AND resume=''`);
+        for (const id of new Set(work.revisions.map(row=>row.page_id))) mark.run(Number(id===continuing),id);
+      }
       backup.removeRows();
       const completed=finish({...counts(work),status:"completed",backup:backup.name},total>batchSize ? 15*60_000 : day);
       commitPending=true;

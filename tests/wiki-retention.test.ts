@@ -332,6 +332,29 @@ test("a partial indexing checkpoint yields to other due scopes and ignores obsol
   assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_retention_links"),2);
 });
 
+test("multi-batch pruning keeps a conservative link index until the last batch of the page",t=>{
+  const {store,run,generate,preview,enable,scalar}=fixture(t);
+  const old=generate("old");
+  generate("merged",["old"]);
+  const referrer=generate("history");
+  run(`WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<105)
+    INSERT INTO knowledge_wiki_page_revisions(id,page_id,revision,title,body,change_reason,author_id,created_at)
+    SELECT 'auto-'||i,?,i,'history',CASE WHEN i=50 THEN ? ELSE 'draft' END,'generated',0,'2026-01-01' FROM n`,
+    referrer.id,"[Read](?wikiPage="+old.id+")");
+  run("UPDATE knowledge_wiki_pages SET current_revision=105 WHERE id=?",referrer.id);
+  const expected=enable()!;
+  assert.equal(indexRetentionLinks(store,{},expected,due),true);
+  assert.equal(preview().drafts,0);
+  assert.equal(runWikiRetention(store,{},due,expected)?.revisions,100);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_page_revisions WHERE page_id=? AND revision=50",referrer.id),0);
+  assert.equal(scalar("SELECT pruning FROM knowledge_wiki_retention_links WHERE page_id=? AND target=''",referrer.id),1);
+  assert.equal(preview().drafts,0);
+  const next=wikiRetentionPolicy(store,{});
+  assert.equal(runWikiRetention(store,{},new Date(next.nextRun!),next)?.revisions,2);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_retention_links WHERE page_id=?",referrer.id),0);
+  assert.equal(preview().drafts,1);
+});
+
 test("an import that finishes after the indexing check cannot bypass a cold index",t=>{
   const {store,job,generate,enable,scalar,run}=fixture(t);
   generate("old");

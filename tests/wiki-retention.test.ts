@@ -346,6 +346,8 @@ test("multi-batch pruning keeps a conservative link index until the last batch o
   assert.equal(indexRetentionLinks(store,{},expected,due),true);
   assert.equal(preview().drafts,0);
   assert.equal(runWikiRetention(store,{},due,expected)?.revisions,100);
+  assert.equal(scalar("SELECT min(revision) FROM knowledge_wiki_page_revisions WHERE page_id=?",referrer.id),101,
+    "stopping between batches preserves the most recent contiguous history");
   assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_page_revisions WHERE page_id=? AND revision=50",referrer.id),0);
   assert.equal(scalar("SELECT pruning FROM knowledge_wiki_retention_links WHERE page_id=? AND target=''",referrer.id),1);
   assert.equal(preview().drafts,0);

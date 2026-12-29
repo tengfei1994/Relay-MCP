@@ -377,7 +377,7 @@ function plan(store: KnowledgeStore, scope: Scope, rules: Rules, now: Date, prev
       SELECT h.page_id,h.revision,row_number() OVER (PARTITION BY h.page_id ORDER BY h.revision DESC) AS rank
       FROM knowledge_wiki_pages old JOIN knowledge_wiki_page_revisions h ON h.page_id=old.id
       WHERE old.project_id IS ? AND old.environment IS ? AND h.revision<=old.current_revision AND ${machineDraft}
-    ) WHERE rank>? ORDER BY page_id,revision DESC`).iterate(scope.projectId ?? null,scope.environment ?? null,rules.keepRevisions) as
+    ) WHERE rank>? ORDER BY page_id,revision ASC`).iterate(scope.projectId ?? null,scope.environment ?? null,rules.keepRevisions) as
       Iterable<{page_id:string;revision:number}>;
     for (const row of rows) {
       if (removing.has(row.page_id)) continue;

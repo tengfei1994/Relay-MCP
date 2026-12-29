@@ -67,7 +67,8 @@ test("Knowledge planes keep global Product and project runtime scope distinct", 
   const operations = readFileSync(join(root, "pages", "KnowledgeOperations.tsx"), "utf8");
   assert.match(product, /Versioned documentation/);
   assert.match(product, /sampleManagerVersion/);
-  assert.match(product, /Rebuild index/);
+  assert.match(product, /View search index/);
+  assert.doesNotMatch(product, /knowledgeOperationsRebuildIndex/);
   assert.match(product, /Copy citation/);
   assert.match(product, /Batch-correct low-confidence/);
   assert.match(product, /useSearchParams/);
@@ -80,10 +81,17 @@ test("Knowledge planes keep global Product and project runtime scope distinct", 
   assert.match(project, /Manage Evidence links/);
   assert.match(project, /Environment/);
   assert.match(operations, /dead-letter/i);
-  assert.match(operations, /Invalidate embeddings/);
-  assert.match(operations, /extraction/);
+  const index = readFileSync(join(root, "components", "knowledge", "SearchIndex.tsx"), "utf8");
+  assert.match(index, /Clear embeddings/);
+  assert.match(index, /Rebuild the text index/);
+  assert.match(index, /all projects/);
+  assert.doesNotMatch(index, /knowledgeOperationsProviders\(|knowledgeOperationsTestProvider\(/);
+  assert.doesNotMatch(operations, /Stage timeline/);
+  assert.match(operations, /Items and failure output/);
+  assert.match(operations, /body\.eventIds = preview\.eventIds/);
   assert.match(operations, /eventLossRisk/);
-  assert.match(operations, /Last call/);
+  assert.match(index, /Last test/);
+  assert.doesNotMatch(index, /Last call/);
 });
 
 test("Memory workspace is non-linear and separates Candidate Insights from Confirmed Memory", () => {
@@ -146,7 +154,7 @@ test("Wiki generation UI exposes normalized progress and job-scoped pause/resume
   assert.match(generation, /generationStatus/);
   assert.match(generation, /Previous/);
   assert.match(generation, /Next/);
-  assert.match(generation, /PageTabs section="operations"/);
+  assert.match(generation, /<ManageFrame>/);
   assert.doesNotMatch(wiki, /knowledgeWikiGeneration\(/);
   assert.doesNotMatch(wiki, /pausedGeneration/);
   assert.match(wiki, /Wiki topic outline/);

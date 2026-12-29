@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useManageLink } from "./ManageFrame";
 import { Link } from "react-router-dom";
 import { api, type EngineStatus, type ProviderConnection } from "../../api/client";
 import {
@@ -10,6 +11,7 @@ import { Button, Combobox, useToast } from "../ui";
 export function EngineAssignments({ engine, intake, connections, providers, reload }: {
   engine?: EngineStatus; intake: IntakeSettings; connections: ProviderConnection[]; providers: RuntimeModel[]; reload: () => void;
 }) {
+  const href = useManageLink();
   const toast = useToast();
   const [draft, setDraft] = useState<Assignments>({});
   const [automaticDraft, setAutomatic] = useState<boolean>();
@@ -94,7 +96,7 @@ export function EngineAssignments({ engine, intake, connections, providers, relo
   return <section className="settings-section" aria-label="Engine assignments">
     <header className="settings-header">
       <div><h2>Engine assignments</h2>
-        <p>Choose a provider and model together. <Link to="/knowledge/integrated/models">{hasModels ? "Manage models" : "Add models"}</Link></p>
+        <p>Choose a provider and model together. <Link to={href("/knowledge/integrated/models")}>{hasModels ? "Manage models" : "Add models"}</Link></p>
       </div>
       {engine && <p className="settings-meta">Knowledge engine{engine.version ? " " + engine.version : ""} · {engine.phase.replaceAll("_", " ")}</p>}
     </header>
@@ -115,7 +117,7 @@ export function EngineAssignments({ engine, intake, connections, providers, relo
                 if (memory) setConsent(false);
               }}/>
             {selected?.disabled && <p className="text-sun">{selected.group || "Unavailable"}. Check this model in Models.</p>}
-            {!changed && selected?.needsTest && !selected.disabled && <p className="settings-meta">Current token untested. <Link to="/knowledge/integrated/models">Test in Models</Link></p>}
+            {!changed && selected?.needsTest && !selected.disabled && <p className="settings-meta">Current token untested. <Link to={href("/knowledge/integrated/models")}>Test in Models</Link></p>}
             {kind === "embedding" && current && changed && <p className="text-sun">This change uses a separate index. Documents may need reindexing.</p>}
             {memory && <label className="settings-check">
               <input type="checkbox" checked={automatic} disabled={busy}

@@ -1,5 +1,6 @@
 import { CircleCheck, CircleAlert, CircleDashed, WifiOff, Menu } from "lucide-react";
-import { useMatch } from "react-router-dom";
+import { managePage } from "./navigation";
+import { useLocation, useMatch } from "react-router-dom";
 import { useRelayHealth, healthLabels } from "../../context/RelayHealth";
 import { useProjectScope } from "../../context/ProjectScope";
 import { Combobox } from "../ui";
@@ -10,19 +11,20 @@ import { UserMenu } from "./UserMenu";
 export function TopBar({ openNavigation }: { openNavigation: () => void }) {
   const { projects, projectId, setProjectId, loading, error } = useProjectScope();
   const projectsPage = useMatch("/projects");
+  const management = managePage(useLocation().pathname);
   const health = useRelayHealth();
   const HealthIcon = { healthy: CircleCheck, degraded: CircleAlert, offline: WifiOff, checking: CircleDashed }[health];
   const projectLabel = (project: typeof projects[number]) => projects.filter((other) => other.name === project.name).length > 1
     ? `${project.name} · ${project.ownerUsername ?? `#${project.id}`}` : project.name;
 
   return (
-    <header className="shell-topbar" data-projects={Boolean(projectsPage)}>
+    <header className="shell-topbar" data-projects={Boolean(projectsPage || management)}>
       <button className="shell-icon-button shell-menu-button" type="button" onClick={openNavigation}
         aria-label="Open navigation" title="Open navigation" aria-haspopup="dialog" aria-controls="shell-mobile-navigation">
         <Menu size={20} aria-hidden="true" />
       </button>
-      <ProjectPicker />
-      {!projectsPage && (projects.length >= 8 ? <div className="shell-project-field shell-project-search">
+      {!management && <ProjectPicker />}
+      {!management && !projectsPage && (projects.length >= 8 ? <div className="shell-project-field shell-project-search">
         <Combobox label="Project" value={String(projectId ?? "")}
           options={projects.map((project) => ({ value: String(project.id), label: projectLabel(project) }))}
           onChange={(value) => setProjectId(Number(value))} />

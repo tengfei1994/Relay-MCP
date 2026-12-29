@@ -7,7 +7,7 @@ import { RelayHealthProvider } from "../../context/RelayHealth";
 import { ContextRail } from "./ContextRail";
 import { KnowledgeSectionNav } from "./KnowledgeSectionNav";
 import { TopBar } from "./TopBar";
-import { primaryNavigation, matchesPath, routeLabel } from "./navigation";
+import { primaryNavigation, managePage, matchesPath, routeLabel } from "./navigation";
 import "./shell.css";
 
 function SidebarLinks({ onNavigate }: { onNavigate?: () => void }) {
@@ -34,7 +34,7 @@ function ShellContent() {
   const { user } = useAuth();
   const path = location.pathname.replace(/\/+$/, "");
   const label = routeLabel(path, location.search);
-  const noAdmin = !user?.isAdmin && matchesPath(path, "/knowledge/operations");
+  const noAdmin = !user?.isAdmin && managePage(path)?.adminOnly;
   const noDocs = !user?.isAdmin && !user?.knowledgeEnabled && matchesPath(path, "/knowledge/product-docs");
   const needsHeading = matchesPath(path, "/knowledge") && path !== "/knowledge/memory" &&
     !matchesPath(path, "/knowledge/product-docs") && (path !== "/knowledge" || (!user?.isAdmin && !user?.knowledgeEnabled));
@@ -87,7 +87,7 @@ function ShellContent() {
           {noAdmin || noDocs ? (
             <section className="app-page-frame app-page-frame-standard space-y-4">
               <h1 className="text-2xl font-semibold">{noAdmin ? "Administrator access required" : "Product Knowledge is off"}</h1>
-              <p className="text-muted">{noAdmin ? "Only Relay administrators can manage knowledge operations." : "Ask your Relay administrator to enable Knowledge for your account."}</p>
+              <p className="text-muted">{noAdmin ? "Only Relay administrators can access this management page." : "Ask your Relay administrator to enable Knowledge for your account."}</p>
               <Link className="ui-button ui-button-primary" to={noDocs || !user?.knowledgeEnabled ? "/workspace" : "/knowledge"}>Back to {noDocs || !user?.knowledgeEnabled ? "workspace" : "Knowledge"}</Link>
             </section>
           ) : <>

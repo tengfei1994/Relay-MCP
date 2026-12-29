@@ -1,13 +1,14 @@
 import { LazyKnowledgeMarkup as KnowledgeMarkup } from "../components/LazyKnowledgeMarkup";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, Navigate, NavLink, useLocation, useSearchParams } from "react-router-dom";
-import { CheckCircle2, Plus, Library, ChevronLeft, ChevronRight, FileText, GitCompare, History, Boxes, Pencil, RefreshCw, ServerCog, ShieldAlert, Workflow, BookOpen } from "lucide-react";
+import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
+import { CheckCircle2, Plus, Library, ChevronLeft, ChevronRight, FileText, GitCompare, History, Pencil, RefreshCw, ShieldAlert, Workflow, BookOpen } from "lucide-react";
 import { api } from "../api/client";
 import { useAuth } from "../App";
 import { Badge, cardClass, formatDate, inputClass, StatePanel, StatusBadge } from "../components/KnowledgePrimitives";
 import { Button, ConfirmDialog, Dialog, Drawer, Field, Input, Textarea, useToast } from "../components/ui";
 import { ProviderSettings } from "../components/knowledge/ProviderSettings";
-import { StandardPage } from "../components/knowledge/KnowledgeFrame";
+import { ManageFrame, useManageLink } from "../components/knowledge/ManageFrame";
+import { managePage, managePages } from "../components/shell/navigation";
 import { knowledgeItemScope, legacyKnowledgeRedirect, withKnowledgeScope, type KnowledgeScope } from "../knowledge/integrated-search";
 import { type WikiDirectoryPage } from "../knowledge/wiki-directory";
 import { WikiTopicReader, IllustratedSection, type ReadingArticle, type WikiFigure } from "../components/knowledge/WikiTopicReader";
@@ -947,41 +948,54 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
   </div>;
 }
 function GatesPane() {
+  const href = useManageLink();
   const [gates, setGates] = useState<JsonRecord>();
   const [error, setError] = useState("");
-  const load = () => { setError(""); api.knowledgeReleaseGates().then((value) => setGates(asRecord(value))).catch((err) => setError(errText(err, "Unable to load release gates"))); };
-  useEffect(() => { load(); }, []);
-  if (error && !gates) return <StatePanel state="error" message={error} onRetry={load} />;
-  if (!gates) return <StatePanel state="loading" message="Running release gates…" />;
+  const [busy, setBusy] = useState(false);
+  const load = async () => {
+    setBusy(true); setError("");
+    try { setGates(asRecord(await api.knowledgeReleaseGates())); }
+    catch (err) { setError(errText(err, "Unable to load release checks")); }
+    finally { setBusy(false); }
+  };
+  useEffect(() => { void load(); }, []);
+  if (!gates) return error ? <StatePanel state="error" message={error} onRetry={load} /> :
+    <StatePanel state="loading" message="Running release checks…" />;
   const checks = Object.entries(gates.checks ?? {}) as Array<[string, JsonRecord]>;
-  return <div className="knowledge-integrated-surface space-y-4">
-    <section className={cardClass}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2"><CheckCircle2 size={16} className={gates.ready ? "text-mint" : "text-coral"} /><h3 className="font-medium text-fg">Release gates</h3></div>
-        <div className="flex items-center gap-2"><StatusBadge value={gates.ready ? "ready" : "blocked"} /><button className={btnGhost} onClick={load}><RefreshCw size={13} /> Re-run</button></div>
-      </div>
-      <p className="mt-1 text-xs text-muted">Checked at {formatDate(gates.checkedAt)}</p>
-      <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {checks.map(([name, check]) => <div key={name} className="rounded-md border border-white/10 p-3">
-          <div className="flex items-center justify-between gap-2"><span className="text-xs text-fg">{name}</span><StatusBadge value={check?.ok ? "ok" : "failed"} /></div>
-          <p className="mt-1 text-[11px] text-muted">{Object.entries(check ?? {}).filter(([key]) => key !== "ok" && key !== "findings").map(([key, value]) => `${key}: ${String(value)}`).join(" — ") || "no details"}</p>
-          {Array.isArray(check?.findings) && check.findings.length > 0 && <ul className="mt-1 list-disc pl-4 text-[11px] text-coral">{check.findings.map((finding: string) => <li key={finding}>{finding}</li>)}</ul>}
-        </div>)}
-      </div>
-    </section>
-    {!gates.ready && <section className="rounded-lg border border-coral/40 bg-coral/10 p-4 text-sm text-coral">
-      <div className="flex items-center gap-2"><ShieldAlert size={15} /><p className="font-medium">Findings</p></div>
-      <ul className="mt-2 list-disc pl-5">{(gates.failures ?? []).map((failure: string) => <li key={failure}>{failure}</li>)}</ul>
+  const issues = checks.filter(([, check]) => !check.ok).length;
+  const destinations: Record<string, [string, string]> = {
+    providers: ["Models", "/knowledge/integrated/models"],
+    reindex: ["Search index", "/knowledge/operations/index?panel=reindex"],
+    importMetrics: ["Ingest", "/knowledge/operations/ingest"],
+    wiki: ["Wiki generation", "/knowledge/operations/wiki-generation"],
+  };
+  return <>
+    <header className="km-head">
+      <div><h2>Release checks</h2><p>Checked {formatDate(gates.checkedAt)} · {gates.ready ? "Ready for release" : "Release blocked"}</p></div>
+      <Button variant="primary" size="sm" loading={busy} onClick={load}><RefreshCw size={16}/>Run checks</Button>
+    </header>
+    {error && <p role="alert" className="ui-field-error">{error}</p>}
+    {!gates.ready && <section className="km-warning">
+      <strong><ShieldAlert className="inline" size={17}/> {issues || "Release"} {issues === 1 ? "issue" : "issues"} to review</strong>
+      <ul>{(gates.failures ?? []).map(failure => <li key={failure}>{failure}</li>)}</ul>
     </section>}
-  </div>;
+    {checks.sort(([,a],[,b]) => Number(Boolean(a.ok)) - Number(Boolean(b.ok))).map(([name, check]) => {
+      const target = destinations[name];
+      const label = name.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+      return <div className="km-row" key={name}>
+        <span className={check.ok ? "km-icon green" : "km-icon orange"}>{check.ok ? <CheckCircle2/> : <ShieldAlert/>}</span>
+        <div className="km-copy"><strong>{label[0].toUpperCase() + label.slice(1)}</strong>
+          <small>{Object.entries(check).filter(([key]) => key !== "ok" && key !== "findings")
+            .map(([key,value]) => key.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase() + " " + String(value)).join(" · ")}</small>
+          {Array.isArray(check.findings) && check.findings.map(item => <small key={item}>{item}</small>)}
+          {!check.ok && target && <Link className="km-link" to={href(target[1])}>Open {target[0]}</Link>}
+        </div>
+        <StatusBadge value={check.ok ? "ok" : "failed"} />
+      </div>;
+    })}
+  </>;
 }
 
-const TABS = [
-  ["providers", "Providers", ServerCog],
-  ["models", "Models", Boxes],
-  ["engines", "Engine assignments", Workflow],
-  ["gates", "Release gates", CheckCircle2],
-] as const;
 const legacyTabRedirects: Record<string, string> = {
   sessions: "/knowledge/sessions",
   candidates: "/knowledge/candidate-insights",
@@ -990,19 +1004,17 @@ const legacyTabRedirects: Record<string, string> = {
 
 export default function KnowledgeIntegrated() {
   const { user } = useAuth();
-  const isAdmin = Boolean(user?.isAdmin);
-  const location = useLocation();
+  const { pathname } = useLocation();
   const [params] = useSearchParams();
-  const pathTab = TABS.find(([key]) => location.pathname.endsWith("/" + key))?.[0];
-  const requestedTab = pathTab ?? params.get("tab");
-  const legacyRoute = requestedTab ? legacyTabRedirects[requestedTab] : undefined;
-  if (legacyRoute) return <Navigate to={legacyKnowledgeRedirect(legacyRoute, params)} replace />;
-  const tab = TABS.find(([key]) => key === requestedTab)?.[0] ?? "providers";
-  return <StandardPage>
-    <nav className="shell-page-tabs settings-tabs mb-6" aria-label="Control plane sections">
-      {TABS.map(([key, label, Icon]) => <NavLink key={key} to={`/knowledge/integrated/${key}`} className={`shell-page-tab${tab === key ? " active" : ""}`} aria-current={tab === key ? "page" : undefined}><Icon size={14} /> {label}</NavLink>)}
-    </nav>
-    {tab !== "gates" && <ProviderSettings key={tab} tab={tab} isAdmin={isAdmin} />}
-    {tab === "gates" && <GatesPane />}
-  </StandardPage>;
+  const tab = managePage(pathname)?.id;
+  if (!tab) {
+    const requested = params.get("tab") ?? "providers";
+    const path = legacyTabRedirects[requested] ?? managePages.find(p => p.id === requested)?.path ?? "/knowledge/integrated/providers";
+    return <Navigate to={legacyKnowledgeRedirect(path, params)} replace />;
+  }
+  return <ManageFrame>
+    {tab === "gates" && <GatesPane/>}
+    {(tab === "models" || tab === "engines" || tab === "providers") &&
+      <ProviderSettings key={tab} tab={tab} isAdmin={Boolean(user?.isAdmin)} />}
+  </ManageFrame>;
 }

@@ -144,7 +144,7 @@ export default function App() {
           <Route path="instances" element={<InstancesPage />} />
           <Route path="tools" element={<ToolsPage />} />
           <Route path="knowledge" element={<KnowledgeOverview />} />
-          <Route path="knowledge/integrated" element={<Navigate to="/knowledge/integrated/providers" replace />} />
+          <Route path="knowledge/integrated" element={<KnowledgeIntegrated />} />
           <Route path="knowledge/integrated/providers" element={<KnowledgeIntegrated />} />
           <Route path="knowledge/integrated/models" element={<KnowledgeIntegrated />} />
           <Route path="knowledge/integrated/engines" element={<KnowledgeIntegrated />} />

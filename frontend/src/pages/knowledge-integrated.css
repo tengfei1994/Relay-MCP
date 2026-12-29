@@ -38,7 +38,6 @@
   box-shadow: none;
 }
 
-.settings-tabs .shell-page-tab { gap: 7px; }
 .settings-section { min-width: 0; color: rgb(var(--fg)); font-size: 14px; }
 .settings-header, .settings-footer, .settings-tools, .settings-actions {
   display: flex;
@@ -72,7 +71,6 @@
 .settings-row strong { font-weight: 550; }
 .settings-row .settings-actions { justify-self: end; gap: 4px; }
 .provider-row { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(110px, .65fr) 118px; }
-.model-row { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.3fr) 96px; }
 .settings-columns {
   padding-block: 10px;
   color: rgb(var(--muted));
@@ -123,14 +121,13 @@
 .settings-footer { margin-top: 18px; }
 .settings-footer p { max-width: min(100%, 560px); }
 @media (max-width: 760px) {
-  .settings-tabs { display: grid; grid-template-columns: auto auto; }
-  .settings-tabs .shell-page-tab { justify-content: center; padding-inline: 6px; }
+
+
   .settings-row { padding: 16px 0; gap: 5px 10px; }
   .settings-columns { display: none; }
-  .model-row, .provider-row { grid-template-columns: minmax(0, 1fr) auto; }
-  .model-row > *, .provider-row > * { grid-column: 1; }
+  .provider-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .provider-row > * { grid-column: 1; }
   .settings-row .settings-actions { grid-column: 2; grid-row: 1 / span 2; }
-  .settings-provider::before { content: "Provider · "; color: rgb(var(--muted)); }
   .settings-tools, .settings-search input { width: 100%; }
   .settings-search { flex: 1 1 170px; min-width: 0; }
   .engine-row { grid-template-columns: minmax(0, 1fr); gap: 12px; }

@@ -4,8 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../App";
 import { api } from "../api/client";
 import { Badge, formatDate, StatePanel, StatusBadge } from "../components/KnowledgePrimitives";
-import { PageTabs } from "../components/shell/PageTabs";
-import { StandardPage } from "../components/knowledge/KnowledgeFrame";
+import { ManageFrame } from "../components/knowledge/ManageFrame";
 import { withKnowledgeScope } from "../knowledge/integrated-search";
 import { WikiCleanup } from "../components/knowledge/WikiCleanup";
 
@@ -208,16 +207,15 @@ export default function KnowledgeWikiGeneration() {
     finally { setControlBusy(current => ({ ...current, [id]: false })); }
   };
   const pageLink = (id: string) => withKnowledgeScope("/knowledge/wiki?wikiPage=" + encodeURIComponent(id), scope);
-  if (!isAdmin || !generation) return <StandardPage className="knowledge-operations-page">
-    <PageTabs section="operations" className="knowledge-local-tabs mb-6" />
+  if (!isAdmin || !generation) return <ManageFrame>
     {!isAdmin ? <StatePanel state="error" message="Administrator permission is required." />
       : pollError ? <StatePanel state="error" message={pollError} onRetry={refresh} />
       : <StatePanel state="loading" message="Loading Wiki generation jobs…" />}
-  </StandardPage>;
+  </ManageFrame>;
 
-  return <StandardPage className="knowledge-operations-page">
-    <div className="app-page-toolbar">
-      <PageTabs section="operations" className="knowledge-local-tabs" />
+  return <ManageFrame>
+    <div className="km-head">
+      <div><h2>Wiki generation</h2><p>{projectId ? "Project " + projectId : "Global Wiki"}{environment && " · " + environment}</p></div>
       <div className="flex flex-wrap gap-2">
         <button type="button" className="ui-button ui-button-ghost ui-button-sm" onClick={refresh}><RefreshCw size={14} /> Refresh</button>
         <button type="button" className="ui-button ui-button-primary ui-button-sm" disabled={!!busy} onClick={() => void start()}>
@@ -340,5 +338,5 @@ export default function KnowledgeWikiGeneration() {
       })}</div>
       <Pagination offset={jobOffset} count={jobs.length} total={generation.jobsPage.total} limit={JOB_LIMIT} label="jobs" change={setJobOffset} />
     </section>
-  </StandardPage>;
+  </ManageFrame>;
 }

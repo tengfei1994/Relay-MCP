@@ -1,10 +1,11 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Plus, RefreshCw, Search } from "lucide-react";
+import { ChevronRight, Plus, RefreshCw, Search } from "lucide-react";
 import { api, type PendingReindex, type ProviderConnection } from "../../api/client";
 import { engines, modelLibrary, type Assignments, type LibraryModel, type RuntimeModel } from "../../knowledge/provider-models";
 import { formatDate } from "../KnowledgePrimitives";
-import { Button, ConfirmDialog, Dialog, Field, Input, Select, useToast } from "../ui";
+import { useManageLink } from "./ManageFrame";
+import { Button, ConfirmDialog, Dialog, Drawer, Field, Input, Select, useToast } from "../ui";
 
 const failure = (error: unknown) => error instanceof Error ? error.message : "Unable to update models.";
 const usage = (model: LibraryModel, bound: Assignments) =>
@@ -14,49 +15,47 @@ export function ModelLibrary({ connections, providers, isAdmin, jobs, bound, eng
   connections: ProviderConnection[]; providers: RuntimeModel[]; isAdmin: boolean; jobs: PendingReindex[];
   bound: Assignments; engineKnown: boolean; reload: () => void;
 }) {
+  const href = useManageLink();
   const [adding, setAdding] = useState(false);
   const [query, setQuery] = useState("");
   const [managing, setManaging] = useState("");
   const [removing, setRemoving] = useState<LibraryModel>();
   const library = useMemo(() => modelLibrary(providers, connections), [providers, connections]);
-  const found = library.filter(m => (m.name + "-" + m.modelId).toLowerCase().includes(query.trim().toLowerCase()));
+  const found = library.filter(m => (m.name + "-" + m.modelId + " " + usage(m, bound).join(" ")).toLowerCase().includes(query.trim().toLowerCase()));
   const current = library.find(m => m.value === managing);
   const canAdd = isAdmin && connections.length > 0;
   return <section className="settings-section" aria-label="Models">
     <header className="settings-header">
-      <div><h2>Models</h2><p>Choose which models appear in <Link to="/knowledge/integrated/engines">Engine assignments</Link>.</p></div>
+      <div><h2>Models</h2><p>{isAdmin ? <>Test models or change <Link to={href("/knowledge/integrated/engines")}>engine assignments</Link>.</> : "Available models and their latest test results."}</p></div>
       <div className="settings-tools">
         {!!library.length && <label className="settings-search">
           <Search size={15}/><Input type="search" aria-label="Search saved models" placeholder="Search provider or model"
             value={query} onChange={e => setQuery(e.target.value)}/>
         </label>}
         {canAdd && <Button size="sm" variant="primary" onClick={() => setAdding(true)}><Plus size={15}/>Add models</Button>}
-        {isAdmin && !canAdd && <Link className="ui-button ui-button-primary ui-button-sm" to="/knowledge/integrated/providers">Connect a provider</Link>}
+        {isAdmin && !canAdd && <Link className="ui-button ui-button-primary ui-button-sm" to={href("/knowledge/integrated/providers")}>Connect a provider</Link>}
       </div>
     </header>
-    <div className="settings-list">
-      <div className="settings-row model-row settings-columns" aria-hidden="true">
-        <span>Model ID</span><span>Provider</span><span>Assigned to</span><span/>
-      </div>
+    <div className="km-list">
       {!found.length && <p className="settings-empty">{library.length ? "No models match your search." : "No models added yet."}</p>}
       {found.map(model => {
         const uses = usage(model, bound);
-        return <div key={model.value} className="settings-row model-row">
-          <div><strong>{model.modelId}</strong>
-            {model.missing && <p className="text-sun">Missing from the latest catalog</p>}
-            {model.records.some(p => p.lastErrorCode || p.status === "disabled") && <p className="text-sun">Check model tests</p>}
-            {model.records.some(p => !p.lastTestAt && !p.lastErrorCode && p.status !== "disabled") && <p className="settings-meta">Current token untested</p>}
-          </div>
-          <span className="settings-provider">{model.name}</span>
-          <span className="settings-meta">{uses.join(", ") || (engineKnown ? "Unassigned" : "Unavailable")}</span>
-          {isAdmin && <div className="settings-actions">
-            <Button variant="ghost" size="sm" onClick={() => setManaging(model.value)}>Manage</Button>
-          </div>}
-        </div>;
+        const needsTest = model.records.some(p => p.lastErrorCode || p.status === "degraded");
+        const disabled = model.records.some(p => p.status === "disabled");
+        const tested = model.records.length > 0 && model.records.every(p => p.lastTestAt && !p.lastErrorCode);
+        const status = model.missing ? "Missing from catalog" : needsTest ? "Test failed" : disabled ? "Disabled" :
+          model.records.some(p => p.status === "pending_reindex") ? "Reindex pending" : tested ? "Test passed" : "Untested";
+        return <button type="button" className="km-row" key={model.value} onClick={() => setManaging(model.value)}>
+          <span className="km-icon" aria-hidden="true">{model.name.slice(0, 2).toUpperCase()}</span>
+          <span className="km-copy"><strong>{model.modelId}</strong><small>{model.name}
+            {isAdmin && " · " + (uses.join(", ") || (engineKnown ? "Unassigned" : "Assignments unavailable"))}</small></span>
+          <span className={needsTest || model.missing ? "km-bad" : status === "Test passed" ? "km-good" : "km-muted"}>{status}</span>
+          <ChevronRight size={17} aria-hidden="true"/>
+        </button>;
       })}
     </div>
     {adding && <AddModels connections={connections} close={() => setAdding(false)} reload={reload}/>}
-    {current && <ModelDetails model={current} bound={bound} close={() => setManaging("")} reload={reload}
+    {current && <ModelDetails key={current.value} model={current} isAdmin={isAdmin} bound={isAdmin ? bound : undefined} close={() => setManaging("")} reload={reload}
       onRemove={() => { setManaging(""); setRemoving(current); }}/>}
     <ConfirmDialog open={!!removing} title={"Remove " + removing?.modelId + "?"}
       description={"Removes the model from " + removing?.name + ", including its test history and cached image descriptions. The provider and token are kept."}
@@ -66,7 +65,8 @@ export function ModelLibrary({ connections, providers, isAdmin, jobs, bound, eng
           reload();
         }
       }}/>
-    {!!jobs.length && <ReindexJobs jobs={jobs} isAdmin={isAdmin} reload={reload}/>}
+    {!isAdmin && !!jobs.length && <ReindexJobs jobs={jobs} isAdmin={false} reload={reload}/>}
+    {isAdmin && !!jobs.length && <p className="km-note"><Link to={href("/knowledge/operations/index?panel=reindex")}>Review pending model reindex jobs ({jobs.length})</Link></p>}
   </section>;
 }
 
@@ -138,13 +138,17 @@ function AddModels({connections, close, reload}: {connections: ProviderConnectio
   </Dialog>;
 }
 
-function ModelDetails({model, bound, close, onRemove, reload}: {
-  model: LibraryModel; bound: Assignments; close: () => void; onRemove: () => void; reload: () => void;
+export function ModelDetails({model, bound, close, onRemove, reload, isAdmin}: {
+  model: LibraryModel; bound?: Assignments; close: () => void; onRemove?: () => void; reload: () => void; isAdmin: boolean;
 }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const uses = usage(model, bound);
+  const [requestId, requestTest] = useState("");
+  const record = model.records.find(p => p.id === requestId);
+  const toast = useToast();
+  const uses = bound ? usage(model, bound) : [];
   async function test(record: RuntimeModel) {
+    if (!isAdmin || busy) return;
     setBusy(record.id); setError("");
     try {
       if (record.status === "disabled" && model.connectionId) {
@@ -156,45 +160,58 @@ function ModelDetails({model, bound, close, onRemove, reload}: {
           const status = report.httpStatus && report.httpStatus >= 400 ? "provider returned HTTP " + report.httpStatus : "";
           const reason = [status, report.failureMessage].filter(Boolean).join(". ") || report.errorCode || "request failed";
           setError(purpose + " test failed — " + reason + ". Provider credentials are unchanged.");
+          reload(); return;
         }
       }
-      reload();
+      toast.success(model.modelId + " passed the test.");
+      close(); reload();
     } catch (err) { setError(failure(err)); }
-    finally { setBusy(""); }
+    finally { setBusy(""); requestTest(""); }
   }
-  return <Dialog open onClose={close} title={model.modelId} description={model.name} busy={!!busy}
-    footer={<>
-      {model.connectionId && <Button variant="danger" disabled={!!busy || !!uses.length} onClick={onRemove}>Remove model</Button>}
-      <Button variant="ghost" disabled={!!busy} onClick={close}>Done</Button>
+  return <Drawer className="km-sheet" open onClose={close} title={model.modelId} description={model.name} busy={!!busy}
+    footer={record ? <>
+      <Button variant="ghost" disabled={!!busy} onClick={() => requestTest("")}>Cancel</Button>
+      <Button loading={!!busy} onClick={() => void test(record)}>{record.status === "disabled" ? "Test and enable" : "Run model test"}</Button>
+    </> : <>
+      {isAdmin && onRemove && model.connectionId && <Button variant="danger" disabled={!!uses.length} onClick={onRemove}>Remove model</Button>}
+      <Button variant="ghost" onClick={close}>Done</Button>
     </>}>
-    <div className="space-y-4 text-sm">
-      <p>{uses.length ? "Assigned to " + uses.join(", ") + ". Reassign before removing." : "No active assignments reported."}</p>
-      {!model.records.length ? <p className="settings-meta">Relay tests this model when you first assign it to an engine.</p> :
-        <p className="settings-meta">Tests use synthetic data. Provider charges may apply.</p>}
-      {model.records.map(p => <div key={p.id} className="flex flex-wrap items-center justify-between gap-2">
-        <div><strong>{engines.find(e => e.kind === p.kind)?.label ?? p.kind}</strong>
-          <p className="settings-meta">{p.status === "disabled" ? "Disabled" : p.lastErrorCode || (p.lastTestAt ? "Tested " + formatDate(p.lastTestAt) : "Untested")}</p>
-          {p.kind === "embedding" && <p className="settings-meta">{p.dimensions} dimensions · Index v{p.indexVersion}</p>}
+    {record ? <div className="space-y-4">
+      <strong>Test {engines.find(e => e.kind === record.kind)?.label ?? record.kind} with {model.name}?</strong>
+      <p>This sends a synthetic request to the provider. Charges may apply.</p>
+      {record.status === "disabled" && <p>Passing the test will enable this model for this purpose.</p>}
+    </div> : <>
+      {bound && <p>{uses.length ? "Assigned to " + uses.join(", ") + ". Reassign before removing." : "No active assignments reported."}</p>}
+      {!model.records.length && <p>Relay tests a model when it is first assigned to an engine.</p>}
+      {model.records.map(p => <div key={p.id} className="km-row">
+        <div className="km-copy"><strong>{engines.find(e => e.kind === p.kind)?.label ?? p.kind}</strong>
+          <small>Last test · {p.lastTestAt ? formatDate(p.lastTestAt) : "Not recorded"}</small>
+          <small className={p.lastErrorCode ? "km-bad" : undefined}>{p.lastErrorCode || p.status.replaceAll("_", " ")}</small>
+          {p.kind === "embedding" && <small>{p.dimensions ?? "Unknown"} dimensions · Index v{p.indexVersion ?? "—"}</small>}
         </div>
-        <Button variant="ghost" size="sm" loading={busy === p.id} disabled={!!busy || (p.status === "disabled" && !p.connectionId)}
-          onClick={() => void test(p)}>{p.status === "disabled" ? "Test and enable" : "Test"}</Button>
+        {isAdmin && <Button variant="ghost" size="sm" disabled={p.status === "disabled" && !p.connectionId}
+          onClick={() => { setError(""); requestTest(p.id); }}>Review test</Button>}
       </div>)}
-      {error && <p role="alert" className="text-coral">{error}</p>}
-    </div>
-  </Dialog>;
+      {isAdmin && !!model.records.length && <p className="km-note">Tests use synthetic data. Provider charges may apply.</p>}
+      {error && <p role="alert" className="ui-field-error">{error}</p>}
+    </>}
+  </Drawer>;
 }
 
-function ReindexJobs({jobs, isAdmin, reload}: {jobs: PendingReindex[]; isAdmin: boolean; reload: () => void}) {
-  const [error, setError] = useState("");
-  return <section className="mt-6 space-y-3 text-sm">
-    <h3 className="font-medium">Pending reindex</h3>
-    {jobs.map(({provider, job}) => <div key={job.id} className="flex flex-wrap items-center justify-between gap-2">
-      <span>{provider.connectionName || provider.provider} · {job.fromModelId || "?"} → {job.toModelId} · Index v{job.indexVersion} · {job.errorCode || job.status}</span>
-      {isAdmin && <Button size="sm" variant="ghost" onClick={async () => {
-        try { await api.knowledgeManagedProviderReindexComplete(job.id); reload(); }
-        catch (err) { setError(failure(err)); }
-      }}>Mark complete</Button>}
+export function ReindexJobs({jobs, isAdmin, reload}: {jobs: PendingReindex[]; isAdmin: boolean; reload: () => void}) {
+  const [target, setTarget] = useState<PendingReindex["job"]>();
+  return <section className="space-y-4 text-sm">
+    <p>Verify the new model’s vectors before marking the job complete. Rebuilding the text index does not generate embeddings.</p>
+    {!jobs.length && <p>No pending model reindex jobs.</p>}
+    {jobs.map(({provider, job}) => <div key={job.id} className="km-row">
+      <div className="km-copy"><strong>{provider.connectionName || provider.provider}</strong>
+        <small>{job.fromModelId || "?"} → {job.toModelId} · Index v{job.indexVersion} · {job.errorCode || job.status}</small></div>
+      {isAdmin && <Button size="sm" variant="ghost" onClick={() => setTarget(job)}>Mark complete</Button>}
     </div>)}
-    {error && <p role="alert" className="text-coral">{error}</p>}
+    <ConfirmDialog open={!!target} title="Mark reindex complete?" confirmLabel="Mark complete"
+      description={"Confirm that you verified " + target?.toModelId + " index v" + target?.indexVersion + ". This does not build an index."}
+      onClose={() => setTarget(undefined)} onConfirm={async () => {
+        if (target) { await api.knowledgeManagedProviderReindexComplete(target.id); reload(); }
+      }}/>
   </section>;
 }

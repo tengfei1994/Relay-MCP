@@ -2,13 +2,11 @@ import type { EngineStatus, IntakeStats, ProviderConnection } from "../api/clien
 
 export interface RuntimeModel {
   id: string; provider?: string; connectionId?: string; connectionName?: string;
-  kind: string; modelId: string; status: string; lastTestAt?: string; lastErrorCode?: string; updatedAt?: string;
+  kind: string; modelId: string; status: string; lastTestAt?: string; lastErrorCode?: string;
   baseUrl?: string; tokenConfigured?: boolean; dimensions?: number; indexVersion?: number;
 }
 
 export function modelTestStatus(record: RuntimeModel) {
-  // Standalone edits can retain a previous test. markTest writes both timestamps together.
-  if (!record.connectionId && record.lastTestAt && record.updatedAt !== record.lastTestAt) return "Retest required";
   if (record.lastErrorCode || (record.lastTestAt && record.status === "degraded")) return "Test failed";
   return record.lastTestAt ? "Test passed" : "Untested";
 }

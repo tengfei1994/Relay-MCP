@@ -694,6 +694,7 @@ function WikiReader({ isAdmin, scope }: { isAdmin: boolean; scope: KnowledgeScop
   const [levels, setLevels] = useState<Map<string, WikiNavigationLevel>>(new Map());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [page, setPage] = useState<JsonRecord>();
+  const articleScope = knowledgeItemScope(page);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const toast = useToast();
@@ -933,9 +934,9 @@ function WikiReader({ isAdmin, scope }: { isAdmin: boolean; scope: KnowledgeScop
     </Dialog>
     <section className="wiki-reading-panel" ref={reader} aria-label="Wiki article">
       {reading && <button type="button" className="wiki-back" onClick={closePage}><ChevronLeft size={15} />{selectedTopic && (selectedPage || selectedKey) ? "Back to topic" : "Back to outline"}</button>}
-      {globalPage && scope.projectId && (selectedPage || selectedKey) && <p className="text-sm text-muted">Global Wiki article</p>}
+      {page && scope.projectId && !articleScope.projectId && <p className="text-sm text-muted">Global Wiki article · Changes apply across projects.</p>}
       {selectedPage || selectedKey
-        ? page ? <WikiDetail key={wikiPageId(page)} page={page} scope={detailScope} isAdmin={isAdmin} onRefresh={async (updated) => {
+        ? page ? <WikiDetail key={wikiPageId(page)} page={page} scope={articleScope} isAdmin={isAdmin} onRefresh={async (updated) => {
             setPage(updated);
             for (const [path, level] of levels) {
               if (level.pages.some(item => isWikiPageSelected(item, selectedId))) void loadLevel(path);

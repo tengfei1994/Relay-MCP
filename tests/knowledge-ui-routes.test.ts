@@ -7,13 +7,13 @@ import { pageTabNavigation } from "../frontend/src/components/shell/navigation.j
 
 const root = join(process.cwd(), "frontend", "src");
 
-test("Model status distinguishes rotated credentials and stale standalone tests", () => {
+test("Model status distinguishes untested credentials from test results", () => {
   const model = { id: "rerank", kind: "rerank", status: "ready", modelId: "v2" };
   const lastTestAt = "2026-12-01T00:00:00.000Z";
   assert.equal(modelTestStatus({ ...model, connectionId: "one", status: "degraded" }), "Untested");
-  assert.equal(modelTestStatus({ ...model, lastTestAt, updatedAt: "2026-12-02T00:00:00.000Z" }), "Retest required");
-  assert.equal(modelTestStatus({ ...model, lastTestAt, updatedAt: lastTestAt }), "Test passed");
-  assert.equal(modelTestStatus({ ...model, lastTestAt, updatedAt: lastTestAt, lastErrorCode: "timeout" }), "Test failed");
+  assert.equal(modelTestStatus(model), "Untested");
+  assert.equal(modelTestStatus({ ...model, lastTestAt }), "Test passed");
+  assert.equal(modelTestStatus({ ...model, lastTestAt, lastErrorCode: "timeout" }), "Test failed");
 });
 
 test("Memory keeps two daily tabs and leaves historical job drafts out of overview counts", () => {

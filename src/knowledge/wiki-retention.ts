@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { gfm } from "micromark-extension-gfm";
 import { parseFragment, type DefaultTreeAdapterTypes as HTML } from "parse5";
 import type { KnowledgeStore } from "./store.js";
 import { wikiPageVisible } from "./wiki-access.js";
@@ -75,8 +77,9 @@ const machineDraft = `
   AND EXISTS (SELECT 1 FROM knowledge_wiki_page_revisions h WHERE h.page_id=old.id AND h.revision=old.current_revision)
   AND NOT EXISTS (SELECT 1 FROM knowledge_wiki_page_revisions h WHERE h.page_id=old.id AND h.author_id<>0)`;
 
-// Use the Markdown and HTML parsers for escaped destinations, entities and
-// reference definitions. Parsing is local and never requests any assets.
+// Use the same extensions as the reader's remark-gfm, including table cell
+// boundaries, reference definitions and autolinks. No assets are requested.
+const markdownOptions = {extensions:[gfm()],mdastExtensions:[gfmFromMarkdown()]};
 function renderedLinks(body:string, record:(target:string)=>void) {
   const link = (value:string) => {
     let url:URL;
@@ -100,9 +103,8 @@ function renderedLinks(body:string, record:(target:string)=>void) {
     if (node.type==="html" && node.value) html(parseFragment(node.value));
     if (node.type==="text" && node.value) {
       for (const match of node.value.matchAll(/\[\[([^|\]\r\n]+)(?:\|[^\]\r\n]+)?\]\]/gu)) record(match[1].trim());
-      // GFM turns bare URLs into links after Markdown formatting is removed.
-      // Keep both the literal and the destination before trailing punctuation.
-      for (const [literal] of node.value.matchAll(/(?:https?:\/\/|www\.)[^\s<>]+/giu)) {
+      // Also protect informal URLs with trailing non-ASCII punctuation.
+      for (const [literal] of node.value.matchAll(/(?:https?:\/\/|www\.)[^\s<>|]+/giu)) {
         const url=/^www\./i.test(literal) ? "http://"+literal : literal;
         link(url);
         let end=url.length;
@@ -112,7 +114,7 @@ function renderedLinks(body:string, record:(target:string)=>void) {
     }
     node.children?.forEach(visit);
   };
-  if (/[<\[]|https?:\/\/|www\./i.test(body)) visit(fromMarkdown(body));
+  if (/[<\[]|https?:\/\/|www\./i.test(body)) visit(fromMarkdown(body,markdownOptions));
 }
 
 // Include destinations that would be restored by a rollback.
@@ -155,15 +157,15 @@ const linkDigest = (target:string) => createHash("sha256").update(target).digest
 // The worker commits small resumable checkpoints before selecting removals.
 function checkpointLinks(store:KnowledgeStore, budgetMs:number, allowed:(first:boolean)=>"stale"|"done"|"scan") {
   const scan = scanPage(store);
-  const next = store.db.prepare(unscanned+" AND p.id>? ORDER BY p.id LIMIT 128").pluck();
+  const next = store.db.prepare(unscanned+" AND p.id>? ORDER BY p.id LIMIT ?").pluck();
   const add = store.db.prepare("INSERT OR IGNORE INTO knowledge_wiki_retention_links(page_id,target) VALUES(?,?)");
   const deadline = Date.now()+budgetMs;
-  let cursor = "";
+  let cursor = "", pageLimit=128;
   const step = store.db.transaction(()=>{
     const state=allowed(!cursor);
     if (state!=="scan") return state;
     if (ingestBusy(store)) return "busy";
-    const ids = next.all(cursor) as string[];
+    const ids = next.all(cursor,pageLimit) as string[];
     if (!ids.length) return "done";
     const pending = new Map<string,Set<string>>();
     for (const id of ids) {
@@ -177,8 +179,17 @@ function checkpointLinks(store:KnowledgeStore, budgetMs:number, allowed:(first:b
     return "more";
   });
   do {
-    const state = step.deferred();
-    if (state!=="more") return state;
+    const start=cursor;
+    try {
+      const state = step.deferred();
+      if (state!=="more") return state;
+    } catch (error) {
+      // A WAL writer can invalidate the snapshot during parsing. Restart
+      // from the last committed page and shorten the next read transaction.
+      if ((error as {code?:string}).code!=="SQLITE_BUSY_SNAPSHOT") throw error;
+      cursor=start;
+      pageLimit=Math.max(1,Math.floor(pageLimit/2));
+    }
   } while (Date.now()<deadline);
   return "more";
 }

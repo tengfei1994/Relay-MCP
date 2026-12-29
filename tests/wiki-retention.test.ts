@@ -200,6 +200,43 @@ test("edits invalidate cached inbound links across pages, sections and both revi
   assert.equal(indexed(),0);
 });
 
+test("compact GFM table links survive a competing WAL edit during indexing",t=>{
+  const {store,db,file,generate,preview,scalar,run}=fixture(t);
+  db.pragma("journal_mode=WAL");
+  const old=generate("old");
+  generate("merged",["old"]);
+  const referrer=generate("referrer");
+  const table="|Link|Note|\n|---|---|\n|https://host/knowledge/wiki?wikiPage="+old.id+"|Description|";
+  const update="UPDATE knowledge_wiki_sections SET body=? WHERE page_id=?";
+  run(update,table,referrer.id);
+  assert.equal(preview().drafts,0);
+  run(update,"no link",referrer.id);
+  assert.equal(preview().drafts,1);
+  const editor=new Database(file);
+  const prepare=db.prepare.bind(db);
+  let edited=false;
+  t.mock.method(db,"prepare",(sql:string)=>{
+    const stmt=prepare(sql);
+    if (sql.startsWith("INSERT OR IGNORE INTO knowledge_wiki_retention_links")) {
+      const add=stmt.run.bind(stmt);
+      t.mock.method(stmt,"run",(...args:unknown[])=>{
+        if (!edited) {
+          edited=true;
+          editor.prepare(update).run(table,referrer.id);
+        }
+        return add(...args);
+      });
+    }
+    return stmt;
+  });
+  try {
+    assert.deepEqual(prepareRetentionLinks(store),{ready:true,busy:false});
+    assert.ok(edited);
+    assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_retention_links WHERE target=''"),3);
+    assert.equal(preview().drafts,0);
+  } finally {editor.close();}
+});
+
 test("cold previews can resume link indexing while cleanup stays disabled",t=>{
   const {store,file,generate,scalar,job,run}=fixture(t);
   const old=generate("old");

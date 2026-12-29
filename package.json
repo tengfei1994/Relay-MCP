@@ -37,6 +37,8 @@
     "image-size": "2.4.0",
     "jsonwebtoken": "^9.0.0",
     "mdast-util-from-markdown": "2.0.3",
+    "mdast-util-gfm": "3.1.0",
+    "micromark-extension-gfm": "3.0.0",
     "node-ssh": "^13.2.0",
     "parse5": "8.0.1",
     "pdf-parse": "^2.4.5",

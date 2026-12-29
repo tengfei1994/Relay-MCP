@@ -16,11 +16,12 @@ export function modelLibraryStatus(records: RuntimeModel[]) {
   const active = records.filter(record => record.status !== "disabled");
   if (!records.length) return "Untested";
   if (!active.length) return "Disabled";
-  const tests = active.map(modelTestStatus);
-  if (tests.includes("Test failed")) return "Test failed";
-  if (tests.includes("Reindex pending")) return "Reindex pending";
-  if (active.length < records.length) return "Partially disabled";
-  return tests.every(result => result === "Test passed") ? "Test passed" : "Untested";
+  const warnings: string[] = [];
+  if (active.some(record => modelTestStatus(record) === "Test failed")) warnings.push("Test failed");
+  if (active.some(record => record.reindexRequired || record.status === "pending_reindex")) warnings.push("Reindex pending");
+  if (active.some(record => !record.lastTestAt && !record.lastErrorCode)) warnings.push("Untested");
+  if (active.length < records.length) warnings.push("Partially disabled");
+  return warnings.join(" · ") || "Test passed";
 }
 
 export interface ModelChoice {

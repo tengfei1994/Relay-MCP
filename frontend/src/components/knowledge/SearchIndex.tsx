@@ -61,7 +61,7 @@ function AlertDetails({ id, reload, close }: { id: string; reload: () => void; c
   </Drawer>;
 }
 
-function PendingJobs({ updated }: { updated: () => void }) {
+function PendingJobs({ updated, providerId }: { updated: () => void; providerId?: string }) {
   const [jobs, setJobs] = useState<PendingReindex[]>();
   const [error, setError] = useState("");
   const [revision, refresh] = useState(0);
@@ -74,7 +74,8 @@ function PendingJobs({ updated }: { updated: () => void }) {
   }, [revision]);
   if (error) return <StatePanel state="error" message={error} onRetry={() => refresh(n => n + 1)}/>;
   if (!jobs) return <p role="status">Loading model reindex jobs…</p>;
-  return <ReindexJobs isAdmin jobs={jobs} reload={() => { setJobs(undefined); refresh(n => n + 1); updated(); }}/>;
+  const visible = providerId ? jobs.filter(item => item.provider.id === providerId) : jobs;
+  return <ReindexJobs isAdmin jobs={visible} reload={() => { setJobs(undefined); refresh(n => n + 1); updated(); }}/>;
 }
 
 export function SearchIndex() {
@@ -87,6 +88,13 @@ export function SearchIndex() {
   const [panel, setPanel] = useState<Panel>();
   const [action, confirm] = useState<"rebuild" | "clear">();
   const openPanel = params.get("panel") === "reindex" ? "reindex" : panel;
+  const jobProvider = params.get("panel") === "reindex" ? params.get("reindexProvider") || undefined : undefined;
+  const showProviderJobs = (id: string) => {
+    const next = new URLSearchParams(params);
+    next.set("panel", "reindex");
+    next.set("reindexProvider", id);
+    setParams(next);
+  };
   const [receipt, setReceipt] = useState("");
   const request = useRef<AbortController>();
   const load = useCallback(async () => {
@@ -106,12 +114,13 @@ export function SearchIndex() {
     setPanel(undefined);
     if (params.get("panel") === "reindex") {
       const next = new URLSearchParams(params);
-      next.delete("panel"); setParams(next, {replace:true});
+      next.delete("panel"); next.delete("reindexProvider"); setParams(next, {replace:true});
     }
   };
   // Model jobs have their own API and remain available if the index snapshot fails.
   const jobs = openPanel === "reindex" && <Drawer open className="km-sheet" title="Model reindex jobs" onClose={close}>
-    <PendingJobs updated={load}/>
+    {jobProvider && <p className="km-note">Provider · {jobProvider}</p>}
+    <PendingJobs key={jobProvider} providerId={jobProvider} updated={load}/>
   </Drawer>;
   if (!data) return <>
     {jobs}
@@ -164,7 +173,7 @@ export function SearchIndex() {
         return <IndexRow key={p.id} icon={Waypoints} tone="orange" title={purpose + " · " + issue}
           sub={[p.model, p.id].filter(Boolean).join(" · ")} note={p.lastCallAt ? "Last test " + formatDate(p.lastCallAt) : "Untested"}
           result={<span className="km-link">{pending ? "Review jobs" : "Inspect model"}</span>}
-          onClick={() => pending ? setPanel("reindex") : setAlert(p.id)}/>;
+          onClick={() => pending && p.id ? showProviderJobs(p.id) : setAlert(p.id)}/>;
       })}
     </div>
     {alert && <AlertDetails id={alert} close={() => setAlert(undefined)} reload={load}/>}

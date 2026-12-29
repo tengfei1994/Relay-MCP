@@ -45,7 +45,7 @@ export function ModelLibrary({ connections, providers, isAdmin, jobs, bound, eng
           <span className="km-icon" aria-hidden="true">{model.name.slice(0, 2).toUpperCase()}</span>
           <span className="km-copy"><strong>{model.modelId}</strong><small>{model.name}
             {isAdmin && " · " + (uses.join(", ") || (engineKnown ? "Unassigned" : "Assignments unavailable"))}</small></span>
-          <span className={status === "Test failed" || model.missing ? "km-bad" : status === "Test passed" ? "km-good" : "km-muted"}>{status}</span>
+          <span className={status.includes("Test failed") || model.missing ? "km-bad" : status === "Test passed" ? "km-good" : "km-muted"}>{status}</span>
           <ChevronRight size={17} aria-hidden="true"/>
         </button>;
       })}
@@ -210,19 +210,22 @@ export function ModelDetails({model, bound, close, onRemove, reload, isAdmin}: {
 }
 
 export function ReindexJobs({jobs, isAdmin, reload}: {jobs: PendingReindex[]; isAdmin: boolean; reload: () => void}) {
-  const [target, setTarget] = useState<PendingReindex["job"]>();
+  const [jobId, selectJob] = useState<string>();
+  const target = jobs.find(item => item.job.id === jobId);
   return <section className="space-y-4 text-sm">
     <p>Verify the new model’s vectors before marking the job complete. Rebuilding the text index does not generate embeddings.</p>
     {!jobs.length && <p>No pending model reindex jobs.</p>}
     {jobs.map(({provider, job}) => <div key={job.id} className="km-row">
-      <div className="km-copy"><strong>{provider.connectionName || provider.provider}</strong>
+      <div className="km-copy"><strong>{provider.connectionName || provider.provider} · {provider.id}</strong>
+        <small>Job {job.id}</small>
         <small>{job.fromModelId || "?"} → {job.toModelId} · Index v{job.indexVersion} · {job.errorCode || job.status}</small></div>
-      {isAdmin && <Button size="sm" variant="ghost" onClick={() => setTarget(job)}>Mark complete</Button>}
+      {isAdmin && <Button size="sm" variant="ghost" onClick={() => selectJob(job.id)}>Mark complete</Button>}
     </div>)}
     <ConfirmDialog open={!!target} title="Mark reindex complete?" confirmLabel="Mark complete"
-      description={"Confirm that you verified " + target?.toModelId + " index v" + target?.indexVersion + ". This does not build an index."}
-      onClose={() => setTarget(undefined)} onConfirm={async () => {
-        if (target) { await api.knowledgeManagedProviderReindexComplete(target.id); reload(); }
+      description={target ? "Confirm that you verified " + target.job.toModelId + " index v" + target.job.indexVersion +
+        " for " + target.provider.id + " (job " + target.job.id + "). This does not build an index." : ""}
+      onClose={() => selectJob(undefined)} onConfirm={async () => {
+        if (isAdmin && target) { await api.knowledgeManagedProviderReindexComplete(target.job.id); reload(); }
       }}/>
   </section>;
 }

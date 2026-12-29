@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { createKnowledgeStore } from "../src/knowledge/store.js";
+import { WikiService } from "../src/knowledge/wiki.js";
+import { dueWikiRetention, previewWikiRetention, runWikiRetention, setWikiRetention, wikiRetentionPolicy } from "../src/knowledge/wiki-retention.js";
+import { dispatchDueWikiRetention, wikiRetentionPreview } from "../src/knowledge/wiki-retention-dispatch.js";
+
+const initial = new Date("2026-01-01T00:00:00.000Z");
+const due = new Date("2026-03-01T00:00:00.000Z");
+const rules = {draftDays:30, keepRevisions:3, jobDays:30};
+const config = {scope:{}, rules, enabled:true, version:0};
+
+function fixture(t:TestContext) {
+  const root = mkdtempSync(join(tmpdir(),"wiki-cleanup-"));
+  const file = join(root,"knowledge.db");
+  const store = createKnowledgeStore({dbPath:file});
+  const db = store.db;
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  const run = (sql:string,...args:unknown[])=>db.prepare(sql).run(...args);
+  const scalar = (sql:string,...args:unknown[])=>db.prepare(sql).pluck().get(...args);
+  for (const id of ["a","b"]) {
+    store.upsertDocument({id,kind:"product_document",title:id,body:"Usage",lifecycle:"approved",locator:"product-doc:"+id,
+      sha256:id,createdAt:initial.toISOString(),updatedAt:initial.toISOString()});
+    run("INSERT INTO knowledge_product_documents(id,document_family_id,document_type,source_path,version,topic_group_id,created_at,updated_at) VALUES (?,?,'guide',?,'21.3',?,'now','now')",id,id,id,id);
+    run("INSERT INTO knowledge_product_classifications(document_id,classification,updated_at) VALUES (?,'product','now')",id);
+  }
+  let seq=0;
+  const generate = (topic:string, members:string[]=[], options:{scope?:{projectId?:string;environment?:string};refs?:string[];at?:Date;body?:string}={}) => {
+    const wiki=new WikiService(store,()=>options.at??initial);
+    const sourceRefs=options.refs??["a"], body=options.body??"Body "+(++seq);
+    return wiki.upsertGenerated({topicGroupId:topic, pageKey:"topic/"+topic+"-"+seq,title:topic,body,sourceRefs,
+      supportedVersions:["21.3"],fingerprint:String(++seq),...options.scope,
+      sections:[{key:"usage",kind:"common",title:"Usage",body,sortOrder:0,
+        citations:sourceRefs.map(id=>({documentId:id,chunkIds:[id+":chunk:0"],sourceSha256:id}))}],
+      article:{memberTopics:members,layout:{}}});
+  };
+  const job = (id:string,status:string,scope={},kind="wiki_generation",date=initial.toISOString())=>
+    run("INSERT INTO knowledge_ingest_jobs(id,kind,status,payload_json,created_at,available_at,finished_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+      id,kind,status,JSON.stringify(scope),date,date,date,date);
+  const preview = (time=due)=>previewWikiRetention(store,{},rules,time);
+  const enable = ()=>setWikiRetention(store,config,1,initial);
+  return {store,db,file,run,scalar,generate,job,preview,enable,archives:file+".wiki-archives"};
+}
+
+test("disabled on upgrade, preview is read-only, fresh coverage waits 30 days and scope is exact", t=>{
+  const {store,scalar,generate,enable,preview}=fixture(t);
+  generate("old");
+  generate("merged",["old"],{at:new Date("2026-01-30T00:00:00Z")});
+  assert.equal(wikiRetentionPolicy(store,{}).enabled,false);
+  assert.equal(dueWikiRetention(store,due),undefined);
+  assert.equal(runWikiRetention(store,{},due),undefined);
+  const before=scalar("SELECT total_changes()");
+  assert.equal(preview(new Date(due.getTime()-1)).waiting,1);
+  assert.equal(preview(new Date(due.getTime()-1)).drafts,0);
+  assert.equal(preview().drafts,1);
+  assert.equal(scalar("SELECT total_changes()"),before);
+  assert.equal(enable()?.version,1);
+  assert.equal(enable(),undefined);
+  assert.equal(wikiRetentionPolicy(store,{projectId:"1"}).enabled,false);
+  assert.equal(setWikiRetention(store,{...config,version:1,enabled:false},1,due)?.enabled,false);
+  assert.equal(runWikiRetention(store,{},due),undefined);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_pages"),2);
+});
+
+test("archives covered drafts and matching dependent rows, prunes only machine history and successful Wiki jobs",t=>{
+  const {store,run,scalar,generate,job,preview,enable,archives}=fixture(t);
+  const old=generate("old");
+  const replacement=generate("merged",["old"]);
+  let keep=generate("keep");
+  for(let i=0;i<4;i++) keep=generate("keep");
+  run("INSERT INTO knowledge_wiki_generation_state(topic_group_id,status,generated_page_id,created_at,updated_at) VALUES ('old','succeeded',?,'now','now')",old.id);
+  run("INSERT OR IGNORE INTO knowledge_wiki_directory_assignments(identity_key,page_id,display_path,created_at,updated_at) VALUES ('old',?,'x','now','now')",old.id);
+  job("expired","succeeded");job("failed","failed");job("project","succeeded",{projectId:"1"});
+  job("fresh","succeeded",{},"wiki_generation",due.toISOString());job("import","succeeded",{},"product_documents");
+  job("paused","queued");run("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id='paused'");
+  enable();
+  assert.deepEqual(preview(),{drafts:1,revisions:2,jobs:1,waiting:0,busy:false,batchSize:100});
+  const result=runWikiRetention(store,{},due);
+  assert.equal(result?.status,"completed");
+  const archive=JSON.parse(gunzipSync(readFileSync(join(archives,result!.backup!))).toString());
+  assert.equal(archive.rows.knowledge_wiki_pages[0].body,old.body);
+  assert.equal(archive.rows.knowledge_ingest_jobs[0].id,"expired");
+  assert.equal(archive.rows.knowledge_wiki_page_revisions.length,3);
+  assert.equal(archive.rows.knowledge_wiki_section_citations.length,1);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_ingest_jobs"),5);
+  for(const table of ["page_revisions","revision_sources","sections","article_revisions","directory_assignments","read_refs"])
+    assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_"+table+" WHERE page_id=?",old.id),0,table);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_generation_state WHERE generated_page_id=?",old.id),0);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_pages WHERE id=?",replacement.id),1);
+  for(const table of ["page_revisions","revision_sources","article_revisions"])
+    assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_"+table+" WHERE page_id=?",keep.id),3,table);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_product_documents"),2);
+  assert.equal(scalar("SELECT count(*) FROM pragma_foreign_key_check"),0);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_audit WHERE action='wiki.retention.run'"),1);
+  assert.equal(runWikiRetention(store,{},due),undefined);
+  assert.equal(preview().drafts,0);
+  assert.equal(preview().revisions,0);
+});
+
+test("human, published, stale, referenced, cross-scope, incomplete and revoked replacements never justify removal",t=>{
+  const {generate,preview,run,scalar,enable,store}=fixture(t);
+  const protectedTopics=["manual","published","past","deprecated","edited","linked","partial","missing","scope","stale","project"];
+  for(const topic of protectedTopics) {
+    const old=generate(topic,[],{refs:topic==="partial"?["a","b"]:["a"]});
+    const rep=generate("m-"+topic,[topic],{scope:topic==="scope"?{projectId:"1",environment:"test"}:undefined,
+      refs:topic==="missing"?["a","b"]:["a"]});
+    if(topic==="manual") run("UPDATE knowledge_wiki_pages SET generation_status='manual' WHERE id=?",old.id);
+    if(topic==="published") run("UPDATE knowledge_wiki_pages SET status='published' WHERE id=?",old.id);
+    if(topic==="past") run("UPDATE knowledge_wiki_pages SET published_at='2025-02-03' WHERE id=?",old.id);
+    if(topic==="deprecated") run("UPDATE knowledge_wiki_pages SET status='deprecated' WHERE id=?",rep.id);
+    if(topic==="edited") {
+      for(let i=0;i<4;i++) generate(topic);
+      run("UPDATE knowledge_wiki_page_revisions SET author_id=7 WHERE page_id=? AND revision=1",old.id);
+    }
+    if(topic==="linked") generate("links",[],{body:"[Read](/knowledge/wiki?wikiPage="+old.id+")"});
+    if(topic==="stale") run("UPDATE knowledge_wiki_section_citations SET quote_hash='expired' WHERE section_id IN (SELECT id FROM knowledge_wiki_sections WHERE page_id=?)",rep.id);
+    if(topic==="project") run("UPDATE knowledge_wiki_pages SET project_id='other' WHERE id IN (?,?)",old.id,rep.id);
+  }
+  run("UPDATE knowledge_documents SET lifecycle='deprecated' WHERE id='b'");
+  enable();
+  assert.equal(preview().drafts,0);
+  assert.equal(preview().revisions,0);
+  assert.equal(runWikiRetention(store,{},due)?.drafts,0);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_page_revisions WHERE author_id=7"),1);
+});
+
+test("busy ingest defers, failed backup and failed commit leave all rows intact",t=>{
+  const {store,run,scalar,job,enable,archives}=fixture(t);
+  job("old","succeeded");job("active","running");enable();
+  assert.equal(runWikiRetention(store,{},initial)?.status,"busy");
+  run("UPDATE knowledge_ingest_jobs SET status='failed' WHERE id='active'");
+  writeFileSync(archives,"block directory");
+  assert.throws(()=>runWikiRetention(store,{},due));
+  assert.equal(scalar("SELECT count(*) FROM knowledge_ingest_jobs"),2);
+  rmSync(archives);
+  run("CREATE TRIGGER fail_audit BEFORE INSERT ON knowledge_audit BEGIN SELECT raise(ABORT,'audit failed'); END");
+  assert.throws(()=>runWikiRetention(store,{},due),/audit failed/);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_ingest_jobs"),2);
+  assert.deepEqual(readdirSync(archives),[]);
+});
+
+test("a scoped run cannot touch global pages, another environment, or a source authorized to fewer readers",t=>{
+  const {store,generate,job,scalar,run}=fixture(t);
+  const lab={projectId:"7",environment:"lab"};
+  const live={projectId:"7",environment:"live"};
+  for (const scope of [{},lab,live]) {
+    generate("old",[],{scope});
+    generate("new",["old"],{scope});
+    job("job-"+JSON.stringify(scope),"succeeded",scope);
+  }
+  run("UPDATE knowledge_documents SET project_id='7' WHERE id='b'");
+  run("UPDATE knowledge_product_classifications SET classification='project' WHERE document_id='b'");
+  generate("private",[],{scope:lab,refs:["b"]});
+  generate("mixed",["private"],{scope:lab,refs:["a","b"]});
+  setWikiRetention(store,{...config,scope:lab},1,initial);
+  const result=runWikiRetention(store,lab,due)!;
+  assert.equal(result.drafts,1);
+  assert.equal(result.jobs,1);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_pages WHERE topic_group_id='old' AND environment='lab'"),0);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_pages WHERE topic_group_id='old'"),2);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_pages WHERE topic_group_id='private'"),1);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_ingest_jobs"),2);
+});
+
+test("concurrent edits invalidate the exact selection after backup, preserving both edit and draft",t=>{
+  const {store,db,file,generate,enable,archives,scalar}=fixture(t);
+  db.pragma("journal_mode=WAL");
+  const old=generate("old");
+  generate("merged",["old"]);
+  const original=enable()!;
+  const editor=new Database(file);
+  t.after(()=>{ if(editor.open) editor.close(); });
+  const prepare=db.prepare.bind(db);
+  let edited=false;
+  t.mock.method(db,"prepare",(sql:string)=>{
+    if (!edited && sql.startsWith("DELETE FROM knowledge_wiki_")) {
+      edited=true;
+      editor.prepare("UPDATE knowledge_wiki_pages SET generation_status='manual' WHERE id=?").run(old.id);
+    }
+    return prepare(sql);
+  });
+  try {
+    assert.throws(()=>runWikiRetention(store,{},due,original),{code:"SQLITE_BUSY_SNAPSHOT"});
+    assert.ok(edited);
+    assert.equal(scalar("SELECT generation_status FROM knowledge_wiki_pages WHERE id=?",old.id),"manual");
+    assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_page_revisions"),2);
+    assert.deepEqual(readdirSync(archives),[]);
+    setWikiRetention(store,{...config,version:1},1,initial);
+    assert.equal(runWikiRetention(store,{},due,original),undefined);
+  } finally { editor.close(); }
+});
+
+test("multi-block backups round-trip large jobs with non-ASCII content",t=>{
+  const {store,job,enable,archives}=fixture(t);
+  const text="业务指南".repeat(140000);
+  job("bulk","succeeded",{text});
+  job("small","succeeded");
+  enable();
+  const result=runWikiRetention(store,{},due)!;
+  const archived=JSON.parse(gunzipSync(readFileSync(join(archives,result.backup!))).toString());
+  const jobs=archived.rows.knowledge_ingest_jobs;
+  assert.equal(jobs.length,2);
+  assert.equal(JSON.parse(jobs.find((item:{id:string})=>item.id==="bulk").payload_json).text,text);
+});
+
+test("real preview and scheduled child respect the switch, daily cadence and 100-row budget",async t=>{
+  const {store,job,scalar,enable}=fixture(t);
+  for(let i=0;i<103;i++) job("job-"+i,"succeeded",{},"wiki_generation","2001-01-01T00:00:00Z");
+  const result=await wikiRetentionPreview(store,{scope:{},rules});
+  assert.ok(result!==true && result.jobs===103);
+  await dispatchDueWikiRetention(store);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_ingest_jobs"),103);
+  setWikiRetention(store,config,1,new Date(0));
+  assert.equal(enable(),undefined);
+  await Promise.all([dispatchDueWikiRetention(store),dispatchDueWikiRetention(store)]);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_ingest_jobs"),3);
+  assert.equal(wikiRetentionPolicy(store,{}).lastResult?.jobs,100);
+  await dispatchDueWikiRetention(store);
+  assert.equal(scalar("SELECT count(*) FROM knowledge_ingest_jobs"),3);
+});

@@ -8,6 +8,8 @@ import { z } from "zod";
 import { db } from "../db/index.js";
 import { projects, users } from "../db/schema.js";
 import { getKnowledgeStore } from "../knowledge-context.js";
+import { retentionScope, retentionUpdate, retentionRules, setWikiRetention, wikiRetentionPolicy } from "../../knowledge/wiki-retention.js";
+import { wikiRetentionPreview } from "../../knowledge/wiki-retention-dispatch.js";
 import { readKnowledgeInWorker, repairWikiDirectoryInWorker, type KnowledgeReadStatement } from "../knowledge-read-worker.js";
 import { EvidenceStore } from "../../knowledge/evidence-store.js";
 import { KnowledgeRepository } from "../../knowledge/repository.js";
@@ -2332,6 +2334,41 @@ export async function knowledgeRoutes(app: FastifyInstance) {
   };
   app.get("/api/knowledge/wiki/navigation", { onRequest: [app.authenticate] }, wikiOutline(false));
   app.get("/api/knowledge/wiki/directory", { onRequest: [app.authenticate] }, wikiOutline(true));
+
+  const canConfigureRetention = (userId:number, projectId?:string) => {
+    const actor = db.select({admin:users.isAdmin,status:users.accountStatus}).from(users).where(eq(users.id,userId)).get();
+    return actor?.status==="active" && actor.admin && (!projectId || canReadProject(userId,projectId));
+  };
+  app.get("/api/knowledge/wiki/retention", { onRequest:[app.authenticate] }, async (request,reply) => {
+    const scope = retentionScope.safeParse(request.query);
+    if (!scope.success) return reply.status(400).send({error:"Invalid Wiki scope"});
+    if (!request.user.isAdmin || !canConfigureRetention(request.user.id,scope.data.projectId))
+      return reply.status(403).send({error:"Administrator access required"});
+    return wikiRetentionPolicy(getKnowledgeStore(),scope.data);
+  });
+  app.post("/api/knowledge/wiki/retention/preview", { onRequest:[app.authenticate] }, async (request,reply) => {
+    const input = z.object({scope:retentionScope,rules:retentionRules}).strict().safeParse(request.body);
+    if (!input.success) return reply.status(400).send({error:"Invalid Wiki cleanup policy"});
+    if (!request.user.isAdmin || !canConfigureRetention(request.user.id,input.data.scope.projectId))
+      return reply.status(403).send({error:"Administrator access required"});
+    try {
+      const report = await wikiRetentionPreview(getKnowledgeStore(),input.data);
+      if (!canConfigureRetention(request.user.id,input.data.scope.projectId))
+        return reply.status(403).send({error:"Administrator access required"});
+      return report;
+    } catch {
+      return reply.status(503).send({error:"Wiki cleanup preview unavailable. Retry shortly."});
+    }
+  });
+  app.put("/api/knowledge/wiki/retention", { onRequest:[app.authenticate] }, async (request,reply) => {
+    const input = retentionUpdate.safeParse(request.body);
+    if (!input.success) return reply.status(400).send({error:"Invalid Wiki cleanup policy"});
+    if (!request.user.isAdmin || !canConfigureRetention(request.user.id,input.data.scope.projectId))
+      return reply.status(403).send({error:"Administrator access required"});
+    const saved = setWikiRetention(getKnowledgeStore(),input.data,request.user.id);
+    if (!saved) return reply.status(409).send({error:"Cleanup policy changed. Reload before saving."});
+    return saved;
+  });
 
   app.get("/api/knowledge/wiki/generation", { onRequest: [app.authenticate] }, async (request, reply) => {
     const query = request.query as Record<string, unknown>, projectId = queryValue(query, "projectId"), environment = queryValue(query, "environment");

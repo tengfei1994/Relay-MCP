@@ -1,0 +1,54 @@
+import { fork } from "node:child_process";
+import { setPriority } from "node:os";
+import { fileURLToPath } from "node:url";
+import type { KnowledgeStore } from "./store.js";
+import { dueWikiRetention, wikiRetentionPolicy, type RetentionPolicy, type previewWikiRetention } from "./wiki-retention.js";
+
+type Preview = Pick<RetentionPolicy,"scope"|"rules">;
+export type RetentionRequest = {file:string} & (({mode:"preview"} & Preview) |
+  ({mode:"run"} & Pick<RetentionPolicy,"scope"|"version"|"nextRun">));
+type Report = ReturnType<typeof previewWikiRetention>;
+
+// Keep both scans and compression off the Web process, including manual
+// previews. Permit just one child per DB per server instance.
+const active = new Set<string>();
+function dispatch(request: RetentionRequest) {
+  if (active.has(request.file)) return Promise.reject(Error("Wiki retention busy"));
+  active.add(request.file);
+  return new Promise<Report | true>((resolve,reject) => {
+    const source = import.meta.url.endsWith(".ts");
+    const child = fork(fileURLToPath(new URL(source ? "./wiki-retention-process.ts" : "./wiki-retention-process.js",import.meta.url)),[],{
+      execArgv:["--max-old-space-size=256",...(source ? ["--import","tsx"] : [])],
+      stdio:["ignore","ignore","ignore","ipc"],
+    });
+    if (child.pid) { try { setPriority(child.pid,10); } catch { /* best effort */ } }
+    const timer = setTimeout(()=>child.kill("SIGKILL"),120_000);
+    let result: Report | true | undefined;
+    child.once("message", message=>{ result=(message as {result:Report|true}).result; });
+    child.once("error",()=>child.kill());
+    child.once("close",code=>{
+      clearTimeout(timer);
+      if (code===0 && result) resolve(result);
+      else reject(Error("Wiki retention worker failed"));
+    });
+    child.send(request,error=>{ if (error) child.kill(); });
+  }).finally(()=>active.delete(request.file));
+}
+
+export function wikiRetentionPreview(store: KnowledgeStore, input: Preview) {
+  return dispatch({file:store.db.name,mode:"preview",scope:input.scope,rules:input.rules});
+}
+
+export async function dispatchDueWikiRetention(store: KnowledgeStore) {
+  if (!store.db.open || active.has(store.db.name)) return;
+  const scope = dueWikiRetention(store);
+  if (!scope) return;
+  const {version,nextRun,enabled} = wikiRetentionPolicy(store,scope);
+  if (enabled && nextRun) await dispatch({file:store.db.name,mode:"run",scope,version,nextRun});
+}
+
+export function startWikiRetention(store: KnowledgeStore, onError: () => void) {
+  const timer = setInterval(()=>{ void dispatchDueWikiRetention(store).catch(onError); },60_000);
+  timer.unref();
+  return () => clearInterval(timer);
+}

@@ -465,6 +465,7 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
   const selectedVersion = version;
   const pageRevision = Number(page.currentRevision);
   const currentRevision = Number.isFinite(pageRevision) && pageRevision > 0 ? pageRevision : Math.max(0, ...revisions.map((revision) => Number(revision.revision) || 0));
+  const canComparePrevious = revisions.some(row => Number(row.revision) === (selectedRevision ?? currentRevision) - 1);
   useEffect(() => {
     let active = true;
     setVersion("");
@@ -476,6 +477,7 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
     setDiff("");
     setError("");
     setSelectedRevision(currentRevision || null);
+    setRevisions([]);
     api.knowledgeWikiRevisions(text(page.id), scope).then((result) => {
       if (active) setRevisions(records(result.revisions));
     }).catch((err) => { if (active) setError(errText(err, "Unable to load revision history")); });
@@ -491,7 +493,7 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
     }
     const fromRevision = revisionDiffMode === "cumulative" ? selected : selected - 1;
     const toRevision = revisionDiffMode === "cumulative" ? currentRevision : selected;
-    if (fromRevision < 1 || toRevision <= fromRevision) {
+    if (fromRevision < 1 || toRevision <= fromRevision || (revisionDiffMode === "incremental" && !canComparePrevious)) {
       setDiff("");
       setDiffLoading(false);
       return () => { active = false; };
@@ -505,7 +507,7 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
       if (active) setDiffLoading(false);
     });
     return () => { active = false; };
-  }, [historyOpen, selectedRevision, revisionDiffMode, currentRevision, page.id, scope.projectId, scope.environment]);
+  }, [historyOpen, selectedRevision, revisionDiffMode, currentRevision, canComparePrevious, page.id, scope.projectId, scope.environment]);
   const run = async (task: () => Promise<JsonRecord>, ok: string): Promise<boolean> => {
     setError(""); setNotice("");
     try { await onRefresh(await task()); setNotice(ok); return true; } catch (err) { setError(errText(err, "Wiki operation failed")); return false; }
@@ -664,7 +666,7 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
           <div className="mt-4">
             {revisionDiffMode === "snapshot" ? <div className="rounded-md border border-white/10 p-3"><KnowledgeMarkup source={selectedRevisionBody} wikiScope={scope} wikiPageKey={text(page.pageKey)} /></div>
               : diffLoading ? <p className="text-sm text-muted">Loading revision diff…</p>
-                : selectedRevision === 1 ? <p className="rounded-md border border-white/10 bg-black/10 p-3 text-sm text-muted">This is the initial revision; there is no earlier snapshot to compare.</p>
+                : revisionDiffMode === "incremental" && !canComparePrevious ? <p className="rounded-md border border-white/10 bg-black/10 p-3 text-sm text-muted">No previous revision is available. Select Snapshot to read this version.</p>
                   : diff ? <pre className="max-h-[32rem] overflow-auto whitespace-pre-wrap rounded-md border border-white/10 bg-black/20 p-3 font-mono text-xs leading-5 text-fg">{diff}</pre>
                     : <p className="rounded-md border border-white/10 bg-black/10 p-3 text-sm text-muted">No content changes are available for this comparison.</p>}
           </div>

@@ -8,7 +8,7 @@ import Database from "better-sqlite3";
 import { spawnSync } from "node:child_process";
 import { createKnowledgeStore } from "../src/knowledge/store.js";
 import { WikiService } from "../src/knowledge/wiki.js";
-import { dueWikiRetention, previewWikiRetention, runWikiRetention, setWikiRetention, wikiRetentionPolicy } from "../src/knowledge/wiki-retention.js";
+import { dueWikiRetention, indexRetentionLinks, previewWikiRetention, runWikiRetention, setWikiRetention, wikiRetentionPolicy } from "../src/knowledge/wiki-retention.js";
 import { dispatchDueWikiRetention, startWikiRetention, wikiRetentionPreview } from "../src/knowledge/wiki-retention-dispatch.js";
 
 const initial = new Date("2026-01-01T00:00:00.000Z");
@@ -79,7 +79,7 @@ test("archives covered drafts and matching dependent rows, prunes only machine h
   job("expired","succeeded");job("failed","failed");job("project","succeeded",{projectId:"1"});
   job("fresh","succeeded",{},"wiki_generation",due.toISOString());job("import","succeeded",{},"product_documents");
   job("paused","queued");run("UPDATE knowledge_ingest_jobs SET control_state='paused' WHERE id='paused'");
-  enable();
+  assert.equal(indexRetentionLinks(store,{},enable()!,due),true);
   assert.deepEqual(preview(),{drafts:1,revisions:2,jobs:1,waiting:0,busy:false,batchSize:100});
   const result=runWikiRetention(store,{},due);
   assert.equal(result?.status,"completed");
@@ -89,7 +89,7 @@ test("archives covered drafts and matching dependent rows, prunes only machine h
   assert.equal(archive.rows.knowledge_wiki_page_revisions.length,3);
   assert.equal(archive.rows.knowledge_wiki_section_citations.length,1);
   assert.equal(scalar("SELECT count(*) FROM knowledge_ingest_jobs"),5);
-  for(const table of ["page_revisions","revision_sources","sections","article_revisions","directory_assignments","read_refs"])
+  for(const table of ["page_revisions","revision_sources","sections","article_revisions","directory_assignments","read_refs","retention_links"])
     assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_"+table+" WHERE page_id=?",old.id),0,table);
   assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_generation_state WHERE generated_page_id=?",old.id),0);
   assert.equal(scalar("SELECT count(*) FROM knowledge_wiki_pages WHERE id=?",replacement.id),1);
@@ -157,6 +157,43 @@ test("a section-only link or one stale sibling citation blocks removal of the dr
   run(`INSERT INTO knowledge_wiki_section_citations(id,section_id,document_id,chunk_id,quote_hash,created_at)
     SELECT 'missing-sibling',id,'a','missing','a','now' FROM knowledge_wiki_sections WHERE page_id=?`,replacement.id);
   assert.equal(preview().drafts,0);
+});
+
+test("edits invalidate cached inbound links across pages, sections and both revision tables",t=>{
+  const {store,generate,run,scalar,enable,preview}=fixture(t);
+  const old=generate("old");
+  generate("merged",["old"]);
+  const referrer=generate("referrer",[],{scope:{projectId:"1"}});
+  const expected=enable()!;
+  const indexed=()=>scalar("SELECT count(*) FROM knowledge_wiki_retention_links WHERE page_id=?",referrer.id);
+  const index=()=>indexRetentionLinks(store,{},expected,due);
+  const link="[Read](./wiki/"+old.pageKey+")";
+  assert.equal(indexRetentionLinks(store,{},expected,initial),true);
+  assert.equal(indexed(),0,"a fresh replacement does not trigger a historical scan");
+  assert.equal(index(),true);
+  assert.equal(preview().drafts,1);
+  for (const sql of [
+    "UPDATE knowledge_wiki_pages SET body=? WHERE id=?",
+    "UPDATE knowledge_wiki_sections SET body=? WHERE page_id=?",
+    "UPDATE knowledge_wiki_page_revisions SET body=? WHERE page_id=?",
+    "UPDATE knowledge_wiki_article_revisions SET sections_json=json_set(sections_json,'$.sections[0].body',?) WHERE page_id=?",
+  ]) {
+    assert.equal(indexed(),1);
+    assert.equal(run(sql,link,referrer.id).changes,1);
+    assert.equal(indexed(),0);
+    assert.equal(preview().drafts,0);
+    assert.equal(indexed(),0,"preview stays read-only");
+    assert.equal(index(),true);
+    assert.equal(indexed(),2);
+    assert.equal(preview().drafts,0);
+    run(sql,"clear",referrer.id);
+    assert.equal(preview().drafts,1);
+    assert.equal(index(),true);
+  }
+  run("UPDATE knowledge_wiki_sections SET body=? WHERE page_id=?",link,referrer.id);
+  setWikiRetention(store,{...config,version:expected.version,enabled:false},1,due);
+  assert.equal(index(),false);
+  assert.equal(indexed(),0);
 });
 
 test("busy ingest defers, failed backup and failed commit leave all rows intact",t=>{

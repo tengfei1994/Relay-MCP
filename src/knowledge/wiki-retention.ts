@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { parseFragment, type DefaultTreeAdapterTypes as HTML } from "parse5";
@@ -79,7 +80,7 @@ const machineDraft = `
 function renderedLinks(body:string, record:(target:string)=>void) {
   const link = (value:string) => {
     let url:URL;
-    try { url=new URL(value,"https://wiki.invalid/"); } catch { return; }
+    try { url=new URL(value,"https://wiki.invalid/knowledge/wiki"); } catch { return; }
     const prefix = "/knowledge/wiki/";
     if (url.pathname.startsWith(prefix)) {
       const path = url.pathname.slice(prefix.length);
@@ -105,46 +106,104 @@ function renderedLinks(body:string, record:(target:string)=>void) {
   if (/[<\[]/.test(body)) visit(fromMarkdown(body));
 }
 
-// Keep explicit local deep links, including links that would be restored by a rollback.
-function linkedTargets(store: KnowledgeStore, scope: Scope) {
+// Include destinations that would be restored by a rollback.
+function scanPage(store:KnowledgeStore) {
+  const rows = store.db.prepare(`SELECT body FROM knowledge_wiki_pages WHERE id=@id
+    UNION ALL SELECT body FROM knowledge_wiki_sections WHERE page_id=@id
+    UNION ALL SELECT json_extract(section.value,'$.body') AS body
+      FROM knowledge_wiki_article_revisions r CROSS JOIN json_each(r.sections_json,'$.sections') section
+      WHERE r.page_id=@id AND json_type(section.value,'$.body')='text'
+    UNION ALL SELECT body FROM knowledge_wiki_page_revisions WHERE page_id=@id`);
+  return (id:string,record:(target:string)=>void) => {
+    for (const {body} of rows.iterate({id}) as Iterable<{body:string}>) scanBody(body,record);
+  };
+}
+
+function scanBody(body:string,record:(target:string)=>void) {
+  // Skip ordinary prose, including Markdown without potential destinations.
+  if (!/[?&]|wiki|\[\[|\\\[/u.test(body)) return;
+  renderedLinks(body,record);
+  // Also protect raw URLs, legacy paths and Wiki-style text references.
+  for (const match of body.matchAll(/(?:[?&]|\b(?=wiki(?:Page|Key)=))([^\s#\]"')<>]+)/gu)) {
+    const params = new URLSearchParams(match[1].replaceAll("&amp;","&"));
+    for (const [key,value] of params) {
+      if (key==="wikiPage" || key==="wikiKey") record(value.trim());
+    }
+  }
+  for (const match of body.matchAll(/(?:\/knowledge\/wiki\/|\[\[)([^\s&?#|\]"')<>]+)/gu)) {
+    try { record(decodeURIComponent(match[1])); }
+    catch { record(match[1]); }
+  }
+}
+
+const unscanned = `SELECT p.id FROM knowledge_wiki_pages p
+  WHERE NOT EXISTS (SELECT 1 FROM knowledge_wiki_retention_links l WHERE l.page_id=p.id AND l.target='')`;
+
+// A link can predate its page. Store fixed-size fingerprints of destinations
+// without copying arbitrary URL parameters or fragments of the source text.
+const linkDigest = (target:string) => createHash("sha256").update(target).digest("base64url");
+
+// The worker commits small resumable checkpoints before selecting removals.
+export function indexRetentionLinks(store:KnowledgeStore, scope:Scope, expected:Pick<RetentionPolicy,"version"|"nextRun">, now=new Date()) {
+  const scan = scanPage(store);
+  const next = store.db.prepare(unscanned+" AND p.id>? ORDER BY p.id LIMIT 128").pluck();
+  const add = store.db.prepare("INSERT OR IGNORE INTO knowledge_wiki_retention_links(page_id,target) VALUES(?,?)");
+  const deadline = Date.now()+15_000;
+  let cursor = "";
+  const step = store.db.transaction(()=>{
+    const policy = wikiRetentionPolicy(store,scope);
+    if (!policy.enabled || policy.version!==expected.version || policy.nextRun!==expected.nextRun) return "stale";
+    if (ingestBusy(store)) return "done";
+    // Job and revision cleanup alone do not require a full link index.
+    if (!cursor && !store.db.prepare(`SELECT 1 FROM knowledge_wiki_article_revisions r
+      CROSS JOIN knowledge_wiki_pages p ON p.id=r.page_id AND p.current_revision=r.revision
+      WHERE p.project_id IS ? AND p.environment IS ? AND p.status IN ('draft','published')
+        AND julianday(p.updated_at)<=julianday(?) AND json_array_length(r.member_topics_json)>0 LIMIT 1`)
+      .get(scope.projectId??null,scope.environment??null,new Date(now.getTime()-policy.rules.draftDays*day).toISOString())) return "done";
+    const ids = next.all(cursor) as string[];
+    if (!ids.length) return "done";
+    const pending = new Map<string,Set<string>>();
+    for (const id of ids) {
+      const links = new Set([""]);
+      scan(id,target=>{if (target) links.add(linkDigest(target));});
+      pending.set(id,links);
+      cursor=id;
+      if (Date.now()>=deadline) break;
+    }
+    for (const [id,links] of pending) for (const target of links) add.run(id,target);
+    return "more";
+  });
+  do {
+    const state = step.deferred();
+    if (state!=="more") return state==="done";
+  } while (Date.now()<deadline);
+  return false;
+}
+
+// A read-only preview also checks uncached pages. In a scheduled run these
+// normally consist only of edits committed since the last checkpoint.
+function linkedTargets(store:KnowledgeStore,scope:Scope) {
+  const cached = store.db.prepare(`SELECT 1 FROM knowledge_wiki_retention_links
+    WHERE target<>'' AND target IN (?,?) LIMIT 1`);
   const targets = new Set<string>();
-  // Links can come from other scopes. Store only IDs of actual candidate
-  // drafts in this scope, never arbitrary targets from the input text.
   const lookup = store.db.prepare(`SELECT old.id FROM knowledge_wiki_pages old
     WHERE (old.id=@target OR old.page_key=@target) AND old.project_id IS @project
       AND old.environment IS @environment AND ${machineDraft}`).pluck();
-  const record = (target:string) => {
-    if (!target) return;
-    for (const id of lookup.all({target, project:scope.projectId??null, environment:scope.environment??null}))
-      targets.add(String(id));
-  };
-  const rows = store.db.prepare(`SELECT body FROM knowledge_wiki_pages
-    UNION ALL SELECT body FROM knowledge_wiki_sections
-    UNION ALL SELECT json_extract(section.value,'$.body') AS body
-      FROM knowledge_wiki_article_revisions r CROSS JOIN json_each(r.sections_json,'$.sections') section
-      WHERE json_type(section.value,'$.body')='text'
-    UNION ALL SELECT body FROM knowledge_wiki_page_revisions`);
-  for (const {body} of rows.iterate() as Iterable<{body:string}>) {
-    renderedLinks(body,record);
-    // Also protect raw URLs, legacy paths and Wiki-style text references.
-    for (const match of body.matchAll(/(?:[?&]|\b(?=wiki(?:Page|Key)=))([^\s#\]"')<>]+)/gu)) {
-      const params = new URLSearchParams(match[1].replaceAll("&amp;","&"));
-      for (const [key,value] of params) {
-        if (key==="wikiPage" || key==="wikiKey") record(value.trim());
-      }
-    }
-    for (const match of body.matchAll(/(?:\/knowledge\/wiki\/|\[\[)([^\s&?#|\]"')<>]+)/gu)) {
-      try { record(decodeURIComponent(match[1])); }
-      catch { record(match[1]); }
-    }
+  const scan = scanPage(store);
+  for (const id of store.db.prepare(unscanned).pluck().iterate() as Iterable<string>) {
+    scan(id,target=>{
+      if (!target) return;
+      for (const match of lookup.all({target,project:scope.projectId??null,environment:scope.environment??null}))
+        targets.add(String(match));
+    });
   }
-  return targets;
+  return (id:string,key:string) => targets.has(id) || !!cached.get(linkDigest(id),linkDigest(key));
 }
 
 // Match the reader's coverage rules, then require that every original section
 // source also has a live citation. A new replacement revision restarts the grace period.
 function coveredDrafts(store: KnowledgeStore, scope: Scope, cutoff: number, limit: number) {
-  const pairs = store.db.prepare(`SELECT old.id,old.updated_at AS changed,p.id AS replacement,p.updated_at AS since
+  const pairs = store.db.prepare(`SELECT old.id,old.page_key,old.updated_at AS changed,p.id AS replacement,p.updated_at AS since
     FROM knowledge_wiki_article_revisions r
     CROSS JOIN knowledge_wiki_pages p ON p.id=r.page_id AND p.current_revision=r.revision
     CROSS JOIN json_each(r.member_topics_json) m
@@ -174,10 +233,10 @@ function coveredDrafts(store: KnowledgeStore, scope: Scope, cutoff: number, limi
           WHERE s.page_id=p.id)
       AND NOT EXISTS (SELECT 1 FROM knowledge_wiki_generation_state g WHERE g.generated_page_id=old.id AND g.status<>'succeeded')`)
     .iterate(scope.projectId ?? null,scope.environment ?? null) as Iterable<{
-      id:string; changed:string; replacement:string; since:string;
+      id:string; page_key:string; changed:string; replacement:string; since:string;
     }>;
   const drafts = new Set<string>(), waiting = new Set<string>();
-  let links: Set<string> | undefined;
+  let links: ReturnType<typeof linkedTargets> | undefined;
   const access = new Map<string,number>();
   const page = store.db.prepare("SELECT id,project_id,source_refs_json FROM knowledge_wiki_pages WHERE id=?");
   const audience = (id:string) => {
@@ -189,12 +248,14 @@ function coveredDrafts(store: KnowledgeStore, scope: Scope, cutoff: number, limi
     }
     return access.get(id)!;
   };
-  for (const {id,changed,replacement,since} of pairs) {
+  for (const {id,page_key,changed,replacement,since} of pairs) {
+    const expired = Math.max(Date.parse(changed),Date.parse(since)) <= cutoff;
+    if (!expired && Number.isFinite(limit)) continue;
     links ??= linkedTargets(store,scope);
-    if (links.has(id)) continue;
+    if (links(id,page_key)) continue;
     const readers = audience(id);
     if (!readers || (readers & audience(replacement)) !== readers) continue;
-    if (Math.max(Date.parse(changed),Date.parse(since)) <= cutoff) drafts.add(id);
+    if (expired) drafts.add(id);
     else if (!Number.isFinite(limit)) waiting.add(id);
     if (drafts.size>=limit) break;
   }

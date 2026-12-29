@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import { createKnowledgeStore, type KnowledgeStore } from "./store.js";
-import { previewWikiRetention, runWikiRetention } from "./wiki-retention.js";
+import { indexRetentionLinks, previewWikiRetention, runWikiRetention } from "./wiki-retention.js";
 import type { RetentionRequest } from "./wiki-retention-dispatch.js";
 
 // Only the internal dispatcher can issue work. The write path takes no
@@ -16,7 +16,7 @@ process.once("message", (request: RetentionRequest) => {
     } else if (request.mode === "run") {
       const store = createKnowledgeStore({dbPath:request.file,skipMigrations:true});
       try {
-        runWikiRetention(store,request.scope,new Date(),request);
+        if (indexRetentionLinks(store,request.scope,request)) runWikiRetention(store,request.scope,new Date(),request);
         process.send?.({result:true});
       } finally { store.close(); }
     }

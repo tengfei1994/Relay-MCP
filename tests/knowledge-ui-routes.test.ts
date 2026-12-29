@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { modelTestStatus } from "../frontend/src/knowledge/provider-models.js";
+import { modelLibraryStatus, modelTestStatus } from "../frontend/src/knowledge/provider-models.js";
 import { pageTabNavigation } from "../frontend/src/components/shell/navigation.js";
 
 const root = join(process.cwd(), "frontend", "src");
@@ -12,6 +12,10 @@ test("Model status distinguishes untested credentials from test results", () => 
   const lastTestAt = "2026-12-01T00:00:00.000Z";
   assert.equal(modelTestStatus({ ...model, connectionId: "one", status: "degraded" }), "Untested");
   assert.equal(modelTestStatus(model), "Untested");
+  const disabled = { ...model, status: "disabled", lastErrorCode: "timeout" };
+  assert.equal(modelLibraryStatus([]), "Untested");
+  assert.equal(modelLibraryStatus([disabled]), "Disabled");
+  assert.equal(modelLibraryStatus([disabled, { ...model, id: "wiki", kind: "wiki_llm", lastTestAt }]), "Partially disabled");
   assert.equal(modelTestStatus({ ...model, lastTestAt }), "Test passed");
   assert.equal(modelTestStatus({ ...model, lastTestAt, reindexRequired: true }), "Reindex pending");
   assert.equal(modelTestStatus({ ...model, lastTestAt, lastErrorCode: "timeout" }), "Test failed");

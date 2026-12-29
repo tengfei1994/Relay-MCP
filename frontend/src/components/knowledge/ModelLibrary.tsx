@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { ChevronRight, Plus, RefreshCw, Search } from "lucide-react";
 import { api, type PendingReindex, type ProviderConnection } from "../../api/client";
-import { engines, modelLibrary, modelTestStatus, type Assignments, type LibraryModel, type RuntimeModel } from "../../knowledge/provider-models";
+import { engines, modelLibrary, modelLibraryStatus, modelTestStatus, type Assignments, type LibraryModel, type RuntimeModel } from "../../knowledge/provider-models";
 import { formatDate } from "../KnowledgePrimitives";
 import { useManageLink } from "./ManageFrame";
 import { Button, ConfirmDialog, Dialog, Drawer, Field, Input, Select, useToast } from "../ui";
@@ -40,17 +40,12 @@ export function ModelLibrary({ connections, providers, isAdmin, jobs, bound, eng
       {!found.length && <p className="settings-empty">{library.length ? "No models match your search." : "No models added yet."}</p>}
       {found.map(model => {
         const uses = usage(model, bound);
-        const tests = model.records.map(modelTestStatus);
-        const testFailed = tests.includes("Test failed");
-        const disabled = model.records.some(p => p.status === "disabled");
-        const tested = tests.length > 0 && tests.every(result => result === "Test passed");
-        const status = model.missing ? "Missing from catalog" : testFailed ? "Test failed" : disabled ? "Disabled" :
-          tests.includes("Reindex pending") ? "Reindex pending" : tested ? "Test passed" : "Untested";
+        const status = model.missing ? "Missing from catalog" : modelLibraryStatus(model.records);
         return <button type="button" className="km-row" key={model.value} onClick={() => setManaging(model.value)}>
           <span className="km-icon" aria-hidden="true">{model.name.slice(0, 2).toUpperCase()}</span>
           <span className="km-copy"><strong>{model.modelId}</strong><small>{model.name}
             {isAdmin && " · " + (uses.join(", ") || (engineKnown ? "Unassigned" : "Assignments unavailable"))}</small></span>
-          <span className={testFailed || model.missing ? "km-bad" : status === "Test passed" ? "km-good" : "km-muted"}>{status}</span>
+          <span className={status === "Test failed" || model.missing ? "km-bad" : status === "Test passed" ? "km-good" : "km-muted"}>{status}</span>
           <ChevronRight size={17} aria-hidden="true"/>
         </button>;
       })}

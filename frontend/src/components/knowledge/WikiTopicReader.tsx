@@ -21,8 +21,8 @@ function sourceLink(documentId: string, scope: KnowledgeScope) {
   return withKnowledgeScope("/knowledge/product-docs?document=" + encodeURIComponent(documentId), scope);
 }
 
-export function IllustratedSection({ section, version, scope, pageKey, anchorScope }: {
-  section: { body: string; figures?: WikiFigure[] }; version: string; scope: KnowledgeScope; pageKey: string; anchorScope?: string;
+export function IllustratedSection({ section, version, scope, linkScope = scope, pageKey, anchorScope }: {
+  section: { body: string; figures?: WikiFigure[] }; version: string; scope: KnowledgeScope; linkScope?: KnowledgeScope; pageKey: string; anchorScope?: string;
 }) {
   const images = (section.figures ?? []).filter(image => !version || image.productVersion === version);
   const render = (block?: number) => {
@@ -32,7 +32,7 @@ export function IllustratedSection({ section, version, scope, pageKey, anchorSco
       <ImageWithCaption key={JSON.stringify([scope.projectId,scope.environment,image.documentId,image.imageId])} image={image} scope={scope} />)}</div>;
   };
   return <>
-    <KnowledgeMarkup source={section.body} wikiScope={scope} wikiPageKey={pageKey} anchorScope={anchorScope}
+    <KnowledgeMarkup source={section.body} wikiScope={linkScope} wikiPageKey={pageKey} anchorScope={anchorScope}
       afterBlock={images.some(image => image.afterBlock) ? render : undefined} />
     {render()}
   </>;

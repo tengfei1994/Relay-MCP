@@ -436,7 +436,7 @@ function isWikiPageSelected(page: WikiDirectoryPage, selectedId?: string): boole
 
 
 
-function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; scope: KnowledgeScope; isAdmin: boolean; onRefresh: (updated: JsonRecord) => Promise<void> }) {
+function WikiDetail({ page, scope, outlineScope, isAdmin, onRefresh }: { page: JsonRecord; scope: KnowledgeScope; outlineScope: KnowledgeScope; isAdmin: boolean; onRefresh: (updated: JsonRecord) => Promise<void> }) {
   const toast = useToast();
   const sections = wikiSections(page);
   const pageCitations = records(page.citations);
@@ -555,10 +555,10 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
         {visible.length > 0 ? <div className="space-y-8">{visible.map((section, index) => {
           return <article key={text(section.id, `${section.kind}-${index}`)} id={`wiki-section-${text(section.id, `${section.kind}-${index}`)}`} className="scroll-mt-6">
             <div className="flex flex-wrap items-center gap-2"><h3 className="text-base font-semibold text-fg">{section.title}</h3>{section.kind === "version" && <Badge tone="blue">{section.productVersion}</Badge>}{section.kind === "difference" && <Badge tone="amber">Difference</Badge>}</div>
-            <div className="mt-2"><IllustratedSection section={section} version={selectedVersion} scope={scope} pageKey={text(page.pageKey)} /></div>
+            <div className="mt-2"><IllustratedSection section={section} version={selectedVersion} scope={scope} linkScope={outlineScope} pageKey={text(page.pageKey)} /></div>
           </article>;
         })}</div> : sections.length ? <p className="text-sm text-muted">No sections are available for this view.</p>
-          : <KnowledgeMarkup source={text(page.body)} wikiScope={scope} wikiPageKey={text(page.pageKey)} />}
+          : <KnowledgeMarkup source={text(page.body)} wikiScope={outlineScope} wikiPageKey={text(page.pageKey)} />}
       </div>
       {headings.length > 1 && <aside className="wiki-reader-aside lg:sticky lg:top-5 lg:self-start" aria-label="On this page">
         <p className="text-xs font-medium text-muted">On this page</p>
@@ -661,7 +661,7 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
             </div>
           </div>
           <div className="mt-4">
-            {revisionDiffMode === "snapshot" ? <div className="rounded-md border border-white/10 p-3"><KnowledgeMarkup source={selectedRevisionBody} wikiScope={scope} wikiPageKey={text(page.pageKey)} /></div>
+            {revisionDiffMode === "snapshot" ? <div className="rounded-md border border-white/10 p-3"><KnowledgeMarkup source={selectedRevisionBody} wikiScope={outlineScope} wikiPageKey={text(page.pageKey)} /></div>
               : diffLoading ? <p className="text-sm text-muted">Loading revision diff…</p>
                 : revisionDiffMode === "incremental" && !canComparePrevious ? <p className="rounded-md border border-white/10 bg-black/10 p-3 text-sm text-muted">No previous revision is available. Select Snapshot to read this version.</p>
                   : diff ? <pre className="max-h-[32rem] overflow-auto whitespace-pre-wrap rounded-md border border-white/10 bg-black/20 p-3 font-mono text-xs leading-5 text-fg">{diff}</pre>
@@ -945,7 +945,7 @@ function WikiReader({ isAdmin, scope }: { isAdmin: boolean; scope: KnowledgeScop
       {reading && <button type="button" className="wiki-back" onClick={closePage}><ChevronLeft size={15} />{selectedTopic && (selectedPage || selectedKey) ? "Back to topic" : "Back to outline"}</button>}
       {page && scope.projectId && !articleScope.projectId && <p className="text-sm text-muted">Global Wiki article · Changes apply across projects.</p>}
       {selectedPage || selectedKey
-        ? page ? <WikiDetail key={wikiPageId(page)} page={page} scope={articleScope} isAdmin={isAdmin} onRefresh={async (updated) => {
+        ? page ? <WikiDetail key={wikiPageId(page)} page={page} scope={articleScope} outlineScope={scope} isAdmin={isAdmin} onRefresh={async (updated) => {
             setPage(updated);
             for (const [path, level] of levels) {
               if (level.pages.some(item => isWikiPageSelected(item, selectedId))) void loadLevel(path);

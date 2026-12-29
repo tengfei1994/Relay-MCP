@@ -776,7 +776,16 @@ function WikiReader({ isAdmin, scope }: { isAdmin: boolean; scope: KnowledgeScop
     (async () => {
       try {
         const options = { signal: controller.signal };
-        const data = selectedKey ? await api.knowledgeWikiResolve(selectedKey, detailScope, options) : await api.knowledgeWikiPage(selectedPage!, detailScope, options);
+        const readArticle = (target: KnowledgeScope) => selectedKey
+          ? api.knowledgeWikiResolve(selectedKey, target, options)
+          : api.knowledgeWikiPage(selectedPage!, target, options);
+        const data = await readArticle(detailScope).catch((err: unknown) => {
+          // Older bookmarks kept the outline project even for global pages.
+          // Only retry a scope mismatch, using the independently authorized global reader.
+          if (controller.signal.aborted || !detailScope.projectId || !(err instanceof Error) ||
+              !["Knowledge access denied", "Wiki page not found in the selected scope"].includes(err.message)) throw err;
+          return readArticle({});
+        });
         const detail = asRecord(data.page);
         if (!controller.signal.aborted) setPage(detail);
       } catch (err) {

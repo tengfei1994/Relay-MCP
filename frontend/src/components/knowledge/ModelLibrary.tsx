@@ -45,7 +45,7 @@ export function ModelLibrary({ connections, providers, isAdmin, jobs, bound, eng
         const disabled = model.records.some(p => p.status === "disabled");
         const tested = tests.length > 0 && tests.every(result => result === "Test passed");
         const status = model.missing ? "Missing from catalog" : testFailed ? "Test failed" : disabled ? "Disabled" :
-          model.records.some(p => p.status === "pending_reindex") ? "Reindex pending" : tested ? "Test passed" : "Untested";
+          tests.includes("Reindex pending") ? "Reindex pending" : tested ? "Test passed" : "Untested";
         return <button type="button" className="km-row" key={model.value} onClick={() => setManaging(model.value)}>
           <span className="km-icon" aria-hidden="true">{model.name.slice(0, 2).toUpperCase()}</span>
           <span className="km-copy"><strong>{model.modelId}</strong><small>{model.name}
@@ -187,7 +187,7 @@ export function ModelDetails({model, bound, close, onRemove, reload, isAdmin}: {
       {model.records.map(p => <div key={p.id} className="km-row">
         <div className="km-copy"><strong>{engines.find(e => e.kind === p.kind)?.label ?? p.kind}</strong>
           <small>Last test · {p.lastTestAt ? formatDate(p.lastTestAt) : "Not recorded"}</small>
-          <small className={p.lastErrorCode ? "km-bad" : undefined}>{p.status === "disabled" || p.status === "pending_reindex" ? p.status.replaceAll("_", " ") : p.lastErrorCode || modelTestStatus(p)}</small>
+          <small className={p.lastErrorCode ? "km-bad" : undefined}>{p.status === "disabled" ? "Disabled" : p.lastErrorCode || modelTestStatus(p)}</small>
           {p.kind === "embedding" && <small>{p.dimensions ?? "Unknown"} dimensions · Index v{p.indexVersion ?? "—"}</small>}
         </div>
         {isAdmin && <Button variant="ghost" size="sm" disabled={p.status === "disabled" && !p.connectionId}

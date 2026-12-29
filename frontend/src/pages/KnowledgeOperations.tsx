@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, Play, RefreshCw, RotateCcw, FolderClosed } from "lucide-react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
@@ -155,6 +155,13 @@ function IngestOps() {
   const [retry, setRetry] = useState<IngestRun>();
   const [revision, setRevision] = useState(0);
   const runId = params.get("run");
+  const location = useLocation();
+  const activeLocation = useRef<typeof location>();
+  useLayoutEffect(() => {
+    activeLocation.current = location;
+    setRetry(undefined);
+    return () => { activeLocation.current = undefined; };
+  }, [location]);
   const toast = useToast();
   const refresh = () => setRevision(value => value + 1);
   useEffect(() => {
@@ -215,10 +222,12 @@ function IngestOps() {
         </div>)}
       </>}
     </Drawer>
-    <ConfirmDialog open={!!retry} onClose={() => setRetry(undefined)} title="Retry this import?" confirmLabel="Retry import"
+    <ConfirmDialog key={location.key} open={!!retry && retry.id === runId}
+      onClose={() => setRetry(current => current === retry ? undefined : current)} title="Retry this import?" confirmLabel="Retry import"
       description={"Retry the source for run " + retry?.id + ". This action is logged."} onConfirm={async () => {
-        if (!retry) return;
+        if (!retry || retry.id !== runId || activeLocation.current !== location) return;
         await api.knowledgeOperationsRetryIngest(retry.id, "ingest-retry:" + retry.id + ":" + Date.now());
+        if (activeLocation.current !== location) return;
         choose(); refresh(); toast.success("Import retry requested.");
       }}/>
   </>;

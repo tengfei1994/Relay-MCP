@@ -2,12 +2,13 @@ import type { EngineStatus, IntakeStats, ProviderConnection } from "../api/clien
 
 export interface RuntimeModel {
   id: string; provider?: string; connectionId?: string; connectionName?: string;
-  kind: string; modelId: string; status: string; lastTestAt?: string; lastErrorCode?: string;
+  kind: string; modelId: string; status: string; lastTestAt?: string; lastErrorCode?: string; reindexRequired?: boolean;
   baseUrl?: string; tokenConfigured?: boolean; dimensions?: number; indexVersion?: number;
 }
 
 export function modelTestStatus(record: RuntimeModel) {
   if (record.lastErrorCode || (record.lastTestAt && record.status === "degraded")) return "Test failed";
+  if (record.reindexRequired || record.status === "pending_reindex") return "Reindex pending";
   return record.lastTestAt ? "Test passed" : "Untested";
 }
 

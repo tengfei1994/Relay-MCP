@@ -13,6 +13,7 @@ test("Model status distinguishes untested credentials from test results", () => 
   assert.equal(modelTestStatus({ ...model, connectionId: "one", status: "degraded" }), "Untested");
   assert.equal(modelTestStatus(model), "Untested");
   assert.equal(modelTestStatus({ ...model, lastTestAt }), "Test passed");
+  assert.equal(modelTestStatus({ ...model, lastTestAt, reindexRequired: true }), "Reindex pending");
   assert.equal(modelTestStatus({ ...model, lastTestAt, lastErrorCode: "timeout" }), "Test failed");
 });
 

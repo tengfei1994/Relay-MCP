@@ -46,6 +46,13 @@ export const primaryNavigation: readonly PrimaryNavItem[] = [
   { label: "Tokens", path: "/tokens", icon: KeyRound, userOnly: true },
   { label: "Admin", path: "/admin", icon: ShieldCheck, adminOnly: true },
 ];
+// Wiki endpoints accept an environment only within an explicit project.
+export function knowledgeRouteScope(params: URLSearchParams) {
+  const projectId = params.get("projectId")?.trim() || undefined;
+  const environment = projectId ? params.get("environment")?.trim() || undefined : undefined;
+  return { projectId, environment };
+}
+
 export const managePages = [
   { id: "capture", label: "Capture", group: "Operations", path: "/knowledge/operations/capture", adminOnly: true },
   { id: "ingest", label: "Ingest", group: "Operations", path: "/knowledge/operations/ingest", adminOnly: true },

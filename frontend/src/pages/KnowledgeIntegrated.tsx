@@ -8,7 +8,7 @@ import { Badge, cardClass, formatDate, inputClass, StatePanel, StatusBadge } fro
 import { Button, ConfirmDialog, Dialog, Drawer, Field, Input, Textarea, useToast } from "../components/ui";
 import { ProviderSettings } from "../components/knowledge/ProviderSettings";
 import { ManageFrame, useManageLink } from "../components/knowledge/ManageFrame";
-import { managePage, managePages } from "../components/shell/navigation";
+import { knowledgeRouteScope, managePage, managePages } from "../components/shell/navigation";
 import { knowledgeItemScope, legacyKnowledgeRedirect, withKnowledgeScope, type KnowledgeScope } from "../knowledge/integrated-search";
 import { type WikiDirectoryPage } from "../knowledge/wiki-directory";
 import { WikiTopicReader, IllustratedSection, type ReadingArticle, type WikiFigure } from "../components/knowledge/WikiTopicReader";
@@ -223,10 +223,6 @@ function CandidatesPane({ isAdmin }: { isAdmin: boolean }) {
 }
 
 const WIKI_STATUSES = ["draft", "published", "deprecated"] as const;
-
-function useKnowledgeScope(): KnowledgeScope {
-  return {};
-}
 
 function slugHeading(value: string) {
   return value.replace(/[`*_~]/g, "").trim().toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replace(/\s+/g, "-");
@@ -680,8 +676,8 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
 
 
 export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
-  const scope = useKnowledgeScope();
   const [params, setParams] = useSearchParams();
+  const scope = knowledgeRouteScope(params);
   const selectedPage = params.get("wikiPage");
   const selectedKey = params.get("wikiKey");
   const selectedTopic = params.get("wikiTopic") ?? "";
@@ -1009,7 +1005,8 @@ export default function KnowledgeIntegrated() {
   const tab = managePage(pathname)?.id;
   if (!tab) {
     const requested = params.get("tab") ?? "providers";
-    const path = legacyTabRedirects[requested] ?? managePages.find(p => p.id === requested)?.path ?? "/knowledge/integrated/providers";
+    const path = Object.hasOwn(legacyTabRedirects, requested) ? legacyTabRedirects[requested]
+      : managePages.find(p => p.id === requested)?.path ?? "/knowledge/integrated/providers";
     return <Navigate to={legacyKnowledgeRedirect(path, params)} replace />;
   }
   return <ManageFrame>

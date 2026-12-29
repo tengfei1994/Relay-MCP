@@ -82,7 +82,8 @@ test("Knowledge planes keep global Product and project runtime scope distinct", 
   assert.match(project, /Environment/);
   assert.match(operations, /dead-letter/i);
   const index = readFileSync(join(root, "components", "knowledge", "SearchIndex.tsx"), "utf8");
-  assert.match(index, /Clear embeddings/);
+  assert.match(index, /Clear local embeddings/);
+  assert.match(index, /external knowledge engine’s index stays unchanged/);
   assert.match(index, /Rebuild the text index/);
   assert.match(index, /all projects/);
   assert.doesNotMatch(index, /knowledgeOperationsProviders\(|knowledgeOperationsTestProvider\(/);

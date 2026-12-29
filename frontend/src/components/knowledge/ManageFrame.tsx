@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Activity, BookOpen, Boxes, ChevronDown, Inbox, Layers3, LockKeyhole, Menu, Plug, ShieldCheck, Workflow } from "lucide-react";
 import { useAuth } from "../../App";
-import { managePage, managePages } from "../shell/navigation";
+import { knowledgeRouteScope, managePage, managePages } from "../shell/navigation";
 import { Dialog } from "../ui";
 import { withKnowledgeScope } from "../../knowledge/integrated-search";
 import { StandardPage } from "./KnowledgeFrame";
@@ -12,10 +12,8 @@ const icons = { capture: Activity, ingest: Inbox, index: Layers3, "wiki-generati
   gates: ShieldCheck, providers: Plug, models: Boxes, engines: Workflow };
 
 export function useManageLink() {
-  const params = new URLSearchParams(useLocation().search);
-  return (path: string) => withKnowledgeScope(path, {
-    projectId: params.get("projectId") ?? undefined, environment: params.get("environment") ?? undefined,
-  });
+  const scope = knowledgeRouteScope(new URLSearchParams(useLocation().search));
+  return (path: string) => withKnowledgeScope(path, scope);
 }
 
 export function ManageFrame({ children }: { children: ReactNode }) {

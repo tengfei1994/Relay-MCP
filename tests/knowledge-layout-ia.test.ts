@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { knowledgeNavigation, primaryNavigation, managePages, manageHome, managePage, routeLabel } from "../frontend/src/components/shell/navigation.js";
+import { knowledgeNavigation, knowledgeRouteScope, primaryNavigation, managePages, manageHome, managePage, routeLabel } from "../frontend/src/components/shell/navigation.js";
 
 const root = join(process.cwd(), "frontend", "src");
 const read = (...parts: string[]) => readFileSync(join(root, ...parts), "utf8");
@@ -53,6 +53,14 @@ test("Knowledge navigation gives every capability one canonical visible owner", 
   assert.equal(manageHome(true,"https://other.example"), "/knowledge/operations/index");
   assert.equal(managePage("/knowledge/integrated/gates/extra"), undefined);
   assert.equal(managePage("/knowledge/integrated/GATES")?.adminOnly, true);
+});
+
+test("Manage and Wiki keep the explicit project together with its environment", () => {
+  const scope = (query: string) => knowledgeRouteScope(new URLSearchParams(query));
+  assert.deepEqual(scope("projectId=17&environment=Staging&jobId=123"), {projectId:"17", environment:"Staging"});
+  assert.deepEqual(scope("projectId=17"), {projectId:"17", environment:undefined});
+  assert.deepEqual(scope("environment=QA"), scope(""));
+  assert.deepEqual(scope("projectId=%20&environment=QA"), scope(""));
 });
 
 test("Knowledge sub-navigation uses exact matching for Overview", () => {

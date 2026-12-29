@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
-  ArrowRight, ChevronRight, Ellipsis, Globe2, Layers3, ListRestart, Network, RefreshCw,
+  ArrowRight, CheckCircle2, ChevronRight, Ellipsis, Globe2, Layers3, ListRestart, Network, RefreshCw,
   ScanText, ShieldCheck, Trash2, Waypoints, type LucideIcon,
 } from "lucide-react";
 import { api, type PendingReindex } from "../../api/client";
 import { engines, modelLibrary, type RuntimeModel } from "../../knowledge/provider-models";
 import { formatDate, StatePanel } from "../KnowledgePrimitives";
-import { Button, ConfirmDialog, Drawer, StatusPill, useToast } from "../ui";
+import { Button, ConfirmDialog, Drawer, StatusPill } from "../ui";
 import { IndexCoverage } from "./IndexCoverage";
 import { useManageLink } from "./ManageFrame";
 import { ModelDetails, ReindexJobs } from "./ModelLibrary";
@@ -81,12 +81,12 @@ export function SearchIndex() {
   const [panel, setPanel] = useState<Panel>();
   const [action, confirm] = useState<"rebuild" | "clear">();
   const openPanel = params.get("panel") === "reindex" ? "reindex" : panel;
-  const toast = useToast();
+  const [receipt, setReceipt] = useState("");
   const request = useRef<AbortController>();
   const load = useCallback(async () => {
     request.current?.abort();
     const {signal} = request.current = new AbortController();
-    setError(""); setBusy(true);
+    setError(""); setReceipt(""); setBusy(true);
     try {
       const snapshot = await api.knowledgeOperationsIndex({signal}) as Snapshot;
       if (!signal.aborted) setData(snapshot);
@@ -96,13 +96,6 @@ export function SearchIndex() {
   }, []);
   useEffect(() => { void load(); return () => request.current?.abort(); }, [load]);
 
-  if (!data) return error ? <StatePanel state="error" message={error} onRetry={load}/> :
-    <StatePanel state="loading" message="Checking index coverage…"/>;
-  const { index, providers = [] } = data;
-  const vectors = data.health?.vectors?.indexedRows;
-  const redaction = providers.find(p => p.type === "redaction" && !p.id);
-  const capabilities = providers.filter(p => !p.id || !p.kind);
-  const alerts = providers.filter(p => p.id && p.kind && (p.status !== "ready" || p.reindexRequired));
   const close = () => {
     setPanel(undefined);
     if (params.get("panel") === "reindex") {
@@ -110,15 +103,30 @@ export function SearchIndex() {
       next.delete("panel"); setParams(next, {replace:true});
     }
   };
+  // Model jobs have their own API and remain available if the index snapshot fails.
+  const jobs = openPanel === "reindex" && <Drawer open className="km-sheet" title="Model reindex jobs" onClose={close}>
+    <PendingJobs updated={load}/>
+  </Drawer>;
+  if (!data) return <>
+    {jobs}
+    {error ? <StatePanel state="error" message={error} onRetry={load}/> :
+      <StatePanel state="loading" message="Checking index coverage…"/>}
+  </>;
+  const { index, providers = [] } = data;
+  const vectors = data.health?.vectors?.indexedRows;
+  const redaction = providers.find(p => p.type === "redaction" && !p.id);
+  const capabilities = providers.filter(p => !p.id || !p.kind);
+  const alerts = providers.filter(p => p.id && p.kind && (p.status !== "ready" || p.reindexRequired));
   const panelTitle = {
-    maintenance: "Index maintenance", capabilities: "Built-in capabilities", reindex: "Model reindex jobs",
-    vectors: "Vector index", facts: "Full-text search",
+    maintenance: "Index maintenance", capabilities: "Built-in capabilities",
+    vectors: "Local vector index", facts: "Full-text search",
   };
   const reindex = <IndexRow title="Model reindex jobs" sub="Review index changes after switching models" icon={Layers3} onClick={() => setPanel("reindex")}/>;
   const canModify = !busy && !error;
   const count = (n?: number) => n?.toLocaleString() ?? "Unavailable";
   const clearing = action === "clear";
   return <>
+    {jobs}
     <header className="km-head">
       <div><h2>Search index</h2><p><Globe2 size={15}/> All projects · Last rebuild {index.lastRebuild?.occurred_at ? formatDate(index.lastRebuild.occurred_at) : "not recorded"}</p></div>
       <div className="km-tools">
@@ -127,13 +135,14 @@ export function SearchIndex() {
         <Button size="sm" variant="ghost" aria-label="More index actions" title="More index actions" onClick={() => setPanel("maintenance")}><Ellipsis size={18}/></Button>
       </div>
     </header>
+    <div role="status">{receipt && <p className="km-note km-good"><CheckCircle2 size={17} className="shrink-0" aria-hidden="true"/>{receipt}</p>}</div>
     {error && <p className="ui-field-error" role="alert">Showing previous results. {error}</p>}
     <IndexCoverage total={index.documents} indexed={index.indexedDocuments}/>
     <div className="km-section"><h3>Search services</h3><button type="button" className="km-link" onClick={() => setPanel("capabilities")}>All capabilities <ArrowRight size={15}/></button></div>
     <div className="km-list">
       <IndexRow icon={ScanText} title="Fact index" sub="Full-text search · FTS5" note={count(index.indexedFacts) + " / " + count(index.facts) + " facts"}
         result={<StatusPill status={index.indexedFacts === index.facts ? "current" : "partial"}/>} onClick={() => setPanel("facts")}/>
-      <IndexRow icon={Network} tone="purple" title="Vector index" sub="Stored embeddings" note={count(vectors) + " vectors"}
+      <IndexRow icon={Network} tone="purple" title="Local vector index" sub="Cached embeddings" note={count(vectors) + " local vectors"}
         result={<StatusPill status={vectors === undefined ? "unknown" : vectors ? "ready" : "empty"}/>} onClick={() => setPanel("vectors")}/>
       {redaction && <IndexRow icon={ShieldCheck} tone="green" title="Redaction" sub="Sensitive data filtering" note={redaction.model}
         result={<StatusPill status={redaction.status ?? "unknown"}/>} onClick={() => setPanel("capabilities")}/>}
@@ -151,7 +160,7 @@ export function SearchIndex() {
       })}
     </div>
     {alert && <AlertDetails id={alert} close={() => setAlert(undefined)} reload={load}/>}
-    {openPanel && <Drawer open className="km-sheet" title={panelTitle[openPanel]} onClose={close}>
+    {openPanel && openPanel !== "reindex" && <Drawer open className="km-sheet" title={panelTitle[openPanel]} onClose={close}>
       {openPanel === "capabilities" && <>
         <p>Local service status. Refreshing this view makes no model calls.</p>
         {capabilities.map(p => <div className="km-row" key={p.name}>
@@ -166,34 +175,36 @@ export function SearchIndex() {
         <div className="km-row">Facts · {count(index.indexedFacts)} / {count(index.facts)}</div>
       </>}
       {openPanel === "vectors" && <>
-        <p>{count(vectors)} vectors across all projects. The text index and vector index are maintained separately.</p>
+        <p>{count(vectors)} cached vectors across all projects. This count excludes vectors stored by the external knowledge engine.</p>
         {reindex}
         <Link className="km-link mt-5" to={href("/knowledge/integrated/engines")}>Engine assignments <ArrowRight size={15}/></Link>
       </>}
       {openPanel === "maintenance" && <>
         <p>These actions affect all projects.</p>{reindex}
-        {canModify && !!vectors ? <IndexRow icon={Trash2} tone="red" title="Clear embeddings" sub={"Permanently remove " + count(vectors) + " vectors"}
+        {canModify && !!vectors ? <IndexRow icon={Trash2} tone="red" title="Clear local embeddings" sub={"Remove " + count(vectors) + " cached vectors"}
           onClick={() => { setPanel(undefined); confirm("clear"); }}/> :
-          <p className="km-note">{vectors === 0 ? "Vector store empty." : "Refresh the index to check stored vectors."}</p>}
+          <p className="km-note">{vectors === 0 ? "Local vector cache empty." : "Refresh the index to check stored vectors."}</p>}
       </>}
-      {openPanel === "reindex" && <PendingJobs updated={load}/>}
     </Drawer>}
     <ConfirmDialog open={!!action} onClose={() => confirm(undefined)}
-      title={clearing ? "Clear all embeddings?" : "Rebuild the text index?"}
+      title={clearing ? "Clear local embeddings?" : "Rebuild the text index?"}
       description={clearing ?
-        "Delete all stored vectors across all projects (currently " + count(vectors) + "). This cannot be undone. A text rebuild will not restore them." :
+        "Delete " + count(vectors) + " locally cached vectors across all projects. This cannot be undone. The external knowledge engine’s index stays unchanged." :
         "Rebuild full-text search for all projects, including product documents. The index covers " + count(index.documents) +
         " documents and " + count(index.facts) + " facts. Source files, embeddings and model reindex jobs stay unchanged."}
-      tone={clearing ? "danger" : "primary"} confirmLabel={clearing ? "Clear embeddings" : "Rebuild text index"}
+      tone={clearing ? "danger" : "primary"} confirmLabel={clearing ? "Clear local embeddings" : "Rebuild text index"}
       onConfirm={async () => {
+        setReceipt("");
+        let message: string;
         if (clearing) {
           const result = await api.knowledgeOperationsInvalidateEmbeddings(undefined, "embedding-invalidate:" + Date.now()) as {deleted: number};
-          toast.success("Cleared " + count(result.deleted) + " vectors across all projects.");
+          message = "Cleared " + count(result.deleted) + " local vectors across all projects.";
         } else {
           const result = await api.knowledgeOperationsRebuildIndex(undefined, "index-rebuild:" + Date.now()) as {documents: number; facts: number};
-          toast.success("Rebuilt text index for " + count(result.documents) + " documents and " + count(result.facts) + " facts.");
+          message = "Rebuilt text index for " + count(result.documents) + " documents and " + count(result.facts) + " facts.";
         }
         await load();
+        setReceipt(message);
       }}/>
   </>;
 }

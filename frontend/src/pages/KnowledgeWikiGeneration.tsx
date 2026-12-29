@@ -5,6 +5,7 @@ import { useAuth } from "../App";
 import { api } from "../api/client";
 import { Badge, formatDate, StatePanel, StatusBadge } from "../components/KnowledgePrimitives";
 import { ManageFrame } from "../components/knowledge/ManageFrame";
+import { knowledgeRouteScope } from "../components/shell/navigation";
 import { withKnowledgeScope } from "../knowledge/integrated-search";
 import { WikiCleanup } from "../components/knowledge/WikiCleanup";
 
@@ -94,7 +95,7 @@ export default function KnowledgeWikiGeneration() {
   const [params, setParams] = useSearchParams();
   const { user } = useAuth();
   const isAdmin = Boolean(user?.isAdmin);
-  const projectId = params.get("projectId") || undefined, environment = params.get("environment") || undefined;
+  const { projectId, environment } = knowledgeRouteScope(params);
   const jobId = params.get("jobId") || undefined;
   const scope = useMemo(() => ({ projectId, environment }), [projectId, environment]);
   const [generation, setGeneration] = useState<JobView>();

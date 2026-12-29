@@ -40,16 +40,16 @@ export function ModelLibrary({ connections, providers, isAdmin, jobs, bound, eng
       {!found.length && <p className="settings-empty">{library.length ? "No models match your search." : "No models added yet."}</p>}
       {found.map(model => {
         const uses = usage(model, bound);
-        const needsTest = model.records.some(p => p.lastErrorCode || p.status === "degraded");
+        const testFailed = model.records.some(p => p.lastErrorCode || (p.lastTestAt && p.status === "degraded"));
         const disabled = model.records.some(p => p.status === "disabled");
         const tested = model.records.length > 0 && model.records.every(p => p.lastTestAt && !p.lastErrorCode);
-        const status = model.missing ? "Missing from catalog" : needsTest ? "Test failed" : disabled ? "Disabled" :
+        const status = model.missing ? "Missing from catalog" : testFailed ? "Test failed" : disabled ? "Disabled" :
           model.records.some(p => p.status === "pending_reindex") ? "Reindex pending" : tested ? "Test passed" : "Untested";
         return <button type="button" className="km-row" key={model.value} onClick={() => setManaging(model.value)}>
           <span className="km-icon" aria-hidden="true">{model.name.slice(0, 2).toUpperCase()}</span>
           <span className="km-copy"><strong>{model.modelId}</strong><small>{model.name}
             {isAdmin && " · " + (uses.join(", ") || (engineKnown ? "Unassigned" : "Assignments unavailable"))}</small></span>
-          <span className={needsTest || model.missing ? "km-bad" : status === "Test passed" ? "km-good" : "km-muted"}>{status}</span>
+          <span className={testFailed || model.missing ? "km-bad" : status === "Test passed" ? "km-good" : "km-muted"}>{status}</span>
           <ChevronRight size={17} aria-hidden="true"/>
         </button>;
       })}

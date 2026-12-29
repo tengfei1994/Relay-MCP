@@ -2,7 +2,7 @@ import { useAuth } from "../../App";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useEffect } from "react";
 import { withKnowledgeScope } from "../../knowledge/integrated-search";
-import { knowledgeNavigation, manageHome, managePage } from "./navigation";
+import { knowledgeNavigation, knowledgeRouteScope, manageHome, managePage } from "./navigation";
 
 /** Section navigation for Knowledge stays in the content column so the global
  * sidebar remains stable while switching between Knowledge surfaces. */
@@ -21,9 +21,7 @@ export function KnowledgeSectionNav() {
     }
   }, [admin, storageKey, current]);
   const params = new URLSearchParams(search);
-  const home = current && (admin || !current.adminOnly) ? pathname + search : withKnowledgeScope(manageHome(admin, last), {
-    projectId: params.get("projectId") ?? undefined, environment: params.get("environment") ?? undefined,
-  });
+  const home = current && (admin || !current.adminOnly) ? pathname + search : withKnowledgeScope(manageHome(admin, last), knowledgeRouteScope(params));
   const visible = knowledgeNavigation.map(item => item.label === "Manage" ? { ...item, path: home } : item);
   return (
     <nav className="knowledge-section-nav" aria-label="Knowledge sections">

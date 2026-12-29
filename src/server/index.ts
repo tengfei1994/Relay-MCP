@@ -33,6 +33,7 @@ import { requireJwtSecret } from "../shared/auth-secret.js";
 import { getKnowledgeStore } from "./knowledge-context.js";
 import { ensureWikiGeneration, runPendingIngestJobs, recoverInterruptedIngestJobs } from "../knowledge/ingest-worker.js";
 import { stopIngestJobs } from "../knowledge/ingest-dispatch.js";
+import { startWikiRetention } from "../knowledge/wiki-retention-dispatch.js";
 
 declare module "@fastify/jwt" {
   interface FastifyJWT {
@@ -162,7 +163,8 @@ const engineStartup = createEngineStartupReconciler({
     : "Knowledge engine startup reconciliation will retry"),
 });
 const candidateDispatcher = startCandidateInsightDispatcher(() => getKnowledgeStore(), {intake:intakeAccess,onError:()=>app.log.warn("Candidate worker cycle failed; queued work remains durable")});
-app.addHook("onClose", async () => { await candidateDispatcher.stop(); await engineStartup.stop(); });
+const stopWikiRetention = startWikiRetention(getKnowledgeStore(), () => app.log.warn("Wiki retention failed, check archive storage and database access"));
+app.addHook("onClose", async () => { await stopWikiRetention(); await candidateDispatcher.stop(); await engineStartup.stop(); });
 await app.listen({ port, host });
 void engineStartup.start();
 let shuttingDown = false;

@@ -7,6 +7,7 @@ import { Badge, formatDate, StatePanel, StatusBadge } from "../components/Knowle
 import { PageTabs } from "../components/shell/PageTabs";
 import { StandardPage } from "../components/knowledge/KnowledgeFrame";
 import { withKnowledgeScope } from "../knowledge/integrated-search";
+import { WikiCleanup } from "../components/knowledge/WikiCleanup";
 
 interface Article {
   topicGroupId: string;
@@ -256,6 +257,7 @@ export default function KnowledgeWikiGeneration() {
           <p className="mt-2 font-display text-2xl font-semibold text-fg">{item.value?.toLocaleString() ?? "—"}</p>
         </div>)}
     </section>
+    <WikiCleanup key={JSON.stringify(scope)} scope={scope} />
     <section className="glass mt-6 min-w-0 p-5" aria-label="Wiki topic generation markers">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>

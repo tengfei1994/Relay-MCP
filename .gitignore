@@ -4,6 +4,7 @@ dist/
 frontend/dist/
 data/
 .relay-mcp/
+*.wiki-archives/
 .env
 logs/
 *.log

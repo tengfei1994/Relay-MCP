@@ -341,7 +341,8 @@ function optionalText(value: string | undefined, max: number): string | undefine
  * Relay-native Wiki core service (#54). Pages have a stable page_key identity
  * and an append-only revision history: edits, publishes, deprecations and
  * rollbacks are ACL-checked, transactional and audited. Rollback always
- * appends a new revision; history is never deleted.
+ * appends a new revision. Only the separate, opt-in retention worker can
+ * archive and remove untouched machine drafts and their old revisions.
  */
 export class WikiService {
   constructor(private readonly store: KnowledgeStore, private readonly clock: () => Date = () => new Date()) {}
@@ -1024,7 +1025,7 @@ export class WikiService {
 
   /**
    * Roll back to an earlier revision by appending a new revision with that
-   * content. History is never rewritten or deleted.
+   * content. Rollback never rewrites or deletes history.
    */
   rollback(input: { actorId: number; isAdmin?: boolean; id: string; projectId?: string; environment?: string; revision: number; reason: string }): WikiPage {
     const reason = requireReason(input.reason);

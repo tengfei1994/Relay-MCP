@@ -1,6 +1,18 @@
 import type { ProjectMemory, TopicHistory, ChangeReview } from "./project-memory";
 import { buildKnowledgeScope, withKnowledgeScope, type KnowledgeScope } from "../knowledge/integrated-search";
 
+export interface WikiCleanupRules { draftDays:number; keepRevisions:number; jobDays:number }
+interface WikiCleanupCounts { drafts:number; revisions:number; jobs:number }
+export interface WikiCleanupPreview extends WikiCleanupCounts { waiting:number; busy:boolean; batchSize:number }
+export interface WikiCleanupPolicy {
+  enabled:boolean;
+  version:number;
+  rules:WikiCleanupRules;
+  nextRun?:string;
+  lastRun?:string;
+  lastResult?:WikiCleanupCounts & {status:"completed"|"busy"|"failed";backup?:string};
+}
+
 export interface ImageBackfillJob {
   id: string;
   action: "scan" | "apply";
@@ -366,6 +378,13 @@ export const api = {
   knowledgeWikiPages: (params: Record<string, string | number | undefined> = {}) => { const query = new URLSearchParams(); Object.entries(params).forEach(([key, value]) => { if (value !== undefined && value !== "") query.set(key, String(value)); }); return request<{ items: unknown[]; total: number; limit: number; offset: number }>("GET", `/knowledge/wiki?${query.toString()}`); },
   knowledgeWikiGeneration: (params: Record<string, string | number | undefined> = {}) => { const query = new URLSearchParams(); Object.entries(params).forEach(([key, value]) => { if (value !== undefined && value !== "") query.set(key, String(value)); }); return request<unknown>("GET", `/knowledge/wiki/generation?${query.toString()}`); },
   knowledgeWikiGenerationStart: (body: Record<string, unknown>) => request<unknown>("POST", "/knowledge/wiki/generation", body),
+  wikiCleanupPolicy: (scope:KnowledgeScope) => request<WikiCleanupPolicy>("GET",withKnowledgeScope("/knowledge/wiki/retention",scope)),
+  previewWikiCleanup: (scope:KnowledgeScope,rules:WikiCleanupRules) =>
+    request<WikiCleanupPreview|{needsIndex:true}>("POST","/knowledge/wiki/retention/preview",{scope:buildKnowledgeScope(scope),rules}),
+  prepareWikiCleanupIndex: (signal:AbortSignal) =>
+    request<{ready:boolean;busy:boolean}>("POST","/knowledge/wiki/retention/index",{},undefined,{signal}),
+  saveWikiCleanup: (scope:KnowledgeScope,rules:WikiCleanupRules,enabled:boolean,version:number) =>
+    request<WikiCleanupPolicy>("PUT","/knowledge/wiki/retention",{scope:buildKnowledgeScope(scope),rules,enabled,version}),
   knowledgeWikiGenerationControl: (id: string, action: "pause" | "resume") => request<{ job: unknown }>("POST", `/knowledge/ingest-jobs/${encodeURIComponent(id)}/control`, { action }),
   knowledgeWikiCreate: (body: Record<string, unknown>) => request<{ page: unknown }>("POST", "/knowledge/wiki", body),
   knowledgeWikiPage: (id: string, scope: KnowledgeScope = {}, options?: { signal?: AbortSignal }) => request<{ page: unknown }>("GET", withKnowledgeScope(`/knowledge/wiki/${encodeURIComponent(id)}`, scope), undefined, undefined, options),

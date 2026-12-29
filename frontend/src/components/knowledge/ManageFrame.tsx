@@ -18,7 +18,8 @@ export function useManageLink() {
 
 export function ManageFrame({ children }: { children: ReactNode }) {
   const { user } = useAuth();
-  const active = managePage(useLocation().pathname);
+  const { pathname, search, hash } = useLocation();
+  const active = managePage(pathname);
   const [open, setOpen] = useState(false);
   const href = useManageLink();
   const menu = <nav aria-label="Knowledge management" className="km-menu">
@@ -29,8 +30,11 @@ export function ManageFrame({ children }: { children: ReactNode }) {
         {items.map(({ path, label, id }) => {
           const Icon = icons[id];
           const current = id === active?.id;
-          return <Link key={id} to={current ? "" : href(path)} aria-current={current ? "page" : undefined}
-            onClick={event => { if (current) event.preventDefault(); setOpen(false); }}>
+          return <Link key={id} to={current ? pathname + search + hash : href(path)} aria-current={current ? "page" : undefined}
+            onClick={event => {
+              if (current && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) event.preventDefault();
+              setOpen(false);
+            }}>
             <Icon size={18} aria-hidden="true"/>{label}
           </Link>;
         })}

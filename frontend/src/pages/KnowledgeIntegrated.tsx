@@ -686,6 +686,9 @@ function WikiReader({ isAdmin, scope }: { isAdmin: boolean; scope: KnowledgeScop
   const selectedPage = params.get("wikiPage");
   const selectedKey = params.get("wikiKey");
   const selectedTopic = params.get("wikiTopic") ?? "";
+  // A project outline can include global pages. Keep the outline scope when reading one.
+  const globalPage = params.get("wikiPageScope") === "global";
+  const detailScope: KnowledgeScope = globalPage ? {} : scope;
   const [searchInput, setSearchInput] = useState("");
   const [filters, setFilters] = useState({ search: "", status: "", version: "" });
   const [levels, setLevels] = useState<Map<string, WikiNavigationLevel>>(new Map());
@@ -772,7 +775,7 @@ function WikiReader({ isAdmin, scope }: { isAdmin: boolean; scope: KnowledgeScop
     (async () => {
       try {
         const options = { signal: controller.signal };
-        const data = selectedKey ? await api.knowledgeWikiResolve(selectedKey, scope, options) : await api.knowledgeWikiPage(selectedPage!, scope, options);
+        const data = selectedKey ? await api.knowledgeWikiResolve(selectedKey, detailScope, options) : await api.knowledgeWikiPage(selectedPage!, detailScope, options);
         const detail = asRecord(data.page);
         if (!controller.signal.aborted) setPage(detail);
       } catch (err) {
@@ -780,7 +783,7 @@ function WikiReader({ isAdmin, scope }: { isAdmin: boolean; scope: KnowledgeScop
       }
     })();
     return () => controller.abort();
-  }, [selectedPage, selectedKey, scope.projectId, scope.environment]);
+  }, [selectedPage, selectedKey, detailScope.projectId, detailScope.environment]);
   useEffect(() => {
     if (!showCreate) return;
     api.productDocumentsList({ ...scope, status: "published", limit: 100, offset: 0 }).then((data) => setSources(records(data.documents))).catch((err) => setError(errText(err, "Unable to load published sources")));
@@ -791,12 +794,14 @@ function WikiReader({ isAdmin, scope }: { isAdmin: boolean; scope: KnowledgeScop
     const id = text(item.id), key = text(item.pageKey);
     if (id) { next.set("wikiPage", id); next.delete("wikiKey"); }
     else if (key) { next.set("wikiKey", key); next.delete("wikiPage"); }
+    if (scope.projectId && !knowledgeItemScope(item).projectId) next.set("wikiPageScope", "global");
+    else next.delete("wikiPageScope");
     if (text(item.directoryPath) !== selectedTopic) next.delete("wikiTopic");
     return next;
   });
   const closePage = () => setParams((current) => {
     const next = new URLSearchParams(current);
-    next.delete("wikiPage"); next.delete("wikiKey");
+    next.delete("wikiPage"); next.delete("wikiKey"); next.delete("wikiPageScope");
     if (!selectedPage && !selectedKey) next.delete("wikiTopic");
     return next;
   });
@@ -813,7 +818,7 @@ function WikiReader({ isAdmin, scope }: { isAdmin: boolean; scope: KnowledgeScop
     if (!levels.get(path)?.readerRequested || levels.get(path)?.error) void loadLevel(path, false, undefined, true);
     setParams((current) => {
       const next = new URLSearchParams(current);
-      next.set("wikiTopic", path); next.delete("wikiPage"); next.delete("wikiKey");
+      next.set("wikiTopic", path); next.delete("wikiPage"); next.delete("wikiKey"); next.delete("wikiPageScope");
       return next;
     });
   };
@@ -928,8 +933,9 @@ function WikiReader({ isAdmin, scope }: { isAdmin: boolean; scope: KnowledgeScop
     </Dialog>
     <section className="wiki-reading-panel" ref={reader} aria-label="Wiki article">
       {reading && <button type="button" className="wiki-back" onClick={closePage}><ChevronLeft size={15} />{selectedTopic && (selectedPage || selectedKey) ? "Back to topic" : "Back to outline"}</button>}
+      {globalPage && scope.projectId && (selectedPage || selectedKey) && <p className="text-sm text-muted">Global Wiki article</p>}
       {selectedPage || selectedKey
-        ? page ? <WikiDetail key={wikiPageId(page)} page={page} scope={scope} isAdmin={isAdmin} onRefresh={async (updated) => {
+        ? page ? <WikiDetail key={wikiPageId(page)} page={page} scope={detailScope} isAdmin={isAdmin} onRefresh={async (updated) => {
             setPage(updated);
             for (const [path, level] of levels) {
               if (level.pages.some(item => isWikiPageSelected(item, selectedId))) void loadLevel(path);

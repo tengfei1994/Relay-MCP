@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { ChevronRight, Plus, RefreshCw, Search } from "lucide-react";
 import { api, type PendingReindex, type ProviderConnection } from "../../api/client";
-import { engines, modelLibrary, type Assignments, type LibraryModel, type RuntimeModel } from "../../knowledge/provider-models";
+import { engines, modelLibrary, modelTestStatus, type Assignments, type LibraryModel, type RuntimeModel } from "../../knowledge/provider-models";
 import { formatDate } from "../KnowledgePrimitives";
 import { useManageLink } from "./ManageFrame";
 import { Button, ConfirmDialog, Dialog, Drawer, Field, Input, Select, useToast } from "../ui";
@@ -40,11 +40,13 @@ export function ModelLibrary({ connections, providers, isAdmin, jobs, bound, eng
       {!found.length && <p className="settings-empty">{library.length ? "No models match your search." : "No models added yet."}</p>}
       {found.map(model => {
         const uses = usage(model, bound);
-        const testFailed = model.records.some(p => p.lastErrorCode || (p.lastTestAt && p.status === "degraded"));
+        const tests = model.records.map(modelTestStatus);
+        const testFailed = tests.includes("Test failed");
         const disabled = model.records.some(p => p.status === "disabled");
-        const tested = model.records.length > 0 && model.records.every(p => p.lastTestAt && !p.lastErrorCode);
+        const tested = tests.length > 0 && tests.every(result => result === "Test passed");
         const status = model.missing ? "Missing from catalog" : testFailed ? "Test failed" : disabled ? "Disabled" :
-          model.records.some(p => p.status === "pending_reindex") ? "Reindex pending" : tested ? "Test passed" : "Untested";
+          model.records.some(p => p.status === "pending_reindex") ? "Reindex pending" :
+          tests.includes("Retest required") ? "Retest required" : tested ? "Test passed" : "Untested";
         return <button type="button" className="km-row" key={model.value} onClick={() => setManaging(model.value)}>
           <span className="km-icon" aria-hidden="true">{model.name.slice(0, 2).toUpperCase()}</span>
           <span className="km-copy"><strong>{model.modelId}</strong><small>{model.name}
@@ -186,7 +188,7 @@ export function ModelDetails({model, bound, close, onRemove, reload, isAdmin}: {
       {model.records.map(p => <div key={p.id} className="km-row">
         <div className="km-copy"><strong>{engines.find(e => e.kind === p.kind)?.label ?? p.kind}</strong>
           <small>Last test · {p.lastTestAt ? formatDate(p.lastTestAt) : "Not recorded"}</small>
-          <small className={p.lastErrorCode ? "km-bad" : undefined}>{p.lastErrorCode || p.status.replaceAll("_", " ")}</small>
+          <small className={p.lastErrorCode ? "km-bad" : undefined}>{modelTestStatus(p) === "Retest required" ? "Retest required" : p.lastErrorCode || p.status.replaceAll("_", " ")}</small>
           {p.kind === "embedding" && <small>{p.dimensions ?? "Unknown"} dimensions · Index v{p.indexVersion ?? "—"}</small>}
         </div>
         {isAdmin && <Button variant="ghost" size="sm" disabled={p.status === "disabled" && !p.connectionId}

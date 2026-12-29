@@ -40,18 +40,24 @@ function AlertDetails({ id, reload, close }: { id: string; reload: () => void; c
   const [error, setError] = useState("");
   useEffect(() => {
     let live = true;
+    setError("");
     api.knowledgeManagedProviders().then(result => {
       if (!live) return;
       const match = (result.providers as RuntimeModel[]).find(p => p.id === id);
       if (match) setProvider(match);
       else { setProvider(undefined); setError("This model is no longer available. Refresh the index."); }
-    }).catch(err => { if (live) setError(err.message || "Unable to load model."); });
+    }).catch(err => {
+      if (live) {
+        setProvider(undefined);
+        setError(err.message || "Unable to load model.");
+      }
+    });
     return () => { live = false; };
   }, [id, revision]);
   if (provider) return <ModelDetails isAdmin model={modelLibrary([provider], [])[0]}
     close={close} reload={() => { refresh(n => n + 1); reload(); }}/>;
   return <Drawer open title="Model details" className="km-sheet" onClose={close}>
-    <p role={error ? "alert" : "status"}>{error || "Loading model…"}</p>
+    {error ? <StatePanel state="error" message={error} onRetry={() => refresh(n => n + 1)}/> : <p role="status">Loading model…</p>}
   </Drawer>;
 }
 

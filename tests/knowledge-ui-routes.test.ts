@@ -2,9 +2,19 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { modelTestStatus } from "../frontend/src/knowledge/provider-models.js";
 import { pageTabNavigation } from "../frontend/src/components/shell/navigation.js";
 
 const root = join(process.cwd(), "frontend", "src");
+
+test("Model status distinguishes rotated credentials and stale standalone tests", () => {
+  const model = { id: "rerank", kind: "rerank", status: "ready", modelId: "v2" };
+  const lastTestAt = "2026-12-01T00:00:00.000Z";
+  assert.equal(modelTestStatus({ ...model, connectionId: "one", status: "degraded" }), "Untested");
+  assert.equal(modelTestStatus({ ...model, lastTestAt, updatedAt: "2026-12-02T00:00:00.000Z" }), "Retest required");
+  assert.equal(modelTestStatus({ ...model, lastTestAt, updatedAt: lastTestAt }), "Test passed");
+  assert.equal(modelTestStatus({ ...model, lastTestAt, updatedAt: lastTestAt, lastErrorCode: "timeout" }), "Test failed");
+});
 
 test("Memory keeps two daily tabs and leaves historical job drafts out of overview counts", () => {
   assert.deepEqual(pageTabNavigation.memory.map(t => [t.label, t.path]), [

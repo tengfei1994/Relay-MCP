@@ -676,8 +676,13 @@ function WikiDetail({ page, scope, isAdmin, onRefresh }: { page: JsonRecord; sco
 
 
 export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
   const scope = knowledgeRouteScope(params);
+  return <WikiReader key={JSON.stringify(scope)} isAdmin={isAdmin} scope={scope}/>;
+}
+
+function WikiReader({ isAdmin, scope }: { isAdmin: boolean; scope: KnowledgeScope }) {
+  const [params, setParams] = useSearchParams();
   const selectedPage = params.get("wikiPage");
   const selectedKey = params.get("wikiKey");
   const selectedTopic = params.get("wikiTopic") ?? "";
@@ -880,7 +885,8 @@ export function WikiPane({ isAdmin }: { isAdmin: boolean }) {
       dirty={Boolean(create.pageKey || create.title || create.body || create.productVersion || create.reason || sourceRefs.length)}
       onClose={() => { setShowCreate(false); setCreateError(""); }}
       title="Create Wiki page"
-      description="Link one or more published product sources and provide an audited creation reason."
+      description={(scope.projectId ? ["Project " + scope.projectId, scope.environment].filter(Boolean).join(" · ") : "Global Wiki") +
+        ". Link published product sources and provide a reason for creating the page."}
       footer={<>
         <Button type="button" variant="ghost" disabled={createBusy} onClick={() => { setShowCreate(false); setCreateError(""); }}>Cancel</Button>
         <Button type="submit" form="create-wiki-page-form" variant="primary" loading={createBusy} disabled={!sourceRefs.length || !create.pageKey.trim() || !create.title.trim() || !create.body.trim() || !create.reason.trim()}>Create page</Button>

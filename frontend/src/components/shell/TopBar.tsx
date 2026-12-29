@@ -1,6 +1,6 @@
-import { CircleCheck, CircleAlert, CircleDashed, WifiOff, Menu } from "lucide-react";
-import { managePage } from "./navigation";
-import { useLocation, useMatch } from "react-router-dom";
+import { BookOpen, X, CircleCheck, CircleAlert, CircleDashed, WifiOff, Menu } from "lucide-react";
+import { knowledgeRouteScope, managePage } from "./navigation";
+import { Link, useLocation, useMatch } from "react-router-dom";
 import { useRelayHealth, healthLabels } from "../../context/RelayHealth";
 import { useProjectScope } from "../../context/ProjectScope";
 import { Combobox } from "../ui";
@@ -11,11 +11,20 @@ import { UserMenu } from "./UserMenu";
 export function TopBar({ openNavigation }: { openNavigation: () => void }) {
   const { projects, projectId, setProjectId, loading, error } = useProjectScope();
   const projectsPage = useMatch("/projects");
-  const management = managePage(useLocation().pathname);
+  const { pathname, search } = useLocation();
+  const management = managePage(pathname);
+  const wiki = useMatch("/knowledge/wiki");
+  const wikiScope = wiki ? knowledgeRouteScope(new URLSearchParams(search)) : undefined;
+  const showPicker = !management && !wiki;
   const health = useRelayHealth();
   const HealthIcon = { healthy: CircleCheck, degraded: CircleAlert, offline: WifiOff, checking: CircleDashed }[health];
   const projectLabel = (project: typeof projects[number]) => projects.filter((other) => other.name === project.name).length > 1
     ? `${project.name} · ${project.ownerUsername ?? `#${project.id}`}` : project.name;
+
+  const wikiProject = projects.find(project => String(project.id) === wikiScope?.projectId);
+  const wikiLabel = wikiScope?.projectId
+    ? [wikiProject ? projectLabel(wikiProject) : "Project " + wikiScope.projectId, wikiScope.environment].filter(Boolean).join(" · ")
+    : "Global Wiki";
 
   return (
     <header className="shell-topbar" data-projects={Boolean(projectsPage || management)}>
@@ -23,8 +32,13 @@ export function TopBar({ openNavigation }: { openNavigation: () => void }) {
         aria-label="Open navigation" title="Open navigation" aria-haspopup="dialog" aria-controls="shell-mobile-navigation">
         <Menu size={20} aria-hidden="true" />
       </button>
-      {!management && <ProjectPicker />}
-      {!management && !projectsPage && (projects.length >= 8 ? <div className="shell-project-field shell-project-search">
+      {wiki && <div className="flex min-w-0 items-center gap-2 text-sm font-medium" title={wikiLabel}>
+        <BookOpen className="hidden shrink-0 sm:block" size={17} aria-hidden="true"/>
+        <span className="truncate">{wikiLabel}</span>
+        {wikiScope?.projectId && <Link to="/knowledge/wiki" className="shell-icon-button shrink-0" aria-label="Open global Wiki" title="Open global Wiki"><X size={16}/></Link>}
+      </div>}
+      {showPicker && <ProjectPicker />}
+      {showPicker && !projectsPage && (projects.length >= 8 ? <div className="shell-project-field shell-project-search">
         <Combobox label="Project" value={String(projectId ?? "")}
           options={projects.map((project) => ({ value: String(project.id), label: projectLabel(project) }))}
           onChange={(value) => setProjectId(Number(value))} />

@@ -14,7 +14,7 @@ import { ModelDetails, ReindexJobs } from "./ModelLibrary";
 
 type Provider = {
   name: string; type?: string; status?: string; model?: string; id?: string; kind?: string;
-  lastCallAt?: string; reindexRequired?: boolean;
+  lastCallAt?: string | null; reindexRequired?: boolean;
 };
 interface Snapshot {
   index: { documents: number; indexedDocuments: number; facts: number; indexedFacts: number; lastRebuild?: { occurred_at?: string } };
@@ -116,7 +116,7 @@ export function SearchIndex() {
   const vectors = data.health?.vectors?.indexedRows;
   const redaction = providers.find(p => p.type === "redaction" && !p.id);
   const capabilities = providers.filter(p => !p.id || !p.kind);
-  const alerts = providers.filter(p => p.id && p.kind && (p.status !== "ready" || p.reindexRequired));
+  const alerts = providers.filter(p => p.id && p.kind && (p.status !== "ready" || p.reindexRequired || !p.lastCallAt));
   const panelTitle = {
     maintenance: "Index maintenance", capabilities: "Built-in capabilities",
     vectors: "Local vector index", facts: "Full-text search",
@@ -153,7 +153,9 @@ export function SearchIndex() {
       {alerts.map(p => {
         const purpose = engines.find(engine => engine.kind === p.kind)?.label ?? p.kind;
         const pending = p.status === "pending_reindex" || (p.reindexRequired && p.status === "ready");
-        return <IndexRow key={p.id} icon={Waypoints} tone="orange" title={purpose + " · " + (pending ? "reindex required" : (p.status ?? "unknown").replaceAll("_", " "))}
+        const issue = pending ? "reindex required" : !p.lastCallAt && p.status !== "disabled" ? "test required"
+          : (p.status ?? "unknown").replaceAll("_", " ");
+        return <IndexRow key={p.id} icon={Waypoints} tone="orange" title={purpose + " · " + issue}
           sub={[p.model, p.id].filter(Boolean).join(" · ")} note={p.lastCallAt ? "Last test " + formatDate(p.lastCallAt) : "Untested"}
           result={<span className="km-link">{pending ? "Review jobs" : "Inspect model"}</span>}
           onClick={() => pending ? setPanel("reindex") : setAlert(p.id)}/>;

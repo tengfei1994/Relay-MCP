@@ -21,8 +21,13 @@ export function KnowledgeSectionNav() {
     }
   }, [admin, storageKey, current]);
   const params = new URLSearchParams(search);
-  const home = current && (admin || !current.adminOnly) ? pathname + search : withKnowledgeScope(manageHome(admin, last), knowledgeRouteScope(params));
-  const visible = knowledgeNavigation.map(item => item.label === "Manage" ? { ...item, path: home } : item);
+  const scope = knowledgeRouteScope(params);
+  const home = current && (admin || !current.adminOnly) ? pathname + search : withKnowledgeScope(manageHome(admin, last), scope);
+  const visible = knowledgeNavigation.map(item => {
+    if (item.label === "Manage") return { ...item, path: home };
+    if (item.path === "/knowledge/wiki") return { ...item, path: withKnowledgeScope(item.path, scope) };
+    return item;
+  });
   return (
     <nav className="knowledge-section-nav" aria-label="Knowledge sections">
       <div className="knowledge-section-nav-inner">

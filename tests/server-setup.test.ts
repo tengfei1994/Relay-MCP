@@ -131,7 +131,7 @@ test("server overview and instance import respect ownership, existing settings a
   process.env.RELAY_STATE_ROOT = root;
   const { default: Fastify } = await import("fastify");
   const { db, runMigrations } = await import("../src/server/db/index.js");
-  const { projects, servers, users } = await import("../src/server/db/schema.js");
+  const { projects, servers, users, agentTokens } = await import("../src/server/db/schema.js");
   const { serverRoutes } = await import("../src/server/routes/servers.js");
   const { instanceRoutes } = await import("../src/server/routes/instances.js");
   const { projectServerRoutes } = await import("../src/server/routes/project-servers.js");
@@ -199,6 +199,14 @@ test("server overview and instance import respect ownership, existing settings a
   assert.equal((await bind(instance.revision)).statusCode, 409);
   assert.equal((await bind(revised.revision)).statusCode, 201);
   const { eq } = await import("drizzle-orm");
+  const credential = { userId: 1, serverId: 1, agentId: "agent1", name: "credential" };
+  const agentRef = async () => (await app.inject({ url: "/api/servers/1", headers })).json().server.setupRef;
+  db.insert(agentTokens).values({ ...credential, tokenId: "paired", setupRef: "pair-ref" }).run();
+  assert.equal(await agentRef(), "pair-ref");
+  db.insert(agentTokens).values({ ...credential, tokenId: "manual" }).run();
+  assert.notEqual(await agentRef(), "pair-ref");
+  db.update(agentTokens).set({ active: false }).where(eq(agentTokens.tokenId, "manual")).run();
+  assert.equal(await agentRef(), "pair-ref");
   db.insert(servers).values({ id: 3, userId: 1, name: "ssh", os: "linux", connectionMode: "ssh",
     host: "one.test", sshUser: "relay", privateKeyPath: "private", publicKey: "public" }).run();
   const sshRef = async () => (await app.inject({ url: "/api/servers/3", headers })).json().server.setupRef;

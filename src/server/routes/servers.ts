@@ -94,8 +94,9 @@ function agentStatus(server: typeof servers.$inferSelect, now: number) {
     .orderBy(desc(agentTokens.id)).all();
   const setupState = pairing ? "approved" : keys.some(key => key.pending) ? "waiting" :
     !keys.length ? "unpaired" : heartbeat === "never_seen" ? "waiting" : heartbeat;
-  // Pre-pairing clients may have an active credential without a setup reference.
-  const setupRef = pairing?.ref ?? keys.find(key => key.ref)?.ref ?? (keys.length
+  // Pending replacements keep their approval reference until their first heartbeat
+  // retires older keys. An active set with multiple credentials has its own identity.
+  const setupRef = pairing?.ref ?? keys.find(key => key.pending)?.ref ?? (keys.length === 1 ? keys[0].ref : null) ?? (keys.length
     ? "legacy-" + createHash("sha256").update(JSON.stringify([server.id, server.agentId, keys.map(key => key.id)])).digest("hex")
     : undefined);
   return { heartbeat, lastSeenAt, machine: state?.machine, setupState, pairingExpiresAt: pairing?.expiresAt,

@@ -5,7 +5,7 @@ import { api, type RelayServerSummary } from "../api/client";
 import { useAuth } from "../App";
 import { useProjectScope, type Project } from "../context/ProjectScope";
 import { candidatesFrom, errorMessage, instanceFrom, instancesFrom, runtimeLabel, type CandidateRecord, type InstanceRecord } from "../lib/instances";
-import { checkConnection, choicesForServer, databaseLabel, installationSettings, linkedEnvironments, readSetup, recordScanReview, requiresReview, savedInstanceWarning, saveSetup, scanReview, type SetupTarget } from "../lib/server-setup";
+import { checkConnection, choicesForServer, databaseLabel, installationSettings, linkedEnvironments, readSetup, recordScanReview, requiresReview, savedInstanceWarning, saveSetup, scanReview, scanSnapshot, type SetupTarget } from "../lib/server-setup";
 import { Button, Dialog, Field, Input, Select, StatusPill } from "./ui";
 import { ServerGraphic, SetupProgress } from "./SetupProgress";
 
@@ -31,7 +31,8 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   const navigate = useNavigate();
   const { user } = useAuth();
   const [priorSetup] = useState(() => user ? readSetup(user.id, server) : undefined);
-  const [pendingChecks] = useState(() => user ? scanReview(user.id, server) : []);
+  const [pendingChecks, setPendingChecks] = useState(() => user ? scanReview(user.id, server) : []);
+  const knownScan = useRef(user ? scanSnapshot(user.id, server) : null);
   const pendingReview = (item: InstanceRecord) => item.importedRef !== server.setupRef ||
     start.reviewRequired || pendingChecks === "all" || pendingChecks.includes(item.id);
   const scope = useProjectScope();
@@ -107,10 +108,29 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
     onBack?.();
   }
 
+  function rememberScan(pending: number[] | "all") {
+    if (!user) return;
+    recordScanReview(user.id, server, pending);
+    knownScan.current = scanSnapshot(user.id, server);
+  }
+
+  function reviewChanged() {
+    if (!user || !instance || scanSnapshot(user.id, server) === knownScan.current) return false;
+    const latest = scanReview(user.id, server);
+    if (latest !== "all" && !latest.includes(instance.id)) return false;
+    knownScan.current = scanSnapshot(user.id, server);
+    setPendingChecks(latest);
+    setDiscovery(undefined);
+    pick(instance);
+    setStage("choose");
+    setError("A new scan needs your attention. Review this instance again before linking.");
+    return true;
+  }
+
   async function scan(existing: InstanceRecord[], preferred?: InstanceRecord, missing = !!missingId) {
     if (scanLock.current || lock.current) return;
     scanLock.current = true;
-    if (user) recordScanReview(user.id, server, "all");
+    rememberScan("all");
     setScanning(true);
     setScanError("");
     pick(preferred);
@@ -176,9 +196,9 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
 
   useEffect(() => {
     // A refresh or an import can change the comparison after discovery finishes.
-    if (!user || !discovery || scanning || scanError) return;
+    if (!user || !discovery || scanning || scanError || scanSnapshot(user.id, server) !== knownScan.current) return;
     const unresolved = confirmed.filter(item => savedInstanceWarning(item, discovery));
-    recordScanReview(user.id, server, unresolved.map(item => item.id));
+    rememberScan(unresolved.map(item => item.id));
   }, [confirmed, discovery, scanning, scanError, user, server]);
 
   useEffect(() => {
@@ -226,6 +246,13 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
     void run(async () => {
       const expectedSetupRef = await verify(server);
       if (!mounted.current) return;
+      if (user && scanSnapshot(user.id, server) !== knownScan.current) {
+        throw new Error("Another scan changed this server. Scan again before importing.");
+      }
+      const matches = discovery?.filter(item => item.name.trim().toLowerCase() === selected.name.trim().toLowerCase());
+      const ambiguous = (matches?.length ?? 0) > 1;
+      // A lost response can leave a committed import without an ID in this tab.
+      if (ambiguous) rememberScan("all");
       const imported = instanceFrom((await api.saveInstance(server.id, { ...selected, expectedSetupRef }, true)).instance);
       if (!mounted.current) return;
       if (!imported || imported.serverId !== server.id) throw new Error("Could not confirm the imported instance. Refresh the list.");
@@ -233,8 +260,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
       pick(imported);
       // Importing one of several same-name installations can expose a conflict.
       // Keep it selected with the comparison visible until explicitly confirmed.
-      const matches = discovery?.filter(item => item.name.trim().toLowerCase() === imported.name.trim().toLowerCase());
-      if (savedInstanceWarning(imported, discovery) && (!acknowledged || (matches?.length ?? 0) > 1)) return;
+      if (savedInstanceWarning(imported, discovery) && (!acknowledged || ambiguous)) return;
       continueWith(imported);
     });
   }
@@ -244,6 +270,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
     void run(async () => {
       const expectedSetupRef = await verify(server);
       if (!mounted.current) return;
+      if (reviewChanged()) return;
       if (instance && !instance.revision) throw new Error("Refresh the instance list to verify the selected installation.");
       let target = chosen;
       if (selection === "new" && canCreate) {
@@ -255,6 +282,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
         setCreated(target);
         setProjectId(target.id);
         scope.refresh();
+        if (reviewChanged()) return;
       }
       if (!target || target.userId !== server.userId) throw new Error("Select a project owned by this server’s account.");
       try {

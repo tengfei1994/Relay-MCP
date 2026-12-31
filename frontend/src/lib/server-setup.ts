@@ -26,13 +26,18 @@ export function recordScanReview(actor: number, server: Device, pending: number[
   const key = scanKey(actor, server);
   try {
     if (!pending.length) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(pending));
+    else localStorage.setItem(key, JSON.stringify({ pending, updatedAt: Date.now() }));
   } catch { /* The active dialog still checks its own scan results. */ }
+}
+
+export function scanSnapshot(actor: number, server: Device) {
+  try { return localStorage.getItem(scanKey(actor, server)); }
+  catch { return null; }
 }
 
 export function scanReview(actor: number, server: Device): number[] | "all" {
   try {
-    const pending = JSON.parse(localStorage.getItem(scanKey(actor, server)) || "null");
+    const pending = JSON.parse(scanSnapshot(actor, server) || "null")?.pending;
     if (pending === "all") return "all";
     if (Array.isArray(pending)) return pending.filter(Number.isSafeInteger);
   } catch { /* Storage may be disabled. */ }

@@ -30,6 +30,8 @@ test("a new token suggests the unique environment of the chosen server and proje
   assert.equal(suggestedTokenEnvironment(servers, { ...scope, allowAllProjects: true }), "production");
   const legacy = [{ id: 7, links: [{ ...link, environment: "x".repeat(51) }] }];
   assert.equal(suggestedTokenEnvironment(legacy, scope), "");
+  assert.equal(suggestedTokenEnvironment(legacy, { ...scope, projectIds: [] }), "production");
+  assert.equal(suggestedTokenEnvironment(legacy, { ...scope, projectIds: [], allowAllProjects: true }), "");
 });
 
 test("a changed, replaced or offline agent cannot continue a previous setup", () => {

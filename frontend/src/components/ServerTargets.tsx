@@ -86,13 +86,13 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
     onBack?.();
   }
 
-  async function scan(existing: InstanceRecord[]) {
+  async function scan(existing: InstanceRecord[], preferred?: InstanceRecord) {
     if (scanLock.current || lock.current) return;
     scanLock.current = true;
     setScanning(true);
     setScanError("");
     setDiscovery(undefined);
-    pick(undefined);
+    pick(preferred);
     try {
       const expectedSetupRef = await verify(server);
       if (!mounted.current) return;
@@ -102,9 +102,13 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
       const found = candidatesFrom(response);
       setDiscovery(found);
       const options = choicesForServer(existing, found);
-      pick(options.find(item => !saved(item) && !requiresReview(item)) ?? options[0]);
+      pick(preferred ?? options.find(item => !saved(item) && !requiresReview(item)) ?? options[0]);
+      if (preferred && !found.some(item => item.name.trim().toLowerCase() === preferred.name.trim().toLowerCase() &&
+          item.rootPath.trim().toLowerCase() === preferred.rootPath.trim().toLowerCase())) {
+        setScanError("The saved instance was not found at its previous location. Check the path before using it.");
+      }
     } catch (reason) {
-      if (mounted.current) { setScanError(errorMessage(reason)); pick(existing[0]); }
+      if (mounted.current) { setScanError(errorMessage(reason)); pick(preferred ?? existing[0]); }
     } finally {
       scanLock.current = false;
       if (mounted.current) setScanning(false);
@@ -127,9 +131,10 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
         setInstance(previous);
         setStage("link");
       } else if (initial && start.instanceId && !previous) {
+        pick(undefined);
         setError("The selected instance is no longer available. Choose another instance or skip this step.");
       } else if (initial && start.stage === "scan") {
-        void scan(list);
+        void scan(list, previous);
       }
     } catch (reason) {
       if (mounted.current) setListError(errorMessage(reason));
@@ -241,7 +246,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
     {stage === "choose" && <div className="agent-setup-stack">
       <div className="setup-between">
         <h3>Choose an instance</h3>
-        {!reading && !listError && <Button variant="ghost" size="sm" disabled={!canScan} loading={scanning} onClick={() => void scan(confirmed)}>
+        {!reading && !listError && <Button variant="ghost" size="sm" disabled={!canScan} loading={scanning} onClick={() => void scan(confirmed, selected && saved(selected) ? selected : undefined)}>
           {!scanning && <ScanLine size={16}/>}{scanning ? "Scanning…" : discovery ? "Scan again" : "Scan instances"}
         </Button>}
       </div>

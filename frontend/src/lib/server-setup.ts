@@ -62,6 +62,7 @@ export function suggestedTokenEnvironment(
   scope: { defaultServerId: string; serverIds: string[]; defaultProjectId: string; projectIds: string[]; allowAllProjects: boolean },
 ) {
   const allowed = scope.defaultServerId ? [scope.defaultServerId] : scope.serverIds;
+  if (!scope.allowAllProjects && !scope.projectIds.length) return "production";
   const projects = scope.defaultProjectId ? [scope.defaultProjectId] : scope.allowAllProjects ? [] : scope.projectIds;
   const environments = new Map<string, string>();
   for (const server of servers) {

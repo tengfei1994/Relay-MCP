@@ -196,7 +196,9 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
       expectedSetup.current = result.setupRef;
       const resume = result.server.id === activeId ? target : undefined;
       const next: SetupTarget = {
-        stage: scan ? "scan" : "link", projectId: project?.id ?? resume?.projectId, environment: resume?.environment,
+        // A replacement connection needs fresh confirmation before using a saved instance.
+        stage: scan ? "scan" : resume?.instanceId ? "choose" : "link",
+        instanceId: resume?.instanceId, projectId: project?.id ?? resume?.projectId, environment: resume?.environment,
       };
       setTarget(next);
       if (user) saveSetup(user.id, { ...result.server, setupRef: result.setupRef }, next);
@@ -208,6 +210,13 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
       setReview(undefined);
       go("status");
     });
+  }
+
+  function closeConnection() {
+    if (user && waiting && target && server?.setupRef && server.setupRef === expectedSetup.current) {
+      saveSetup(user.id, server, { ...target, projectId: project?.id ?? target.projectId });
+    }
+    onClose(server);
   }
 
   if (step === "targets" && server && target) {
@@ -244,7 +253,7 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
   const title = step === "code" ? activeId ? "Pair agent" : "Add server" : step === "review" ? "Confirm pairing" :
     step === "manual" ? "Manual agent setup" : online ? "Agent connected" :
     waiting ? "Waiting for agent" : "Server connection";
-  return <Dialog open wide onClose={() => onClose(server)} busy={busy} dismissible={canLeave}
+  return <Dialog open wide onClose={closeConnection} busy={busy} dismissible={canLeave}
     closeOnOverlay={false} title={title} className="agent-setup">
     {!online && <SetupProgress step={0}/>}
     {step !== "status" ? <form onSubmit={submit} className="agent-setup-stack">
@@ -354,7 +363,7 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
       </button>}
       <div className="agent-setup-actions">
         {onBack && canLeave && !waiting && <Button variant="ghost" onClick={onBack}>Change server</Button>}
-        <Button disabled={!canLeave} variant={online ? "primary" : "ghost"} onClick={() => onClose(server)}>
+        <Button disabled={!canLeave} variant={online ? "primary" : "ghost"} onClick={closeConnection}>
           {online ? "Done" : waiting ? "Finish later" : "Close"}
         </Button>
         {server && !statusError && !waiting && !online && <Button onClick={() => go("code")}>Pair agent</Button>}

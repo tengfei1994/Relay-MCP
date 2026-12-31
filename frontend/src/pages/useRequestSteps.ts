@@ -16,6 +16,7 @@ export function useRequestSteps(count: number) {
     let previous = -1;
     let travel = 0;
     let reading = false;
+    let belowOffset: number | null = null;
 
     function update() {
       frame = 0;
@@ -23,10 +24,12 @@ export function useRequestSteps(count: number) {
       if (!travel) {
         const middle = window.innerHeight / 2;
         reading = top <= middle && bottom >= middle;
+        belowOffset = bottom < middle ? bottom : null;
         return;
       }
 
       reading = top <= 1 && -top <= travel + 1;
+      belowOffset = -top > travel + 1 ? bottom : null;
       const progress = Math.max(0, Math.min(1, -top / travel));
       if (progress === previous) return;
       previous = progress;
@@ -54,11 +57,17 @@ export function useRequestSteps(count: number) {
       const nextTravel = fits ? bounds.height - panel.getBoundingClientRect().height : 0;
 
       // Rotation and motion settings can add or remove the entire scroll track.
-      // Re-anchor only while reading the walkthrough, leaving other sections alone.
-      if (reading && travel !== nextTravel) {
-        const fraction = travel ? previous : (selected.current + .5) / count;
-        const top = window.scrollY + bounds.top + nextTravel * fraction;
-        window.scrollTo({ top, behavior: "instant" });
+      // Keep the current step or the position of the content below it, including
+      // in browsers that do not automatically anchor scroll during a resize.
+      if (travel !== nextTravel) {
+        if (reading) {
+          const fraction = travel ? previous : (selected.current + .5) / count;
+          const top = window.scrollY + bounds.top + nextTravel * fraction;
+          window.scrollTo({ top, behavior: "instant" });
+        } else if (belowOffset !== null) {
+          const offset = Math.min(belowOffset, window.innerHeight / 2);
+          window.scrollTo({ top: window.scrollY + bounds.bottom - offset, behavior: "instant" });
+        }
       }
       travel = nextTravel;
       if (!travel) {

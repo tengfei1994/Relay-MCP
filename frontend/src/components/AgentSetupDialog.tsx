@@ -3,7 +3,7 @@ import { ArrowRight, Download, Laptop, Plus, RefreshCw, Server, ShieldCheck } fr
 import { api, type AgentSetupState, type RelayServerSummary } from "../api/client";
 import type { Project } from "../context/ProjectScope";
 import { useAuth } from "../App";
-import { recordScanReview, saveSetup, setupEntry, type SetupTarget } from "../lib/server-setup";
+import { recordScanReview, setupEntry, setupWriter, type SetupTarget } from "../lib/server-setup";
 import { ServerGraphic, SetupProgress } from "./SetupProgress";
 import { ServerTargets } from "./ServerTargets";
 import { Button, CopyButton, Dialog, Field, Input, Select, StatusPill } from "./ui";
@@ -98,6 +98,8 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
   const [refresh, setRefresh] = useState(0);
   const lock = useRef(false);
   const expectedSetup = useRef<string | undefined>(expectedRef);
+  // Carry the same checkpoint owner from the first status response through linking.
+  const writer = useRef<ReturnType<typeof setupWriter>>();
   const alive = useRef(true);
   const activeId = server?.id ?? serverId;
   const selected = servers.find(row => String(row.id) === targetId);
@@ -132,6 +134,7 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
         if (!expectedSetup.current && (fresh.setupState === "approved" || fresh.setupState === "waiting")) {
           expectedSetup.current = fresh.setupRef;
         }
+        if (user && !writer.current) writer.current = setupWriter(user.id, fresh);
         setServer(fresh);
         setStatusError("");
         if (fresh.setupState === "online" || fresh.setupRef !== expectedSetup.current) setSecret("");
@@ -148,7 +151,7 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
     }
     void check(activeId);
     return () => { controller.abort(); window.clearTimeout(next); };
-  }, [activeId, step, refresh, target, mode, project?.userId]);
+  }, [activeId, step, refresh, target, mode, project?.userId, user?.id]);
 
   function go(next: Step) {
     setError("");
@@ -209,7 +212,8 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
       if (user) {
         const approved = { ...result.server, setupRef: result.setupRef };
         if (selected) recordScanReview(user.id, approved, "all");
-        saveSetup(user.id, approved, next);
+        writer.current = setupWriter(user.id, approved);
+        writer.current(next);
       }
       setServer({ ...result.server, setupRef: result.setupRef, connectionMode: "agent", setupState: review ? "approved" : "waiting",
         pairingExpiresAt: review?.expiresAt });
@@ -223,7 +227,7 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
 
   function closeConnection() {
     if (user && waiting && target && server?.setupRef && server.setupRef === expectedSetup.current) {
-      saveSetup(user.id, server, { ...target, projectId: project?.id ?? target.projectId });
+      writer.current?.({ ...target, projectId: project?.id ?? target.projectId });
     }
     onClose(server);
   }
@@ -241,7 +245,8 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
         </div>
       </Dialog>;
     }
-    return <ServerTargets start={target} server={server} project={project} onClose={() => onClose(server)} onBack={onBack}/>;
+    return <ServerTargets start={target} server={server} project={project} writeSetup={writer.current}
+      onClose={() => onClose(server)} onBack={onBack}/>;
   }
   if (mode === "ssh") {
     return <Dialog open wide title="SSH connection" className="agent-setup" busy={busy} onClose={() => onClose(server)}>

@@ -5,13 +5,14 @@ import { api, type RelayServerSummary } from "../api/client";
 import { useAuth } from "../App";
 import { useProjectScope, type Project } from "../context/ProjectScope";
 import { candidatesFrom, errorMessage, instanceFrom, instancesFrom, runtimeLabel, type CandidateRecord, type InstanceRecord } from "../lib/instances";
-import { checkConnection, choicesForServer, databaseLabel, installationSettings, linkedEnvironments, readSetup, recordScanReview, requiresReview, savedInstanceWarning, scanReview, scanSnapshot, setupWriter, type SetupTarget } from "../lib/server-setup";
+import { checkConnection, choicesForServer, databaseLabel, installationSettings, linkedEnvironments, readSetup, recordScanReview, requiresReview, savedInstanceWarning, scanReview, scanSnapshot, type SetupTarget } from "../lib/server-setup";
 import { Button, Dialog, Field, Input, Select, StatusPill } from "./ui";
 import { ServerGraphic, SetupProgress } from "./SetupProgress";
 
 type Props = {
   server: RelayServerSummary;
   start: SetupTarget;
+  writeSetup?: (target?: SetupTarget) => void;
   project?: Project;
   onClose: () => void;
   onBack?: () => void;
@@ -27,11 +28,10 @@ async function verify(server: RelayServerSummary) {
   return server.setupRef;
 }
 
-export function ServerTargets({ server, start, project, onClose, onBack }: Props) {
+export function ServerTargets({ server, start, project, writeSetup, onClose, onBack }: Props) {
   const navigate = useNavigate();
   const { user } = useAuth();
   const [priorSetup] = useState(() => user ? readSetup(user.id, server) : undefined);
-  const [writeSetup] = useState(() => user ? setupWriter(user.id, server) : undefined);
   const [pendingChecks, setPendingChecks] = useState(() => user ? scanReview(user.id, server) : []);
   const knownScan = useRef(user ? scanSnapshot(user.id, server) : null);
   const pendingReview = (item: InstanceRecord) => item.importedRef !== server.setupRef ||

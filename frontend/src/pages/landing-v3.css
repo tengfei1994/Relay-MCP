@@ -309,8 +309,11 @@ html:has(.relay-landing) { scroll-padding-top: 0 }
 .landing-object[data-stage="1"] { background-position: 100% 0 }
 .landing-object[data-stage="2"] { background-position: 0 100% }
 .landing-object[data-stage="3"] { background-position: 100% 100% }
-.landing-detail { min-height: 13.5em }
-.landing-detail > div { animation: landing-reveal .2s var(--ease-out) }
+/* Size the grid cell to the tallest example, even when larger fonts wrap. */
+.landing-detail { display: grid; min-height: 13.5em; overflow-wrap: anywhere }
+.landing-detail > div { grid-area: 1 / 1 }
+.landing-detail > div[aria-hidden=true] { visibility: hidden }
+.landing-detail > div[aria-hidden=false] { animation: landing-reveal .2s var(--ease-out) }
 @keyframes landing-reveal { from { transform: translateY(12px) } }
 .landing-detail p, .landing-section li p { margin-top: .5em }
 .landing-example {

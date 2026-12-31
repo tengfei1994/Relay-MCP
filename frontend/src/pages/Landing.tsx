@@ -123,12 +123,14 @@ function FlowPreview() {
           </div>
           <div className="sr-only" role="status">{manual ? detail.title : ""}</div>
           <div className="landing-detail" id="flow-detail">
-            <div key={stage}>
-              <h3>{detail.title}</h3>
-              <p>{detail.body}</p>
-              <div className="landing-example"><MessagesSquare size={18} aria-hidden="true" />{detail.example}</div>
-              <blockquote>{detail.result}</blockquote>
-            </div>
+            {stages.map((step, index) => (
+              <div key={step.label} aria-hidden={stage !== index}>
+                <h3>{step.title}</h3>
+                <p>{step.body}</p>
+                <div className="landing-example"><MessagesSquare size={18} aria-hidden="true" />{step.example}</div>
+                <blockquote>{step.result}</blockquote>
+              </div>
+            ))}
           </div>
           <a href="#start" className="landing-next">Get started<ArrowDown size={16} aria-hidden="true" /></a>
         </div>

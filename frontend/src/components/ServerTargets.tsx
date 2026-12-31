@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useReducer, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, CheckCircle2, ChevronRight, Clock3, Layers, Link2, RefreshCw, ScanLine, Server, ShieldCheck, TriangleAlert } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api, type RelayServerSummary } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { useProjectScope, type Project } from "../context/ProjectScope";
 import { candidatesFrom, errorMessage, instanceFrom, instancesFrom, runtimeLabel, type CandidateRecord, type InstanceRecord } from "../lib/instances";
-import { checkConnection, choicesForServer, databaseLabel, installationSettings, linkedEnvironments, readSetup, recordScanReview, requiresReview, savedInstanceWarning, scanReview, scanSnapshot, type SetupTarget } from "../lib/server-setup";
+import { cancelSetup, reduceSelection, checkConnection, choicesForServer, databaseLabel, installationSettings, linkedEnvironments, readSetup, recordScanReview, requiresReview, savedInstanceWarning, scanReview, scanSnapshot, type SetupTarget } from "../lib/server-setup";
 import { Button, Dialog, Field, Input, Select, StatusPill } from "./ui";
 import { ServerGraphic, SetupProgress } from "./SetupProgress";
 
@@ -59,10 +59,9 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
   const [instance, setInstance] = useState<InstanceRecord>();
   const [confirmed, setConfirmed] = useState<InstanceRecord[]>([]);
   const [discovery, setDiscovery] = useState<CandidateRecord[]>();
-  const [selected, setSelected] = useState<Choice>();
-  const [chooseAgain, setChooseAgain] = useState(!!start.chooseAgain);
-  const [missingId, setMissingId] = useState<number>();
-  const [acknowledged, setAcknowledged] = useState(false);
+  const [{ selected, chooseAgain, missingId, acknowledged }, dispatch] = useReducer(reduceSelection, {
+    chooseAgain: !!start.chooseAgain, acknowledged: false,
+  });
   const [root, setRoot] = useState("");
   const [folderOpen, setFolderOpen] = useState(false);
   const [reading, setReading] = useState(stage === "choose");
@@ -102,12 +101,7 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
     (selection === "new" && (!canCreate || duplicate || !/^[a-zA-Z0-9_-]{1,100}$/.test(newName.trim())));
 
   function pick(item?: Choice) {
-    if (item) {
-      setMissingId(undefined);
-      setChooseAgain(!saved(item));
-    }
-    setSelected(item);
-    setAcknowledged(false);
+    dispatch({ type: "pick", item });
     setError("");
   }
 
@@ -120,9 +114,7 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
 
   function changeServer() {
     // Restore the previous project selection, keeping any new findings for this server.
-    writeSetup?.(reviewRequired
-      ? { stage: "choose", ...priorSetup, reviewRequired: true }
-      : priorSetup);
+    writeSetup?.(cancelSetup(priorSetup, reviewRequired));
     onBack?.();
   }
 
@@ -166,7 +158,7 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
       const latest = preferred && current.find(item => item.id === preferred.id);
       if (preferred && !latest) {
         missing = true;
-        setMissingId(preferred.id);
+        dispatch({ type: "missing", id: preferred.id });
       }
       setConfirmed(current);
       setDiscovery(found);
@@ -201,7 +193,7 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
       const previousId = initial ? start.instanceId : missingId ?? instance?.id ?? start.instanceId;
       const previous = list.find(item => item.id === previousId);
       const missing = !!previousId && !previous;
-      setMissingId(missing ? previousId : undefined);
+      dispatch({ type: "missing", id: missing ? previousId : undefined });
       pick(missing || chooseAgain ? undefined : previous ?? (list.length === 1 ? list[0] : undefined));
       if (initial && start.stage === "link" && previous && previous.revision === start.instanceRevision &&
           !pendingReview(previous) && !savedInstanceWarning(previous)) {
@@ -271,8 +263,7 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
 
   function continueWith(item?: InstanceRecord) {
     setError("");
-    setMissingId(undefined);
-    setChooseAgain(false);
+    dispatch({ type: "continue" });
     setInstance(item);
     setStage("link");
   }
@@ -399,7 +390,7 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
           conflict && "Multiple installations share this name. Confirm the path and database for " + selected.rootPath + " before importing.",
           selected.warnings?.join(" "),
         ].filter(Boolean).join(" ") || "Relay couldn’t verify this installation."}</span>
-        <label className="agent-replace"><input type="checkbox" checked={acknowledged} onChange={e => setAcknowledged(e.target.checked)}/>I’ve reviewed the installation and database settings.</label>
+        <label className="agent-replace"><input type="checkbox" checked={acknowledged} onChange={e => dispatch({ type: "acknowledge", checked: e.target.checked })}/>I’ve reviewed the installation and database settings.</label>
       </div>}
       {notice}
       {error && <Button variant="ghost" size="sm" disabled={!canScan} onClick={() => void loadInstances(false)}><RefreshCw size={15}/>Refresh instances</Button>}

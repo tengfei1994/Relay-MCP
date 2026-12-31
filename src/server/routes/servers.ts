@@ -79,9 +79,10 @@ function agentIdInUse(userId: number, id: string, except?: number) {
 }
 
 function agentStatus(server: typeof servers.$inferSelect, now: number) {
-  if (server.connectionMode === "ssh") {
-    const endpoint = [server.id, server.userId, server.host, server.port, server.sshUser, server.publicKey];
-    return { setupRef: "ssh-" + createHash("sha256").update(JSON.stringify(endpoint)).digest("hex") };
+  if ((server.connectionMode ?? "ssh") === "ssh") {
+    const endpoint = [server.id, server.userId, server.host, server.port ?? 22, server.sshUser, server.publicKey];
+    return { connectionMode: "ssh", port: server.port ?? 22,
+      setupRef: "ssh-" + createHash("sha256").update(JSON.stringify(endpoint)).digest("hex") };
   }
   if (server.connectionMode !== "agent" || !server.agentId) return {};
   const state = getAgentStore().getAgentState(server.userId, server.agentId);
@@ -122,7 +123,7 @@ export function matchesSetup(server: typeof servers.$inferSelect, expected: stri
   const state = agentStatus(server, Date.now());
   if (!expected || state.setupRef !== expected) return false;
   if (!requireReady) return true;
-  return server.connectionMode === "ssh" ? server.status === "connected" : state.setupState === "online";
+  return (server.connectionMode ?? "ssh") === "ssh" ? server.status === "connected" : state.setupState === "online";
 }
 
 // Load the console summary in two batched queries, independent of the server count.

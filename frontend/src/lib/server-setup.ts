@@ -22,11 +22,15 @@ function scanKey(actor: number, server: Device) {
 
 // Discovery evidence outlives an individual project link. Only a completed scan
 // can narrow a server-wide warning to the saved instances that still differ.
-export function recordScanReview(actor: number, server: Device, pending: number[] | "all") {
+export function recordScanReview(actor: number, server: Device, pending: number[] | "all" | null) {
   const key = scanKey(actor, server);
   try {
-    if (!pending.length) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify({ pending, updatedAt: Date.now() }));
+    if (pending === null) localStorage.removeItem(key);
+    else {
+      // Even two clean scans may have discovered different unsaved candidates.
+      const generation = crypto.getRandomValues(new Uint32Array(4)).join("-");
+      localStorage.setItem(key, JSON.stringify({ pending, generation }));
+    }
   } catch { /* The active dialog still checks its own scan results. */ }
 }
 

@@ -310,7 +310,7 @@ export default function ServersPage() {
     await api.deleteServer(confirm.id);
     if (user && confirmServer) {
       saveSetup(user.id, confirmServer);
-      recordScanReview(user.id, confirmServer, []);
+      recordScanReview(user.id, confirmServer, null);
     }
     setServers((s) => s.filter((sv) => sv.id !== confirm.id));
     setConfirm(null);

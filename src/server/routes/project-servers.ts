@@ -99,7 +99,7 @@ export async function projectServerRoutes(app: FastifyInstance) {
       const connectionMode = body.data.connectionMode ?? server.connectionMode ?? "ssh";
       const expected = body.data.expectedSetupRef;
       if (!matchesSetup(server, expected) || (expected !== undefined &&
-          (connectionMode !== server.connectionMode || (body.data.limsInstanceId && server.os !== "windows")))) {
+          (connectionMode !== (server.connectionMode ?? "ssh") || (body.data.limsInstanceId && server.os !== "windows")))) {
         return reply.status(409).send({ error: setupChanged });
       }
       const remotePath = body.data.remotePath?.trim() ?? "";

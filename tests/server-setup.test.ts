@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { instanceFrom } from "../frontend/src/lib/instances.js";
-import { checkConnection, choicesForServer, linkedEnvironments, readSetup, recordScanReview, requiresReview, savedInstanceWarning, saveSetup, scanReview, setupEntry, suggestedTokenEnvironment } from "../frontend/src/lib/server-setup.js";
+import { checkConnection, choicesForServer, linkedEnvironments, readSetup, recordScanReview, requiresReview, savedInstanceWarning, saveSetup, scanReview, scanSnapshot, setupEntry, suggestedTokenEnvironment } from "../frontend/src/lib/server-setup.js";
 
 const candidate = {
   name: "SM_TEST", rootPath: "D:/test", runtimeKind: "dotnet", exePath: "D:/test/bin", formsPath: "D:/test/forms",
@@ -78,7 +78,7 @@ test("setup checkpoints remember IDs but neither credentials nor discovery data"
   const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   const store = new Map<string,string>();
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
-    getItem: (key: string) => store.get(key), setItem: (key: string, value: string) => store.set(key, value),
+    getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => store.set(key, value),
     removeItem: (key: string) => store.delete(key),
   }});
   try {
@@ -119,6 +119,11 @@ test("setup checkpoints remember IDs but neither credentials nor discovery data"
     assert.deepEqual(scanReview(21, device), []);
     recordScanReview(20, device, []);
     assert.deepEqual(scanReview(20, device), []);
+    const clean = scanSnapshot(20, device);
+    recordScanReview(20, device, []);
+    assert.notEqual(scanSnapshot(20, device), clean);
+    recordScanReview(20, device, null);
+    assert.equal(scanSnapshot(20, device), null);
   } finally {
     if (original) Object.defineProperty(globalThis, "localStorage", original);
     else Reflect.deleteProperty(globalThis, "localStorage");
@@ -207,11 +212,14 @@ test("server overview and instance import respect ownership, existing settings a
   assert.notEqual(await agentRef(), "pair-ref");
   db.update(agentTokens).set({ active: false }).where(eq(agentTokens.tokenId, "manual")).run();
   assert.equal(await agentRef(), "pair-ref");
-  db.insert(servers).values({ id: 3, userId: 1, name: "ssh", os: "linux", connectionMode: "ssh",
+  db.insert(servers).values({ id: 3, userId: 1, name: "ssh", os: "linux", connectionMode: null, port: null,
     host: "one.test", sshUser: "relay", privateKeyPath: "private", publicKey: "public" }).run();
   const sshRef = async () => (await app.inject({ url: "/api/servers/3", headers })).json().server.setupRef;
   const firstRef = await sshRef();
   assert.ok(firstRef);
+  const legacy = (await app.inject({ url: "/api/servers/3", headers })).json().server;
+  assert.equal(legacy.connectionMode, "ssh");
+  assert.equal(legacy.port, 22);
   assert.equal((await post("/api/servers/3/instances?createOnly=1", candidate)).statusCode, 409);
   db.update(servers).set({ os: "windows", status: "connected" }).where(eq(servers.id, 3)).run();
   const imported = await post("/api/servers/3/instances?createOnly=1", { ...candidate, expectedSetupRef: firstRef });

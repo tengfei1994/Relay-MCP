@@ -61,6 +61,7 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
   const [missingId, setMissingId] = useState<number>();
   const [acknowledged, setAcknowledged] = useState(false);
   const [root, setRoot] = useState("");
+  const [folderOpen, setFolderOpen] = useState(false);
   const [reading, setReading] = useState(stage === "choose");
   const [listError, setListError] = useState("");
   const [scanError, setScanError] = useState("");
@@ -108,7 +109,6 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
     setRoot(folder);
     if (!discovery) return;
     setDiscovery(undefined);
-    if (user) setPendingChecks(scanReview(user.id, server));
     pick(selected && saved(selected) ? selected : undefined);
   }
 
@@ -121,6 +121,7 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
   }
 
   function rememberScan(pending: number[] | "all") {
+    setPendingChecks(pending);
     if (!user) return;
     recordScanReview(user.id, server, pending);
     knownScan.current = scanSnapshot(user.id, server);
@@ -163,12 +164,17 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
       }
       setConfirmed(current);
       setDiscovery(found);
+      if (!found.length) setFolderOpen(true);
       const options = choicesForServer(current, found);
       pick(missing ? undefined : latest ??
         options.find(item => !saved(item) && !requiresReview(item) && !ambiguous(item, found)) ??
         options.find(item => saved(item) || !ambiguous(item, found)));
     } catch (reason) {
-      if (mounted.current) { setScanError(errorMessage(reason)); pick(missing ? undefined : preferred ?? existing[0]); }
+      if (mounted.current) {
+        setScanError(errorMessage(reason));
+        setFolderOpen(true);
+        pick(missing ? undefined : preferred ?? existing[0]);
+      }
     } finally {
       scanLock.current = false;
       if (mounted.current) {
@@ -219,7 +225,7 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
 
   useEffect(() => {
     // A refresh or an import can change the comparison after discovery finishes.
-    if (!user || !discovery || scanning || scanError || scanSnapshot(user.id, server) !== knownScan.current) return;
+    if (!discovery || scanning || scanError || (user && scanSnapshot(user.id, server) !== knownScan.current)) return;
     const unresolved = confirmed.filter(item => savedInstanceWarning(item, discovery));
     rememberScan(unresolved.map(item => item.id));
   }, [confirmed, discovery, scanning, scanError, user, server]);
@@ -339,7 +345,7 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
       {listError && <p role="alert">{listError} <Button variant="ghost" onClick={() => void loadInstances(initialPending.current)}>Retry</Button></p>}
       {scanning && <div className="setup-band"><div role="status"><h3>Scanning {server.name}</h3><p>Looking for SampleManager installations. This scan is read-only.</p></div><ServerGraphic/></div>}
       {scanError && <p className="setup-warning" role="alert">{scanError}</p>}
-      {canScan && <details className="setup-extra" open={scanError || discovery?.length === 0 ? true : undefined}>
+      {canScan && <details className="setup-extra" open={folderOpen} onToggle={event => setFolderOpen(event.currentTarget.open)}>
         <summary>Custom scan folder</summary>
         <Field label="Windows folder" hint="Leave blank to search default locations.">
           <Input value={root} onChange={e => changeRoot(e.target.value)} disabled={busy} placeholder="D:\SampleManager"/>

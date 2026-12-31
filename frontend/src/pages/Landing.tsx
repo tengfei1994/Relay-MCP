@@ -98,7 +98,7 @@ function NetworkScene() {
 }
 
 function FlowPreview() {
-  const { trackRef, panelRef, stage, selectStage } = useRequestSteps(stages.length);
+  const { trackRef, panelRef, stage, manual, selectStage } = useRequestSteps(stages.length);
   const detail = stages[stage];
 
   return (
@@ -121,7 +121,8 @@ function FlowPreview() {
             </svg>
             <div key={stage} className="landing-object" data-stage={stage} />
           </div>
-          <div className="landing-detail" id="flow-detail" aria-live="polite" aria-atomic="true">
+          <div className="sr-only" role="status">{manual ? detail.title : ""}</div>
+          <div className="landing-detail" id="flow-detail">
             <div key={stage}>
               <h3>{detail.title}</h3>
               <p>{detail.body}</p>

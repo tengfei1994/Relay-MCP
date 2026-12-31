@@ -193,7 +193,10 @@ html:has(.relay-landing) { scroll-padding-top: 0 }
   align-items: center;
   padding-block: clamp(44px, 7svh, 108px);
 }
-.landing-flow[data-pinned] .landing-flow-panel { position: sticky; top: 0; min-height: 100svh }
+@media (prefers-reduced-motion: no-preference) {
+  .landing-flow-panel { min-height: 100svh }
+}
+.landing-flow[data-pinned] .landing-flow-panel { position: sticky; top: 0 }
 .landing-flow[data-pinned]::after { content: ""; display: block; height: clamp(840px, 168svh, 1950px) }
 .landing-flow-grid, .landing-section {
   display: grid;

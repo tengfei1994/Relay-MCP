@@ -5,7 +5,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 export function useRequestSteps(count: number) {
   const trackRef = useRef<HTMLElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const [stage, setStage] = useState(0);
+  const [{ stage, manual }, setSelection] = useState({ stage: 0, manual: false });
 
   useLayoutEffect(() => {
     const track = trackRef.current!;
@@ -28,7 +28,7 @@ export function useRequestSteps(count: number) {
       const index = Math.min(count - 1, Math.floor(progress * count));
       if (index !== current) {
         current = index;
-        setStage(index);
+        setSelection(last => last.stage === index ? last : { stage: index, manual: false });
       }
       previous = progress;
     }
@@ -40,7 +40,9 @@ export function useRequestSteps(count: number) {
     function measure() {
       cancelAnimationFrame(frame);
       frame = 0;
-      const fits = motion.matches && panel.offsetHeight <= window.innerHeight + 1;
+      // The CSS minimum is 100svh, stable as mobile browser toolbars come and go.
+      const smallViewport = parseFloat(getComputedStyle(panel).minHeight);
+      const fits = motion.matches && panel.offsetHeight <= smallViewport + 1;
       track.toggleAttribute("data-pinned", fits);
       window.removeEventListener("scroll", schedule);
       if (fits) {
@@ -77,8 +79,8 @@ export function useRequestSteps(count: number) {
       const top = window.scrollY + bounds.top + travel * (index + .5) / count;
       window.scrollTo({ top, behavior: "instant" });
     }
-    setStage(index);
+    setSelection({ stage: index, manual: true });
   }
 
-  return { trackRef, panelRef, stage, selectStage };
+  return { trackRef, panelRef, stage, manual, selectStage };
 }

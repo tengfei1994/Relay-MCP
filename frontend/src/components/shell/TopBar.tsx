@@ -15,7 +15,7 @@ export function TopBar({ openNavigation }: { openNavigation: () => void }) {
   const management = managePage(pathname);
   const wiki = useMatch("/knowledge/wiki");
   const wikiScope = wiki ? knowledgeRouteScope(new URLSearchParams(search)) : undefined;
-  const showPicker = !management && !wiki;
+  const showPicker = !management && !wiki && pathname !== "/servers";
   const health = useRelayHealth();
   const HealthIcon = { healthy: CircleCheck, degraded: CircleAlert, offline: WifiOff, checking: CircleDashed }[health];
   const projectLabel = (project: typeof projects[number]) => projects.filter((other) => other.name === project.name).length > 1
@@ -27,7 +27,7 @@ export function TopBar({ openNavigation }: { openNavigation: () => void }) {
     : "Global Wiki";
 
   return (
-    <header className="shell-topbar" data-projects={Boolean(projectsPage || management)}>
+    <header className="shell-topbar" data-projects={Boolean(projectsPage || !showPicker)}>
       <button className="shell-icon-button shell-menu-button" type="button" onClick={openNavigation}
         aria-label="Open navigation" title="Open navigation" aria-haspopup="dialog" aria-controls="shell-mobile-navigation">
         <Menu size={20} aria-hidden="true" />

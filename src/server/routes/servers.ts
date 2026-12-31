@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { eq, and, ne, sql, gt, desc } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { agentPairings, agentTokens, servers } from "../db/schema.js";
+import { agentPairings, agentTokens, limsInstances, projects, projectServers, servers } from "../db/schema.js";
 import { z } from "zod";
 import { execFile } from "child_process";
 import { promisify } from "util";
@@ -94,6 +94,31 @@ function agentStatus(server: typeof servers.$inferSelect, now: number) {
     hasCredentials: keys.length > 0, setupRef: pairing?.ref ?? keys.find(key => key.ref)?.ref };
 }
 
+// Load the console summary in two batched queries, independent of the server count.
+function serverOverview(ownerId: number | undefined) {
+  const scope = ownerId === undefined ? undefined : eq(servers.userId, ownerId);
+  const counts = db.select({ id: servers.id, count: sql<number>`count(*)` })
+    .from(servers).innerJoin(limsInstances, and(eq(limsInstances.serverId, servers.id), eq(limsInstances.userId, servers.userId)))
+    .where(scope).groupBy(servers.id).all();
+  const rows = db.select({
+    serverId: servers.id, projectId: projects.id, projectName: projects.name,
+    environment: projectServers.environment, instanceName: limsInstances.name,
+  }).from(servers)
+    .innerJoin(projectServers, eq(servers.id, projectServers.serverId))
+    .innerJoin(projects, and(eq(projects.id, projectServers.projectId), eq(projects.userId, servers.userId)))
+    .leftJoin(limsInstances, and(eq(limsInstances.id, projectServers.limsInstanceId),
+      eq(limsInstances.serverId, servers.id), eq(limsInstances.userId, servers.userId)))
+    .where(scope).all();
+  const links = new Map<number, typeof rows>();
+  for (const row of rows) {
+    const group = links.get(row.serverId) ?? [];
+    group.push(row);
+    links.set(row.serverId, group);
+  }
+  const instances = new Map(counts.map(row => [row.id, row.count]));
+  return (id: number) => ({ instanceCount: instances.get(id) ?? 0, links: links.get(id) ?? [] });
+}
+
 export async function serverRoutes(app: FastifyInstance) {
   // List servers
   app.get(
@@ -107,9 +132,11 @@ export async function serverRoutes(app: FastifyInstance) {
         .all();
       // Don't expose private key path
       const now = Date.now();
+      const overview = (req.query as { overview?: string }).overview === "1"
+        ? serverOverview(req.user.isAdmin ? undefined : req.user.id) : undefined;
       const sanitized = result.map(row => {
         const { privateKeyPath: _path, ...server } = row;
-        return { ...server, ...agentStatus(row, now) };
+        return { ...server, ...agentStatus(row, now), ...overview?.(row.id) };
       });
       return reply.header("Cache-Control", "no-store").send({ servers: sanitized });
     }

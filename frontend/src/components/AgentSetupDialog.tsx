@@ -1,17 +1,26 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowRight, CheckCircle, Download, Laptop, RefreshCw, ShieldCheck } from "lucide-react";
+import { ArrowRight, Download, Laptop, Plus, RefreshCw, Server, ShieldCheck } from "lucide-react";
 import { api, type AgentSetupState, type RelayServerSummary } from "../api/client";
-import { useProjectScope, type Project } from "../context/ProjectScope";
-import { Button, CopyButton, Dialog, Field, Input, Select, StatusPill, useToast } from "./ui";
+import type { Project } from "../context/ProjectScope";
+import { useAuth } from "../App";
+import { saveSetup, type SetupTarget } from "../lib/server-setup";
+import { ServerGraphic, SetupProgress } from "./SetupProgress";
+import { ServerTargets } from "./ServerTargets";
+import { Button, CopyButton, Dialog, Field, Input, Select, StatusPill } from "./ui";
 import "./agent-setup.css";
 
-type Step = "code" | "review" | "manual" | "status" | "link";
+type Step = "code" | "review" | "manual" | "status" | "targets";
 const stateLabels: Record<AgentSetupState, string> = {
   approved: "Pairing approved", waiting: "Awaiting heartbeat", online: "Online", offline: "Offline", unpaired: "Not paired",
 };
 type Props = {
   serverId?: number;
   project?: Project;
+  start?: SetupTarget;
+  expectedRef?: string;
+  mode?: string;
+  onBack?: () => void;
+  onSsh?: () => void;
   onClose: (server?: RelayServerSummary) => void;
 };
 
@@ -28,9 +37,49 @@ function downloadDetails(details: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function AgentSetupDialog({ serverId, project, onClose }: Props) {
-  const { projects, projectId } = useProjectScope();
-  const toast = useToast();
+export function AgentSetupDialog(props: Props) {
+  const { project, onClose } = props;
+  const [device, setDevice] = useState<RelayServerSummary | "new">();
+  const [choices, setChoices] = useState<RelayServerSummary[]>();
+  const [attempt, setAttempt] = useState(0);
+  const [error, setError] = useState("");
+  const picking = !!project && !props.serverId && !device;
+  useEffect(() => {
+    if (!picking) return;
+    let live = true;
+    setChoices(undefined);
+    setError("");
+    api.listServers().then(result => {
+      if (live) setChoices(result.servers.filter(s => s.userId === project?.userId));
+    }).catch(reason => { if (live) setError(message(reason)); });
+    return () => { live = false; };
+  }, [picking, project?.userId, attempt]);
+
+  if (picking && project) return <Dialog open wide title="Link server" className="agent-setup" onClose={() => onClose()}>
+    <div className="agent-setup-stack">
+      <div className="setup-between"><h3>{project.name}</h3>
+        <Button onClick={() => setDevice("new")}><Plus size={16}/>Add server</Button>
+      </div>
+      {error ? <p role="alert">{error} <Button variant="ghost" onClick={() => setAttempt(n => n + 1)}>Retry</Button></p> :
+        !choices ? <p role="status">Loading servers…</p> : !choices.length ? <p>No servers yet. Pair a Windows agent to get started.</p> :
+        choices.map(item => <button key={item.id} className="setup-choice" onClick={() => setDevice(item)}>
+          <Server size={18}/><span><strong>{item.name}</strong><small>{item.connectionMode === "agent"
+            ? [item.machine || item.agentId, stateLabels[item.setupState ?? "unpaired"]].join(" · ") : "SSH · " + item.host}</small></span>
+          <span className="setup-use">{item.connectionMode === "agent" && item.setupState !== "online" ? "Connect" : "Use server"}<ArrowRight size={15}/></span>
+        </button>)}
+    </div>
+  </Dialog>;
+  const fromList = device && device !== "new" ? device : undefined;
+  return <Connection {...props} serverId={fromList?.id ?? props.serverId}
+    expectedRef={fromList?.setupRef ?? props.expectedRef} mode={fromList?.connectionMode ?? props.mode}
+    start={fromList ? { stage: "choose", projectId: project?.id } : props.start}
+    onBack={device ? () => setDevice(undefined) : undefined} />;
+}
+
+function Connection({ serverId, project, onClose, start, expectedRef, mode, onBack, onSsh }: Props) {
+  const { user } = useAuth();
+  const [target, setTarget] = useState(start);
+  const [scan, setScan] = useState(true);
   const [step, setStep] = useState<Step>(serverId ? "status" : "code");
   const [servers, setServers] = useState<RelayServerSummary[]>([]);
   const [server, setServer] = useState<RelayServerSummary>();
@@ -41,20 +90,16 @@ export function AgentSetupDialog({ serverId, project, onClose }: Props) {
   const [replace, setReplace] = useState(false);
   const [secret, setSecret] = useState("");
   const [stored, setStored] = useState(false);
-  const [linkProject, setLinkProject] = useState("");
-  const [environment, setEnvironment] = useState("production");
-  const [path, setPath] = useState("");
   const [error, setError] = useState("");
   const [statusError, setStatusError] = useState("");
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const lock = useRef(false);
-  const expectedSetup = useRef<string>();
+  const expectedSetup = useRef<string | undefined>(expectedRef);
   const alive = useRef(true);
   const activeId = server?.id ?? serverId;
   const selected = servers.find(row => String(row.id) === targetId);
   const needsConfirmation = !!(selected?.hasCredentials || selected?.setupState === "approved");
-  const availableProjects = projects.filter(item => !item.userId || item.userId === server?.userId);
   const interrupted = !!expectedSetup.current && expectedSetup.current !== server?.setupRef;
   const online = !statusError && !interrupted && server?.setupState === "online";
   const waiting = !statusError && !interrupted && (server?.setupState === "waiting" || server?.setupState === "approved");
@@ -75,7 +120,9 @@ export function AgentSetupDialog({ serverId, project, onClose }: Props) {
       try {
         const { server: fresh } = await api.getServer(id, controller.signal);
         if (controller.signal.aborted) return;
-        if (fresh.connectionMode !== "agent") throw new Error("This server is no longer configured for an agent.");
+        if (fresh.id !== id || (project && fresh.userId !== project.userId) || fresh.connectionMode !== (mode ?? "agent")) {
+          throw new Error("The server connection changed. Close setup and select the server again.");
+        }
         // A previous agent may still be online if the pairing was cancelled.
         // Only this setup's credential may complete the current dialog.
         if (!expectedSetup.current && (fresh.setupState === "approved" || fresh.setupState === "waiting")) {
@@ -84,6 +131,11 @@ export function AgentSetupDialog({ serverId, project, onClose }: Props) {
         setServer(fresh);
         setStatusError("");
         if (fresh.setupState === "online" || fresh.setupRef !== expectedSetup.current) setSecret("");
+        if (target && (!expectedSetup.current || fresh.setupRef === expectedSetup.current) &&
+            (fresh.connectionMode === "ssh" || fresh.setupState === "online")) {
+          setStep("targets");
+          return;
+        }
       } catch (reason) {
         if (!controller.signal.aborted) setStatusError(message(reason));
       }
@@ -91,7 +143,7 @@ export function AgentSetupDialog({ serverId, project, onClose }: Props) {
     }
     void check(activeId);
     return () => { controller.abort(); window.clearTimeout(next); };
-  }, [activeId, step, refresh]);
+  }, [activeId, step, refresh, target, mode, project?.userId]);
 
   function go(next: Step) {
     setError("");
@@ -131,12 +183,6 @@ export function AgentSetupDialog({ serverId, project, onClose }: Props) {
     event.preventDefault();
     if (step === "code") { chooseTarget(false); return; }
     void run(async () => {
-      if (step === "link" && server) {
-        await api.linkServer(Number(linkProject), server.id, path.trim(), environment.trim(), "agent");
-        toast.success("Server linked");
-        onClose(server);
-        return;
-      }
       const input = {
         ...(selected ? { serverId: selected.id } : { name: name.trim() }),
         projectId: project?.id, replace,
@@ -146,6 +192,9 @@ export function AgentSetupDialog({ serverId, project, onClose }: Props) {
         : await api.setupManualAgent(input);
       if (!alive.current) return;
       expectedSetup.current = result.setupRef;
+      const next: SetupTarget = { stage: scan ? "scan" : "link", projectId: project?.id };
+      setTarget(next);
+      if (user) saveSetup(user.id, { ...result.server, setupRef: result.setupRef }, next);
       setServer({ ...result.server, setupRef: result.setupRef, connectionMode: "agent", setupState: review ? "approved" : "waiting",
         pairingExpiresAt: review?.expiresAt });
       setSecret("token" in result ? result.token : "");
@@ -156,40 +205,53 @@ export function AgentSetupDialog({ serverId, project, onClose }: Props) {
     });
   }
 
-  function openLink() {
-    setLinkProject(String(availableProjects.find(p => p.id === projectId)?.id ?? availableProjects[0]?.id ?? ""));
-    go("link");
+  if (step === "targets" && server && target) {
+    return <ServerTargets start={target} server={server} project={project} onClose={() => onClose(server)} onBack={onBack}/>;
   }
-
-  const title = step === "code" ? "Pair Windows agent" : step === "review" ? "Confirm pairing" :
-    step === "manual" ? "Manual agent setup" : step === "link" ? "Link to project" :
-    online ? "Agent connected" : waiting ? "Waiting for agent" : "Agent connection";
-  const description = step === "code" ? "Open Relay Agent as administrator on the Windows server and select Get pairing code." :
-    step === "manual" ? "For clients without pairing. The connection details will be shown once." :
-    step === "review" ? "Confirm the computer name matches the Windows server you control." : undefined;
-
-  return <Dialog open onClose={() => onClose(server)} busy={busy} dismissible={canLeave}
-    closeOnOverlay={false} title={title} description={description} className="agent-setup">
+  const title = step === "code" ? activeId ? "Pair agent" : "Add server" : step === "review" ? "Confirm pairing" :
+    step === "manual" ? "Manual agent setup" : online ? "Agent connected" :
+    waiting ? "Waiting for agent" : "Server connection";
+  return <Dialog open wide onClose={() => onClose(server)} busy={busy} dismissible={canLeave}
+    closeOnOverlay={false} title={title} className="agent-setup">
+    {!online && <SetupProgress step={0}/>}
     {step !== "status" ? <form onSubmit={submit} className="agent-setup-stack">
       {project && <div className="agent-setup-context">Project · {project.name}</div>}
       {step === "code" && <>
         {server && <strong>Connecting to {server.name}</strong>}
-        <div className="agent-endpoint">
-          <div><span>Relay URL</span><code>{relayUrl}</code></div>
-          <CopyButton value={relayUrl} label="Copy URL" />
+        <div className="setup-band">
+          <div>
+            <h3>Relay Agent for Windows</h3>
+            <p>Run the client as administrator on the new server.</p>
+            <div className="setup-url"><code>{relayUrl}</code><CopyButton value={relayUrl} label="Copy URL" /></div>
+            <a href="https://github.com/tengfei1994/Relay-MCP/releases/latest" target="_blank" rel="noopener noreferrer"
+              className="ui-button ui-button-ghost"><Download size={15}/>Get Windows client</a>
+          </div>
+          <ServerGraphic/>
         </div>
-        <Field label="Pairing code" required hint="Use the one-time code shown on the Windows agent. Valid for 10 minutes.">
-          <Input className="agent-code" required data-initial-focus placeholder="XXXX-XXXX" value={code} maxLength={9}
-            autoComplete="off" spellCheck={false} onChange={event => {
-              const value = event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
-              setCode(value.length > 4 ? value.slice(0, 4) + "-" + value.slice(4) : value);
-              setError("");
-            }} />
-        </Field>
+        <details className="setup-extra"><summary>Installation guide</summary>
+          <ol><li>Save RelayAgent.Client.exe (v1.1.0 or later) in a permanent folder on the server.</li>
+            <li>Run as administrator. In Connection, enter the Relay URL above.</li>
+            <li>Select Get pairing code and keep the client open until the service connects.</li></ol>
+        </details>
+        <div className="setup-code">
+          <div className="setup-between"><label htmlFor="setup-code">Pairing code</label><small>Valid for 10 minutes</small></div>
+          <p id="setup-code-help">In Relay Agent, select Connection → Get pairing code.</p>
+          <div className="setup-code-field">
+            <span aria-hidden="true">{Array.from({ length: 9 }, (_, index) => <i key={index}/>)}</span>
+            <input id="setup-code" aria-describedby="setup-code-help" className="agent-code" required data-initial-focus
+              placeholder="XXXX-XXXX" value={code} maxLength={9} autoCapitalize="characters"
+              autoComplete="off" spellCheck={false} onChange={event => {
+                const value = event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
+                setCode(value.length > 4 ? value.slice(0, 4) + "-" + value.slice(4) : value);
+                setError("");
+              }}/>
+          </div>
+        </div>
       </>}
       {(step === "manual" || step === "review") && <>
+        {step === "manual" && <p className="setup-note">For clients without pairing. Connection details are shown only once.</p>}
         {review && <div className="agent-endpoint"><Laptop size={20} aria-hidden="true" />
-          <div><strong>{review.machine}</strong><span>Windows · Code expires {new Date(review.expiresAt).toLocaleTimeString()}</span></div>
+          <div><span>Confirm the machine name before allowing this account to run tasks.</span><strong>{review.machine}</strong><span>Windows · Code expires {new Date(review.expiresAt).toLocaleTimeString()}</span></div>
         </div>}
         {activeId ? <div>Server · <strong>{selected?.name}</strong></div> : !servers.length ? null :
           <Field label="Server"><Select value={targetId} onChange={e => { setTargetId(e.target.value); setReplace(false); }}>
@@ -203,25 +265,23 @@ export function AgentSetupDialog({ serverId, project, onClose }: Props) {
         {needsConfirmation && <label className="agent-replace"><input type="checkbox" checked={replace} required onChange={e => setReplace(e.target.checked)} />
           <span>Replace this connection. Pending setup will be cancelled now. Active credentials will be retired when the new agent checks in.</span>
         </label>}
+        <label className="agent-replace"><input type="checkbox" checked={scan} disabled={busy} onChange={e => setScan(e.target.checked)}/>
+          <span><strong>Scan for SampleManager when online</strong><br/>Read-only discovery. You choose what to import.</span>
+        </label>
       </>}
-      {step === "link" && <>
-        <div className="agent-endpoint"><CheckCircle size={18} /><strong>{server?.name}</strong></div>
-        <Field label="Project" required><Select required value={linkProject} onChange={e => setLinkProject(e.target.value)}>
-          {availableProjects.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
-        </Select></Field>
-        <Field label="Environment" required><Input required value={environment} onChange={e => setEnvironment(e.target.value)} /></Field>
-        <Field label="Remote path"><Input value={path} onChange={e => setPath(e.target.value)} placeholder="Optional for agent mode" /></Field>
-      </>}
+      {step === "code" && <p className="setup-note"><ShieldCheck size={16}/>Pairing creates the Agent Token automatically.</p>}
       {error && <div role="alert" className="text-sm text-coral">{error}</div>}
-      <div className="agent-setup-actions">
+      <div className={step === "code" && (onBack || onSsh && !activeId) ? "agent-setup-actions setup-connect-actions" : "agent-setup-actions"}>
         {step === "code" ? <>
+          {onBack && <Button variant="ghost" type="button" disabled={busy} onClick={onBack}>Back</Button>}
           <Button variant="ghost" type="button" disabled={busy} onClick={() => chooseTarget(true)}>Manual setup</Button>
-          <Button type="submit" loading={busy} disabled={code.length !== 9}>Review agent <ArrowRight size={15} /></Button>
+          {onSsh && !activeId && <Button variant="ghost" type="button" disabled={busy} onClick={onSsh}>Use SSH</Button>}
+          <Button type="submit" loading={busy} disabled={code.length !== 9}>Review server <ArrowRight size={15} /></Button>
         </> : <>
-          <Button variant="ghost" type="button" disabled={busy} onClick={() => go(step === "link" ? "status" : "code")}>Back</Button>
-          <Button type="submit" loading={busy} disabled={step === "link" ? !linkProject || !environment.trim() :
+          <Button variant="ghost" type="button" disabled={busy} onClick={() => go("code")}>Back</Button>
+          <Button type="submit" loading={busy} disabled={
             (!selected && !name.trim()) || (needsConfirmation && !replace)}>
-            {step === "link" ? "Link server" : step === "manual" ? "Generate connection details" : "Approve & connect"}
+            {step === "manual" ? "Generate connection details" : scan ? "Approve & scan" : "Approve & connect"}
           </Button>
         </>}
       </div>
@@ -260,9 +320,9 @@ export function AgentSetupDialog({ serverId, project, onClose }: Props) {
         <ShieldCheck size={15} />{waiting ? "Restart setup" : "Replace credentials"}
       </button>}
       <div className="agent-setup-actions">
-        {online && !project && availableProjects.length > 0 && <Button variant="ghost" onClick={openLink}>Link to project</Button>}
+        {onBack && canLeave && !waiting && <Button variant="ghost" onClick={onBack}>Change server</Button>}
         <Button disabled={!canLeave} variant={online ? "primary" : "ghost"} onClick={() => onClose(server)}>
-          {online ? project ? "Continue to project" : "Done" : waiting ? "Finish later" : "Close"}
+          {online ? "Done" : waiting ? "Finish later" : "Close"}
         </Button>
         {server && !statusError && !waiting && !online && <Button onClick={() => go("code")}>Pair agent</Button>}
       </div>

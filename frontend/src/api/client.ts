@@ -54,7 +54,14 @@ export interface RelayJobLog {
 const BASE = "/api";
 
 export type AgentSetupState = "unpaired" | "approved" | "waiting" | "online" | "offline";
+export type ServerLinkSummary = { projectId: number; projectName: string; environment: string | null; instanceName: string | null };
 export interface RelayServerSummary {
+  os?: string;
+  host?: string;
+  port?: number;
+  sshUser?: string;
+  instanceCount?: number;
+  links?: ServerLinkSummary[];
   id: number;
   userId: number;
   name: string;
@@ -408,8 +415,8 @@ export const api = {
     request<{ ok: boolean }>("DELETE", `/projects/${projectId}/servers/${linkId}`),
 
   // Servers
-  listServers: () =>
-    request<{ servers: RelayServerSummary[] }>("GET", "/servers"),
+  listServers: (overview = false) =>
+    request<{ servers: RelayServerSummary[] }>("GET", overview ? "/servers?overview=1" : "/servers"),
   getServer: (id: number, signal?: AbortSignal) =>
     request<{ server: RelayServerSummary }>("GET", "/servers/" + id, undefined, undefined, { signal }),
   reviewAgent: (code: string) =>
@@ -440,8 +447,8 @@ export const api = {
     request<{ serverId: number; scannedAt: string; readOnly: boolean; instances: unknown[] }>(
       "POST", `/servers/${serverId}/instances/discover`, { rootHints }
     ),
-  saveInstance: (serverId: number, instance: Record<string, unknown>) =>
-    request<{ instance: unknown }>("POST", `/servers/${serverId}/instances`, instance),
+  saveInstance: (serverId: number, instance: Record<string, unknown>, createOnly = false) =>
+    request<{ instance: unknown }>("POST", `/servers/${serverId}/instances${createOnly ? "?createOnly=1" : ""}`, instance),
   updateInstance: (id: number, instance: Record<string, unknown>) =>
     request<{ instance: unknown }>("PUT", `/instances/${id}`, instance),
   deleteInstance: (id: number) =>

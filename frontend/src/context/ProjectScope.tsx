@@ -77,7 +77,7 @@ export function ProjectScopeProvider({ children }: { children: ReactNode }) {
   const projectId = projects.some((project) => project.id === requestedId) ? requestedId : storedId;
 
   useEffect(() => {
-    if (!inProjects || !projectId) return;
+    if (!inProjects || !projectId || loading) return;
     if (requestedId !== projectId) {
       const next = new URLSearchParams(location.search);
       next.set("project", String(projectId));
@@ -90,7 +90,7 @@ export function ProjectScopeProvider({ children }: { children: ReactNode }) {
       setProjectIdState(projectId);
       localStorage.setItem("knowledge.projectId", String(projectId));
     }
-  }, [inProjects, projectId, requestedId, storedId, location.pathname, location.search, navigate]);
+  }, [inProjects, loading, projectId, requestedId, storedId, location.pathname, location.search, navigate]);
 
   const setProjectId = (nextId: number) => {
     if (!projects.some((project) => project.id === nextId) || nextId === projectId) return;
@@ -98,7 +98,7 @@ export function ProjectScopeProvider({ children }: { children: ReactNode }) {
       navigate("/projects?project=" + nextId);
       return;
     }
-    if (location.pathname === "/jobs") {
+    if (location.pathname === "/activity") {
       const query = new URLSearchParams(location.search);
       if (query.has("job")) {
         query.delete("job");

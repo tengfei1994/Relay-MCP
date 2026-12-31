@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { legacyActivityJobs, returnPath } from "../frontend/src/lib/consoleRoute.js";
+import { activityView, legacyConsolePath, returnPath } from "../frontend/src/lib/consoleRoute.js";
 import { applyDocumentQuery, readDocumentQuery } from "../frontend/src/knowledge/document-filters.js";
 import { jobTimeline, sameJobProject } from "../frontend/src/lib/job-timeline.js";
 
@@ -12,14 +12,16 @@ test("login restores only local console paths with their query and fragment", ()
   }
 });
 
-test("Activity keeps session history while old job bookmarks open Jobs", () => {
-  assert.equal(legacyActivityJobs(""), undefined);
-  assert.equal(legacyActivityJobs("?view=history"), undefined);
-  assert.equal(legacyActivityJobs("?view=history&status=completed"), undefined);
-  assert.equal(legacyActivityJobs("?view=jobs"), "/jobs");
-  assert.equal(legacyActivityJobs("?job=123"), "/jobs?job=123");
-  assert.equal(legacyActivityJobs("?status=failed&sort=oldest"), "/jobs?status=failed&sort=oldest");
-  assert.equal(legacyActivityJobs("?view=jobs&q=run%2B1&job=a%2Fb"), "/jobs?q=run%2B1&job=a%2Fb");
+test("one Activity entry keeps old session views, filters and job bookmarks", () => {
+  assert.equal(activityView(""), "jobs");
+  assert.equal(activityView("?view=history&status=completed"), "sessions");
+  assert.equal(activityView("?view=sessions"), "sessions");
+  assert.equal(activityView("?view=jobs"), "jobs");
+  assert.equal(activityView("?view=sessions&job=123"), "jobs");
+  assert.equal(legacyConsolePath("jobs", "?job=a%2Fb&q=run%2B1&status=failed&sort=oldest", "#log"),
+    "/activity?job=a%2Fb&q=run%2B1&status=failed&sort=oldest#log");
+  assert.equal(legacyConsolePath("instances", "", ""), "/servers?expand=windows");
+  assert.equal(legacyConsolePath("instances", "?serverId=42", ""), "/servers?serverId=42&expand=42");
 });
 
 test("document list keeps the scope and resets pagination on a new search", () => {

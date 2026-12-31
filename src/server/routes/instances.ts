@@ -200,6 +200,9 @@ export async function instanceRoutes(app: FastifyInstance) {
     if (!server) return reply.status(404).send({ error: "Server not found" });
     const existing = db.select().from(limsInstances)
       .where(and(eq(limsInstances.serverId, server.id), eq(limsInstances.name, body.data.name.trim()))).get();
+    if (existing && (req.query as { createOnly?: string }).createOnly === "1") {
+      return reply.status(409).send({ error: "This instance has already been imported. Refresh the list to use it." });
+    }
     const values = valuesForInstance(server.userId, server.id, body.data);
     const row = existing
       ? db.update(limsInstances).set(values).where(eq(limsInstances.id, existing.id)).returning().get()

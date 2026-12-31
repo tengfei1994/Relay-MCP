@@ -1,0 +1,331 @@
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, CheckCircle2, ChevronRight, Clock3, Layers, Link2, RefreshCw, ScanLine, Server, ShieldCheck, TriangleAlert } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { api, type RelayServerSummary } from "../api/client";
+import { useAuth } from "../App";
+import { useProjectScope, type Project } from "../context/ProjectScope";
+import { candidatesFrom, errorMessage, instanceFrom, instancesFrom, runtimeLabel, type CandidateRecord, type InstanceRecord } from "../lib/instances";
+import { checkConnection, choicesForServer, linkedEnvironments, readSetup, requiresReview, saveSetup, type SetupTarget } from "../lib/server-setup";
+import { Button, Dialog, Field, Input, Select, StatusPill } from "./ui";
+import { ServerGraphic, SetupProgress } from "./SetupProgress";
+
+type Props = {
+  server: RelayServerSummary;
+  start: SetupTarget;
+  project?: Project;
+  onClose: () => void;
+  onBack?: () => void;
+};
+type Choice = InstanceRecord | CandidateRecord;
+const saved = (value: Choice): value is InstanceRecord => "id" in value;
+const environments = ["test", "validation", "production"];
+
+async function verify(server: RelayServerSummary) {
+  checkConnection(server, (await api.getServer(server.id)).server);
+}
+
+export function ServerTargets({ server, start, project, onClose, onBack }: Props) {
+  const navigate = useNavigate();
+  const { user } = useAuth();
+  const [priorSetup] = useState(() => user && onBack ? readSetup(user.id, server) : undefined);
+  const scope = useProjectScope();
+  const windows = server.os === "windows";
+  const agent = server.connectionMode === "agent";
+  const canCreate = user?.id === server.userId && !project;
+  const available = scope.projects.filter(item => item.userId === server.userId);
+  const [created, setCreated] = useState<Project>();
+  if (created && !available.some(item => item.id === created.id)) available.push(created);
+  const [projectId, setProjectId] = useState<number | "new" | undefined>(project?.id ?? start.projectId);
+  const preferred = available.find(item => item.id === scope.projectId) ?? available[0];
+  const selection = projectId ?? preferred?.id ?? (canCreate ? "new" : undefined);
+  const chosen = available.find(item => item.id === selection);
+  const [newName, setNewName] = useState("");
+  const [environment, setEnvironment] = useState(start.environment ?? "test");
+  const [path, setPath] = useState("");
+  const [stage, setStage] = useState<"choose" | "link" | "done">(
+    !windows || (start.stage === "link" && !start.instanceId) ? "link" : "choose");
+  const [instance, setInstance] = useState<InstanceRecord>();
+  const [confirmed, setConfirmed] = useState<InstanceRecord[]>([]);
+  const [discovery, setDiscovery] = useState<CandidateRecord[]>();
+  const [selected, setSelected] = useState<Choice>();
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [root, setRoot] = useState("");
+  const [reading, setReading] = useState(stage === "choose");
+  const [listError, setListError] = useState("");
+  const [scanError, setScanError] = useState("");
+  const [scanning, setScanning] = useState(false);
+  const [conflicts, setConflicts] = useState<{ id: number; rows: Map<string, string> }>();
+  const [attempt, setAttempt] = useState(0);
+  const [conflictError, setConflictError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState<Project>();
+  const mounted = useRef(false);
+  const lock = useRef(false);
+  const scanLock = useRef(false);
+  const choices = choicesForServer(confirmed, discovery ?? []);
+  const review = selected && !saved(selected) && requiresReview(selected);
+  const occupied = conflicts?.id === selection ? conflicts?.rows.get(environment.trim()) : undefined;
+  const checking = selection !== "new" && (!chosen || conflicts?.id !== selection);
+  const duplicate = selection === "new" && available.some(p => p.name === newName.trim());
+  const invalid = checking || !environment.trim() || (!agent && !path.trim()) || !!occupied ||
+    (selection === "new" && (!canCreate || duplicate || !/^[a-zA-Z0-9_-]{1,100}$/.test(newName.trim())));
+
+  function pick(item?: Choice) {
+    setSelected(item);
+    setAcknowledged(false);
+    setError("");
+  }
+
+  function changeServer() {
+    // Going back to the picker abandons this choice, unlike Finish later.
+    if (user) saveSetup(user.id, server, priorSetup);
+    onBack?.();
+  }
+
+  async function scan(existing: InstanceRecord[]) {
+    if (scanLock.current || lock.current) return;
+    scanLock.current = true;
+    setScanning(true);
+    setScanError("");
+    setDiscovery(undefined);
+    pick(undefined);
+    try {
+      await verify(server);
+      if (!mounted.current) return;
+      const response = await api.discoverInstances(server.id, root.trim() ? [root.trim()] : []);
+      if (!mounted.current) return;
+      if (response.serverId !== server.id) throw new Error("The scan returned a different server.");
+      const found = candidatesFrom(response);
+      setDiscovery(found);
+      const options = choicesForServer(existing, found);
+      pick(options.find(item => !saved(item) && !requiresReview(item)) ?? options[0]);
+    } catch (reason) {
+      if (mounted.current) { setScanError(errorMessage(reason)); pick(existing[0]); }
+    } finally {
+      scanLock.current = false;
+      if (mounted.current) setScanning(false);
+    }
+  }
+
+  async function loadInstances(initial: boolean) {
+    setReading(true);
+    setListError("");
+    setError("");
+    setDiscovery(undefined);
+    try {
+      const list = instancesFrom(await api.listInstances(server.id)).filter(item => item.serverId === server.id);
+      if (!mounted.current) return;
+      setConfirmed(list);
+      const previous = list.find(item => item.id === start.instanceId);
+      pick(previous ?? list[0]);
+      if (initial && start.stage === "link" && previous) {
+        setInstance(previous);
+        setStage("link");
+      } else if (initial && start.instanceId && !previous) {
+        setError("The selected instance is no longer available. Choose another instance or skip this step.");
+      } else if (initial && start.stage === "scan") {
+        void scan(list);
+      }
+    } catch (reason) {
+      if (mounted.current) setListError(errorMessage(reason));
+    } finally {
+      if (mounted.current) setReading(false);
+    }
+  }
+
+  useEffect(() => {
+    mounted.current = true;
+    // Schedule once, including under React StrictMode. A status refresh must never start another scan.
+    const timer = windows && stage === "choose" ? window.setTimeout(() => void loadInstances(true), 0) : undefined;
+    return () => { mounted.current = false; window.clearTimeout(timer); };
+  }, []);
+
+  useEffect(() => {
+    if (!user || reading || stage === "done" || result) return;
+    saveSetup(user.id, server, {
+      stage: stage === "choose" && !root.trim() && (scanning || selected && !saved(selected)) ? "scan" : stage,
+      projectId: typeof selection === "number" ? selection : undefined,
+      instanceId: stage === "link" ? instance?.id : selected && saved(selected) ? selected.id : undefined,
+      environment,
+    });
+  }, [stage, scanning, reading, instance, selected, selection, environment, user, server, result, root]);
+
+  useEffect(() => {
+    if (stage !== "link" || typeof selection !== "number") return;
+    let active = true;
+    setConflicts(undefined);
+    setConflictError("");
+    api.listProjectServers(selection)
+      .then(data => { if (active) setConflicts({ id: selection, rows: linkedEnvironments(data.servers) }); })
+      .catch(reason => { if (active) setConflictError(errorMessage(reason)); });
+    return () => { active = false; };
+  }, [selection, stage, attempt]);
+
+  async function run(work: () => Promise<void>) {
+    if (lock.current) return;
+    lock.current = true;
+    setError(""); setBusy(true);
+    try { await work(); }
+    catch (reason) { if (mounted.current) setError(errorMessage(reason)); }
+    finally { lock.current = false; if (mounted.current) setBusy(false); }
+  }
+
+  function continueWith(item?: InstanceRecord) {
+    setError("");
+    setInstance(item);
+    setStage("link");
+  }
+
+  function useSelection() {
+    if (!selected || !choices.includes(selected) || (review && !acknowledged)) return;
+    if (saved(selected)) { continueWith(selected); return; }
+    void run(async () => {
+      await verify(server);
+      if (!mounted.current) return;
+      const imported = instanceFrom((await api.saveInstance(server.id, selected, true)).instance);
+      if (!mounted.current) return;
+      if (!imported || imported.serverId !== server.id) throw new Error("Could not confirm the imported instance. Refresh the list.");
+      setConfirmed(items => [...items, imported]);
+      pick(imported);
+      continueWith(imported);
+    });
+  }
+
+  function link() {
+    if (invalid || scope.loading || scope.error) return;
+    void run(async () => {
+      await verify(server);
+      if (!mounted.current) return;
+      let target = chosen;
+      if (selection === "new" && canCreate) {
+        const { project: fresh } = await api.createProject(newName.trim());
+        if (!mounted.current) return;
+        if (!fresh || typeof fresh !== "object" || !("id" in fresh) || typeof fresh.id !== "number" ||
+          !("userId" in fresh) || fresh.userId !== server.userId) throw new Error("Could not confirm the new project.");
+        target = { id: fresh.id, userId: server.userId, name: newName.trim() };
+        setCreated(target);
+        setProjectId(target.id);
+        scope.refresh();
+      }
+      if (!target || target.userId !== server.userId) throw new Error("Select a project owned by this server’s account.");
+      try {
+        await api.linkServer(target.id, server.id, path.trim(), environment.trim(), agent ? "agent" : "ssh", instance?.id);
+      } catch (reason) {
+        if (mounted.current) setAttempt(n => n + 1);
+        throw reason;
+      }
+      if (user) saveSetup(user.id, server);
+      if (mounted.current) { setResult(target); setStage("done"); }
+    });
+  }
+
+  const notice = error && <p className="setup-warning" role="alert">{error}</p>;
+  const later = <Button type="button" variant="ghost" disabled={busy} onClick={onClose}><Clock3 size={15}/>Finish later</Button>;
+  const canScan = !busy && !reading && !scanning && !listError;
+  return <Dialog open wide busy={busy} className="agent-setup" closeOnOverlay={false} onClose={onClose}
+    title={stage === "done" ? "Setup complete" : "Server setup"}>
+    <SetupProgress step={stage === "done" ? 3 : stage === "link" ? 2 : 1} skip={!instance}/>
+    <div className="setup-context">
+      <Server size={16}/><strong>{server.name}</strong>
+      {agent ? <StatusPill status="Online" tone="ok" /> : <StatusPill status="SSH" />}
+      {stage !== "choose" ? <><ChevronRight size={15}/><Layers size={16}/><span>{instance?.name ?? "Server only"}</span></> :
+        project && <><ChevronRight size={15}/>{project.name}</>}
+    </div>
+    {stage === "choose" && <div className="agent-setup-stack">
+      <div className="setup-between">
+        <h3>Choose an instance</h3>
+        {!reading && !listError && <Button variant="ghost" size="sm" disabled={!canScan} loading={scanning} onClick={() => void scan(confirmed)}>
+          {!scanning && <ScanLine size={16}/>}{scanning ? "Scanning…" : discovery ? "Scan again" : "Scan instances"}
+        </Button>}
+      </div>
+      {reading && <p role="status">Loading saved instances…</p>}
+      {listError && <p role="alert">{listError} <Button variant="ghost" onClick={() => void loadInstances(false)}>Retry</Button></p>}
+      {scanning && <div className="setup-band"><div role="status"><h3>Scanning {server.name}</h3><p>Looking for SampleManager installations. This scan is read-only.</p></div><ServerGraphic/></div>}
+      {scanError && <p className="setup-warning" role="alert">{scanError}</p>}
+      {canScan && <details className="setup-extra" open={scanError || discovery?.length === 0 ? true : undefined}>
+        <summary>Custom scan folder</summary>
+        <Field label="Windows folder" hint="Leave blank to search default locations.">
+          <Input value={root} onChange={e => setRoot(e.target.value)} placeholder="D:\SampleManager"/>
+        </Field>
+      </details>}
+      {canScan && discovery?.length === 0 && <p role="status">No installations found. Check the folder and try again or continue without an instance.</p>}
+      {canScan && discovery && choices.length < confirmed.length + discovery.length &&
+        <p className="setup-note">Already imported instances keep their saved settings.</p>}
+      {canScan && !choices.length && !discovery && !scanError && <p className="text-sm text-muted">Scan this Windows server for SampleManager or link the server without an instance.</p>}
+      {!reading && !scanning && !listError && choices.map((item, index) => <label className="setup-choice" key={saved(item) ? "saved-" + item.id : "new-" + index}>
+        <input type="radio" name="instance" checked={item === selected} onChange={() => pick(item)} disabled={busy}/>
+        <span><strong>{item.name}</strong> · {item.version || runtimeLabel(item.runtimeKind)}
+          <small>{item.rootPath}</small><small>Database · {item.databaseName || "Not detected"}</small>
+        </span>
+        <StatusPill status={saved(item) ? "Imported" : requiresReview(item) ? "Review" : item.databaseProbe?.status === "verified" ? "Verified" : "Detected"}
+          tone={saved(item) ? "neutral" : requiresReview(item) ? "warn" : "ok"}/>
+      </label>)}
+      {selected && !saved(selected) && <details className="setup-extra"><summary>Discovery details</summary>
+        <p>{selected.services?.length ?? 0} services · {selected.buildProfile?.kind || "Builder unknown"} · {selected.databaseHost || "Database host unknown"}</p>
+        <p>{selected.databaseConfigSource} {selected.databaseProbe?.status && " · Schema " + selected.databaseProbe.status}</p>
+        {selected.confidence != null && <p>{selected.confidence}% confidence</p>}
+      </details>}
+      {review && selected && !saved(selected) && <div className="setup-warning"><TriangleAlert size={15}/>
+        <span>{selected.warnings?.join(" ") || "Relay couldn’t verify this installation."}</span>
+        <label className="agent-replace"><input type="checkbox" checked={acknowledged} onChange={e => setAcknowledged(e.target.checked)}/>I’ve reviewed the installation and database settings.</label>
+      </div>}
+      {notice}
+      {error && <Button variant="ghost" size="sm" disabled={!canScan} onClick={() => void loadInstances(false)}><RefreshCw size={15}/>Refresh instances</Button>}
+      <div className="agent-setup-actions">{later}
+        {onBack && <Button variant="ghost" disabled={busy || scanning} onClick={changeServer}>Change server</Button>}
+        <Button variant="ghost" disabled={busy || scanning || reading} onClick={() => continueWith()}>Skip instance</Button>
+        <Button loading={busy} disabled={!selected || scanning || reading || !!listError || !!review && !acknowledged} onClick={useSelection}>
+          {selected && saved(selected) ? "Use instance" : "Import & continue"}<ArrowRight size={15}/>
+        </Button>
+      </div>
+    </div>}
+    {stage === "link" && <form className="agent-setup-stack" onSubmit={e => { e.preventDefault(); link(); }}>
+      <h3>Link to project</h3>
+      <div className="setup-fields">
+        <Field label="Project" required>
+          <Select value={selection ?? ""} disabled={busy || !!project || scope.loading} onChange={e => {
+            setProjectId(e.target.value === "new" ? "new" : Number(e.target.value)); setError("");
+          }}>
+            {!chosen && selection !== "new" && <option value={selection ?? ""} disabled>Select a project</option>}
+            {available.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            {canCreate && <option value="new">+ New project</option>}
+          </Select>
+        </Field>
+        <Field label="Environment" required>
+          <Input required list="setup-env" disabled={busy} value={environment} onChange={e => { setEnvironment(e.target.value); setError(""); }}/>
+        </Field>
+        <datalist id="setup-env">{environments.map(value => <option key={value} value={value}>{selection !== "new" && conflicts?.rows.has(value) ? "In use" : ""}</option>)}</datalist>
+      </div>
+      {selection === "new" && <Field label="New project name" required hint="Letters, numbers, hyphens and underscores.">
+        <Input required pattern="[a-zA-Z0-9_\-]+" maxLength={100} value={newName} disabled={busy} onChange={e => setNewName(e.target.value)}/>
+      </Field>}
+      {duplicate && <p role="alert" className="setup-warning">That project already exists. Select it from the project list.</p>}
+      {created && !busy && <p role="status">Project {created.name} was created. Finish linking the server below.</p>}
+      {scope.error && <div role="alert">{scope.error} <Button type="button" variant="ghost" onClick={scope.refresh}>Retry</Button></div>}
+      {!scope.loading && !available.length && !canCreate && <p role="status">The server owner needs a project before you can link this server.</p>}
+      {conflictError && chosen && <div role="alert">{conflictError} <Button type="button" variant="ghost" onClick={() => setAttempt(n => n + 1)}>Retry</Button></div>}
+      {occupied && <p role="alert" className="setup-warning">{environment.trim()} already uses {occupied}. Choose another environment.</p>}
+      {agent ? <details className="setup-extra"><summary>Remote path (optional)</summary>
+        <Field label="Windows folder"><Input value={path} disabled={busy} onChange={e => setPath(e.target.value)}/></Field>
+      </details> : <Field label="Remote path" required hint="Relay will create this folder over SSH if it does not exist.">
+        <Input value={path} disabled={busy} required onChange={e => setPath(e.target.value)}/>
+      </Field>}
+      <p className="setup-note"><ShieldCheck size={16}/>Linking does not deploy files.</p>
+      {notice}
+      <div className="agent-setup-actions">{later}
+        {windows ? <Button type="button" variant="ghost" disabled={busy} onClick={() => {
+          setError(""); setStage("choose"); if (!confirmed.length && !discovery && !reading) void loadInstances(false);
+        }}><ArrowLeft size={15}/>Instances</Button> : onBack && <Button type="button" variant="ghost" disabled={busy} onClick={changeServer}>Change server</Button>}
+        <Button type="submit" loading={busy} disabled={invalid || scope.loading || !!scope.error}><Link2 size={15}/>{selection === "new" ? "Create & link" : "Link project"}</Button>
+      </div>
+    </form>}
+    {stage === "done" && result && <div className="agent-setup-stack">
+      <div className="setup-band"><div role="status"><h3><CheckCircle2 size={20}/>Project linked</h3>
+        <p>{result.name} can now use {server.name} in {environment.trim()}.</p></div><ServerGraphic/></div>
+      <div className="agent-setup-actions"><Button variant="ghost" onClick={onClose}>Done</Button>
+        <Button onClick={() => { onClose(); navigate("/projects?project=" + result.id + "&view=servers"); }}>Open project<ArrowRight size={15}/></Button>
+      </div>
+    </div>}
+  </Dialog>;
+}

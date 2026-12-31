@@ -1,11 +1,12 @@
 import { Fragment, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { ArrowLeft, ArrowDownAZ, ArrowDownZA, ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronDown, ListTree, Boxes, FileArchive, FileCode2, FileJson, FileSpreadsheet, LayoutGrid, List, Archive, ChevronRight, Eye, Ellipsis, File, FileImage, FileText, Folder, Plus, Server as ServerIcon, Link2, Unlink, Pencil, Trash2 } from "lucide-react";
+import { History, ArrowLeft, ArrowDownAZ, ArrowDownZA, ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronDown, ListTree, Boxes, FileArchive, FileCode2, FileJson, FileSpreadsheet, LayoutGrid, List, Archive, ChevronRight, Eye, Ellipsis, File, FileImage, FileText, Folder, Plus, Server as ServerIcon, Link2, Unlink, Pencil, Trash2 } from "lucide-react";
 import { api } from "../api/client";
 import { useProjectScope, type Project } from "../context/ProjectScope";
 import { Button, Combobox, ConfirmDialog, Dialog, Drawer, EmptyState, Field, Input, Select, useToast } from "../components/ui";
 import { CompactName } from "../components/shell/ProjectPicker";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
+import { RecentProjectFiles } from "../components/RecentProjectFiles";
 import { AgentSetupDialog } from "../components/AgentSetupDialog";
 
 import { DirectorySearch } from "../components/DirectorySearch";
@@ -37,7 +38,6 @@ type ProjectServer = {
   connectionMode?: "ssh" | "agent" | string;
   serverConnectionMode?: "ssh" | "agent" | string;
 };
-type Server = { id: number; userId?: number; name: string; host?: string; agentId?: string; connectionMode?: string; setupState?: string };
 type Instance = { id: number; name?: string; version?: string; runtimeKind?: string; databaseName?: string };
 type ConfirmState = { kind: "project" | "link"; id: number } | null;
 function present<T>(value: T | null): value is T {
@@ -91,20 +91,6 @@ function projectServerFrom(value: unknown): ProjectServer | null {
   };
 }
 
-function serverFrom(value: unknown): Server | null {
-  if (typeof value !== "object" || value === null || !("id" in value) || typeof value.id !== "number" || !("name" in value) || typeof value.name !== "string") return null;
-  const record = value as Record<string, unknown>;
-  return {
-    id: value.id,
-    name: value.name,
-    userId: typeof record.userId === "number" ? record.userId : undefined,
-    setupState: optionalString(record.setupState),
-    host: optionalString(record.host),
-    agentId: optionalString(record.agentId),
-    connectionMode: optionalString(record.connectionMode),
-  };
-}
-
 function instanceFrom(value: unknown): Instance | null {
   if (typeof value !== "object" || value === null || !("id" in value) || typeof value.id !== "number") return null;
   const record = value as Record<string, unknown>;
@@ -117,10 +103,6 @@ function instanceFrom(value: unknown): Instance | null {
   };
 }
 
-function projectsFrom(value: unknown): Project[] {
-  return typeof value === "object" && value !== null && "projects" in value && Array.isArray(value.projects) ? value.projects.map(projectFrom).filter(present) : [];
-}
-
 function filesFrom(value: unknown): FileEntry[] {
   if (typeof value !== "object" || value === null || !("entries" in value) || !Array.isArray(value.entries)) return [];
   return value.entries.map(fileFrom).filter(present);
@@ -128,10 +110,6 @@ function filesFrom(value: unknown): FileEntry[] {
 
 function projectServersFrom(value: unknown): ProjectServer[] {
   return typeof value === "object" && value !== null && "servers" in value && Array.isArray(value.servers) ? value.servers.map(projectServerFrom).filter(present) : [];
-}
-
-function serversFrom(value: unknown): Server[] {
-  return typeof value === "object" && value !== null && "servers" in value && Array.isArray(value.servers) ? value.servers.map(serverFrom).filter(present) : [];
 }
 
 function instancesFrom(value: unknown): Instance[] {
@@ -393,8 +371,8 @@ export default function ProjectsPage() {
   const [targetSaving, setTargetSaving] = useState(false);
   const targetRequest = useRef(0);
   const [linkedServers, setLinkedServers] = useState<ProjectServer[]>([]);
-  const [allServers, setAllServers] = useState<Server[]>([]);
-  const [pairing, setPairing] = useState<{ serverId?: number } | null>(null);
+  const [pairing, setPairing] = useState(false);
+  const [recentFiles, setRecentFiles] = useState(false);
   const [availableInstances, setAvailableInstances] = useState<Instance[]>([]);
   const [linkForm, setLinkForm] = useState(emptyLinkForm);
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
@@ -407,12 +385,6 @@ export default function ProjectsPage() {
   useEffect(() => () => {
     if (previewImageUrl) URL.revokeObjectURL(previewImageUrl);
   }, [previewImageUrl]);
-
-  useEffect(() => {
-    let active = true;
-    api.listServers().then((r) => { if (active) setAllServers(serversFrom(r)); }).catch((err: unknown) => { if (active) setWorkspaceError(err instanceof Error ? err.message : "Unable to load servers"); });
-    return () => { active = false; };
-  }, []);
 
   useEffect(() => {
     if (new URLSearchParams(location.search).get("create") === "1") { setError(""); setShowCreate(true); }
@@ -635,7 +607,8 @@ export default function ProjectsPage() {
 
   useLayoutEffect(() => {
     const request = ++linksRequest.current;
-    setPairing(null);
+    setPairing(false);
+    setRecentFiles(false);
     instancesRequest.current += 1;
     setLinkedServers([]);
     setAvailableInstances([]);
@@ -673,37 +646,30 @@ export default function ProjectsPage() {
 
   const linkServer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selected || linkLock.current || instancesLoading || linksLoading || linksError) return;
+    if (!selected || !editingLinkId || linkLock.current || instancesLoading || linksLoading || linksError) return;
     const request = linksRequest.current;
     const projectId = selected.id;
     setLinkError("");
-    if (!linkForm.serverId || (linkForm.connectionMode === "ssh" && !linkForm.remotePath)) {
+    if (!linkForm.environment.trim()) { setLinkError("Enter an environment."); return; }
+    if (linkedServers.some(row => row.id !== editingLinkId && row.environment === linkForm.environment.trim())) {
+      setLinkError("This environment already has a server. Choose another environment."); return;
+    }
+    if (!linkForm.serverId || (linkForm.connectionMode === "ssh" && !linkForm.remotePath.trim())) {
       setLinkError(linkForm.connectionMode === "ssh" ? "Select a server and enter remote path" : "Select a server");
       return;
     }
     linkLock.current = true;
     setLinkSaving(true);
     try {
-      if (editingLinkId) {
-        await api.updateProjectServer(projectId, editingLinkId, {
-          remotePath: linkForm.remotePath,
-          environment: linkForm.environment,
-          connectionMode: linkForm.connectionMode as "ssh" | "agent",
-          limsInstanceId: linkForm.limsInstanceId ? Number(linkForm.limsInstanceId) : null,
-        });
-      } else {
-        await api.linkServer(
-          projectId,
-          Number(linkForm.serverId),
-          linkForm.remotePath,
-          linkForm.environment,
-          linkForm.connectionMode as "ssh" | "agent",
-          linkForm.limsInstanceId ? Number(linkForm.limsInstanceId) : undefined
-        );
-      }
+      await api.updateProjectServer(projectId, editingLinkId, {
+        remotePath: linkForm.remotePath.trim(),
+        environment: linkForm.environment.trim(),
+        connectionMode: linkForm.connectionMode as "ssh" | "agent",
+        limsInstanceId: linkForm.limsInstanceId ? Number(linkForm.limsInstanceId) : null,
+      });
       if (request === linksRequest.current) {
         setLinkDialogOpen(false);
-        toast.success(editingLinkId ? "Server link updated" : "Server linked");
+        toast.success("Server link updated");
         setLinkLoadAttempt((value) => value + 1);
       }
     } catch (err: unknown) {
@@ -727,16 +693,7 @@ export default function ProjectsPage() {
     setConfirm(null);
   };
 
-  const openCreateServerLink = () => {
-    instancesRequest.current += 1;
-    setInstancesLoading(false);
-    setEditingLinkId(null);
-    setLinkError("");
-    setLinkForm(emptyLinkForm);
-    linkInitialRef.current = JSON.stringify(emptyLinkForm);
-    setAvailableInstances([]);
-    setLinkDialogOpen(true);
-  };
+  const openCreateServerLink = () => setPairing(true);
 
   const editServerLink = async (link: ProjectServer) => {
     const nextForm = {
@@ -833,17 +790,6 @@ export default function ProjectsPage() {
     </details>;
   }
 
-  const linkTarget = allServers.find(s => String(s.id) === linkForm.serverId);
-  function chooseServer(server?: Server) {
-    setLinkForm(current => ({ ...current, serverId: server ? String(server.id) : "",
-      limsInstanceId: "", connectionMode: server?.connectionMode ?? "ssh" }));
-    setAvailableInstances([]);
-    setLinkError("");
-    if (server) void loadLinkInstances(server.id);
-    else { instancesRequest.current += 1; setInstancesLoading(false); }
-  }
-
-
   return (
     <AppPageFrame variant="wide" className="app-page-frame-workspace project-workbench">
       {(workspaceError || projectsError) && <p className="mb-3 rounded-[10px] border border-coral/40 bg-coral/10 px-4 py-3 text-sm text-coral" role="alert">{workspaceError || projectsError}</p>}
@@ -887,7 +833,7 @@ export default function ProjectsPage() {
           <div className="project-start"><div className="project-start-icon"><Folder size={28} /></div><h2>{projects.length ? "Select a project" : "No projects yet"}</h2><p>{projects.length ? "Open a project to browse files and manage its runtime links." : "Create a project to start organizing files and runtime links."}</p>{!projectsLoading && !workspaceError && <Button variant="ghost" onClick={() => { if (projects.length) openProject(projects[0]); else { setError(""); setShowCreate(true); } }}>{projects.length ? "Open a project" : "Create a project"}<ChevronRight size={15} /></Button>}</div>
         ) : showServers ? (
           /* Server association panel */
-          <div className="max-w-5xl flex-1 overflow-y-auto p-6">
+          <div className="project-connections flex-1 overflow-y-auto">
 
             <div className="mb-6 flex flex-wrap items-center gap-2">
               <ServerIcon size={16} className="text-mint" />
@@ -909,29 +855,18 @@ export default function ProjectsPage() {
                 <EmptyState
                   title="No servers linked yet"
                   description="Link a configured SSH or Relay agent server to deploy and run tools for this project."
-                  action={<Button type="button" variant="primary" size="sm" onClick={openCreateServerLink}><Plus size={14} aria-hidden="true" /> Link server</Button>}
                 />
               )}
               {linkedServers.map((l) => (
-                <div key={l.id} className="glass flex items-center justify-between rounded-panel px-4 py-3">
-                  <div className="flex items-center gap-3">
-                    <Link2 size={14} className="text-mint" />
-                    <div>
-                      <p className="text-sm font-medium text-fg">{l.serverName}</p>
-                      <p className="text-xs text-muted">
-                        {(l.connectionMode ?? l.serverConnectionMode ?? "ssh") === "agent"
-                          ? `agent: ${l.serverAgentId ?? "-"}`
-                          : `${l.serverSshUser}@${l.serverHost}:${l.serverPort}`}, environment {l.environment}, mode {l.connectionMode ?? "ssh"}
-                      </p>
-                      <p className="text-xs text-muted">Path: {l.remotePath || "-"}</p>
-                      <p className="text-xs text-muted">
-                        LIMS: {l.limsInstanceName
-                          ? `${l.limsInstanceName} ${l.limsInstanceVersion || ""}, ${l.limsRuntimeKind || "unknown"}, DB ${l.limsDatabaseName || "-"}`
-                          : "not bound"}
-                      </p>
-                    </div>
+                <div key={l.id} className="project-connection">
+                  <span className="server-badge"><ServerIcon size={18}/></span>
+                  <div className="min-w-0">
+                    <strong>{l.environment}</strong>
+                    <p>{l.serverName} <span> / </span> {l.limsInstanceName ?? "Server only"}</p>
+                    <small>{[(l.connectionMode ?? l.serverConnectionMode) === "agent" ? "Relay Agent" : "SSH",
+                      l.remotePath, l.limsInstanceVersion, l.limsRuntimeKind, l.limsDatabaseName].filter(Boolean).join(" · ")}</small>
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="server-actions">
                     <button type="button" onClick={() => editServerLink(l)} className="text-muted hover:text-mint" title="Edit link" aria-label="Edit link">
                       <Pencil size={14} />
                     </button>
@@ -971,7 +906,10 @@ export default function ProjectsPage() {
                   </span>
                 ))}
               </nav>
-              <Button type="button" variant="ghost" size="sm" onClick={() => openServerPanel(selected)} aria-label="Servers" className="ml-auto file-servers">
+              <Button type="button" variant="ghost" size="sm" onClick={() => setRecentFiles(true)} aria-label="Recent files" className="ml-auto file-servers">
+                <History size={15}/> <span>Recent files</span>
+              </Button>
+              <Button type="button" variant="ghost" size="sm" onClick={() => openServerPanel(selected)} aria-label="Servers" className="file-servers">
                 <ServerIcon size={15} /> <span>Servers</span>
               </Button>
             </div>
@@ -1058,48 +996,30 @@ export default function ProjectsPage() {
           {error && <p className="text-sm text-coral" role="alert">{error}</p>}
         </form>
       </Dialog>
-      {pairing && selected && <AgentSetupDialog project={selected} serverId={pairing.serverId} onClose={server => {
-        setPairing(null);
-        if (!server) return;
-        setAllServers(current => [...current.filter(item => item.id !== server.id), server]);
-        chooseServer(server);
-      }} />}
+      {recentFiles && selected && <Drawer open title="Recent files" onClose={() => setRecentFiles(false)}>
+        <RecentProjectFiles key={selected.id} project={selected}/>
+      </Drawer>}
+      {pairing && selected && <AgentSetupDialog project={selected} onClose={() => {
+        setPairing(false);
+        setLinkLoadAttempt(n => n + 1);
+      }}/>}
       <Dialog
-        open={linkDialogOpen && !pairing}
+        open={linkDialogOpen}
         busy={linkSaving}
         dirty={linkDialogOpen && JSON.stringify(linkForm) !== linkInitialRef.current}
         onClose={closeLinkDialog}
-        title={editingLinkId ? "Edit server link" : "Link server"}
+        title="Edit server link"
         description={selected ? `Configure server access for ${selected.name}.` : undefined}
         footer={<>
           <Button type="button" variant="ghost" disabled={linkSaving} onClick={closeLinkDialog}>Cancel</Button>
           <Button type="submit" form="project-server-link-form" variant="primary" loading={linkSaving} disabled={linksLoading || instancesLoading}>
-            {editingLinkId ? "Save link" : "Link server"}
+            Save link
           </Button>
         </>}
       >
         <form id="project-server-link-form" onSubmit={linkServer} className="space-y-4">
-          <Field label="Server" required>
-            <Select
-              value={linkForm.serverId}
-              disabled={Boolean(editingLinkId)}
-              onChange={e => chooseServer(allServers.find(s => String(s.id) === e.target.value))}
-            >
-              <option value="">Select server…</option>
-              {allServers.filter(s => !s.userId || !selected?.userId || s.userId === selected.userId).map((s) => (
-                <option key={s.id} value={s.id}>{s.name} ({(s.connectionMode ?? "ssh") === "agent" ? s.agentId : s.host})</option>
-              ))}
-            </Select>
-          </Field>
-          {!editingLinkId && <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="ghost" size="sm" disabled={linkSaving} onClick={() => setPairing({})}>
-              <Plus size={14} /> Pair agent
-            </Button>
-            {linkTarget?.connectionMode === "agent" && linkTarget.setupState !== "online" &&
-              <Button type="button" variant="ghost" size="sm" disabled={linkSaving}
-                onClick={() => setPairing({ serverId: linkTarget.id })}>Continue setup</Button>}
-          </div>}
-          <Field label="LIMS instance" hint={instancesLoading ? "Loading instances..." : linkForm.serverId && availableInstances.length === 0 ? "No confirmed instances on this server. Scan and import one from LIMS Instances." : undefined}>
+          <p className="setup-context"><ServerIcon size={16}/>{linkedServers.find(row => row.id === editingLinkId)?.serverName}</p>
+          <Field label="LIMS instance" hint={instancesLoading ? "Loading instances..." : !availableInstances.length ? "Use Scan on the server to import an instance." : undefined}>
             <Select value={linkForm.limsInstanceId} onChange={(e) => setLinkForm((f) => ({ ...f, limsInstanceId: e.target.value }))} disabled={!linkForm.serverId || instancesLoading}>
               <option value="">No instance binding</option>
               {availableInstances.map((instance) => (

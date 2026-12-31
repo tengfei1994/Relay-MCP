@@ -7,14 +7,13 @@ import AccountPage from "./pages/Account";
 import ProjectsPage from "./pages/Projects";
 import ServersPage from "./pages/Servers";
 import TokensPage from "./pages/Tokens";
-import InstancesPage from "./pages/Instances";
 import KnowledgeOverview from "./pages/KnowledgeOverview";
 import ToolsPage from "./pages/Tools";
 import ActivityPage from "./pages/Activity";
 import WorkspaceOverview from "./pages/WorkspaceOverview";
 import AdminOverview from "./pages/AdminOverview";
 
-import { returnPath } from "./lib/consoleRoute";
+import { legacyConsolePath, returnPath } from "./lib/consoleRoute";
 import { AppShell } from "./components/shell/AppShell";
 
 const KnowledgeProduct = lazy(() => import("./pages/KnowledgeProduct"));
@@ -25,7 +24,11 @@ const KnowledgeSource = lazy(() => import("./pages/KnowledgeSource"));
 const KnowledgeIntegrated = lazy(() => import("./pages/KnowledgeIntegrated"));
 const KnowledgeWiki = lazy(() => import("./pages/KnowledgeWiki"));
 const KnowledgeMemory = lazy(() => import("./pages/KnowledgeMemory"));
-const JobsPage = lazy(() => import("./pages/Jobs"));
+
+function LegacyConsoleRoute({ page }: { page: "jobs" | "instances" }) {
+  const { search, hash } = useLocation();
+  return <Navigate replace to={legacyConsolePath(page, search, hash)} />;
+}
 
 interface AuthCtx {
   user: { id: number; username: string; isAdmin: boolean; knowledgeEnabled?: boolean } | null;
@@ -136,12 +139,12 @@ export default function App() {
         >
           <Route path="workspace" element={<WorkspaceOverview />} />
           <Route path="activity" element={<ActivityPage />} />
-          <Route path="jobs" element={<JobsPage />} />
+          <Route path="jobs" element={<LegacyConsoleRoute page="jobs" />} />
           <Route path="admin" element={user?.isAdmin ? <AdminOverview /> : <Navigate to="/workspace" replace />} />
           <Route path="projects" element={<ProjectsPage />} />
           <Route path="account" element={<AccountPage />} />
           <Route path="servers" element={<ServersPage />} />
-          <Route path="instances" element={<InstancesPage />} />
+          <Route path="instances" element={<LegacyConsoleRoute page="instances" />} />
           <Route path="tools" element={<ToolsPage />} />
           <Route path="knowledge" element={<KnowledgeOverview />} />
           <Route path="knowledge/integrated" element={<KnowledgeIntegrated />} />

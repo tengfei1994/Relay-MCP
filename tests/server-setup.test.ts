@@ -1,0 +1,111 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { checkConnection, choicesForServer, linkedEnvironments, readSetup, requiresReview, saveSetup } from "../frontend/src/lib/server-setup.js";
+
+const candidate = {
+  name: "SM_TEST", rootPath: "D:/test", runtimeKind: "dotnet", exePath: "D:/test/bin", formsPath: "D:/test/forms",
+  formsBinPath: "D:/test/forms/bin", solutionAssembliesPath: "D:/test/solutions", logfilePath: "D:/test/log", dataPath: "D:/test/data",
+};
+
+test("discovery reuses imported settings and flags unverified or incomplete results", () => {
+  const saved = { ...candidate, id: 14, serverId: 31, rootPath: "D:/custom" };
+  const other = { ...candidate, name: "SM_DEV", databaseProbe: { status: "failed" } };
+  assert.deepEqual(choicesForServer([saved], [candidate, { ...candidate, name: "sm_test " }, other]), [saved, other]);
+  assert.equal(requiresReview(other), true);
+  assert.equal(requiresReview({ ...candidate, warnings: ["check DB"] }), true);
+  assert.equal(requiresReview({ ...candidate, databaseProbe: { status: "verified" } }), false);
+  assert.deepEqual([...linkedEnvironments([{ environment: "test", serverName: "host" }, null])], [["test", "host"]]);
+});
+
+test("a changed, replaced or offline agent cannot continue a previous setup", () => {
+  const paired = { id: 1, userId: 1, name: "one", connectionMode: "agent", setupState: "online" as const, setupRef: "original" };
+  assert.doesNotThrow(() => checkConnection(paired, paired));
+  for (const change of [{ userId: 2 }, { setupRef: "new" }, { id: 12 }, { connectionMode: "ssh" }, { setupState: "offline" as const }]) {
+    assert.throws(() => checkConnection(paired, { ...paired, ...change }));
+  }
+  const ssh = { id: 4, userId: 1, name: "ssh", connectionMode: "ssh", host: "example.test", port: 22, sshUser: "relay" };
+  assert.doesNotThrow(() => checkConnection(ssh, ssh));
+  for (const change of [{ host: "other.test" }, { sshUser: "other" }, { port: 2222 }]) {
+    assert.throws(() => checkConnection(ssh, { ...ssh, ...change }));
+  }
+});
+
+test("setup checkpoints remember IDs but neither credentials nor discovery data", () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const store = new Map<string,string>();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => store.get(key), setItem: (key: string, value: string) => store.set(key, value),
+    removeItem: (key: string) => store.delete(key),
+  }});
+  try {
+    const device = { id: 9, userId: 4, setupRef: "setup" };
+    const progress = { stage: "link" as const, instanceId: 5, projectId: 7, environment: "test" };
+    const input = { ...progress, token: "secret", code: "secret", rootPath: "secret" };
+    saveSetup(20, device, input);
+    assert.deepEqual(readSetup(20, device), progress);
+    assert.ok(![...store.values()].join("").includes("secret"));
+    assert.equal(readSetup(21, device), undefined);
+    assert.equal(readSetup(20, { ...device, setupRef: "replaced" }), undefined);
+    saveSetup(20, device);
+    assert.equal(readSetup(20, device), undefined);
+  } finally {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+test("server overview and instance import respect ownership, existing settings and project environments", async t => {
+  const root = mkdtempSync(join(tmpdir(), "relay-setup-"));
+  process.env.DB_PATH = join(root, "app.db");
+  process.env.RELAY_STATE_ROOT = root;
+  const { default: Fastify } = await import("fastify");
+  const { db, runMigrations } = await import("../src/server/db/index.js");
+  const { projects, servers, users } = await import("../src/server/db/schema.js");
+  const { serverRoutes } = await import("../src/server/routes/servers.js");
+  const { instanceRoutes } = await import("../src/server/routes/instances.js");
+  const { projectServerRoutes } = await import("../src/server/routes/project-servers.js");
+  const app = Fastify();
+  app.decorate("authenticate", async (request: any) => { request.user = { id: Number(request.headers["x-user"]), isAdmin: false }; });
+  runMigrations();
+  await app.register(serverRoutes);
+  await app.register(instanceRoutes);
+  await app.register(projectServerRoutes);
+  t.after(async () => {
+    await app.close();
+    (await import("../src/shared/agent-store.js")).getAgentStore().close();
+    (db as any).session.client.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  for (const id of [1, 2]) {
+    db.insert(users).values({ id, username: "viewer" + id, passwordHash: "unused" }).run();
+    db.insert(projects).values({ id, name: "project" + id, userId: id, workspacePath: join(root, String(id)) }).run();
+    db.insert(servers).values({ id, userId: id, name: "host" + id, os: "windows", connectionMode: "agent",
+      agentId: "agent" + id, host: "", sshUser: "", privateKeyPath: "private", publicKey: "" }).run();
+  }
+  const headers = { "x-user": "1" };
+  const post = (url: string, payload: object) => app.inject({ method: "POST", url, headers, payload });
+  const path = "/api/servers/1/instances?createOnly=1";
+  const first = await post(path, candidate);
+  assert.equal(first.statusCode, 201);
+  const instance = first.json().instance;
+  assert.equal((await post(path, { ...candidate, rootPath: "D:/overwrite" })).statusCode, 409);
+  assert.equal((await app.inject({ url: "/api/servers/1/instances", headers })).json().instances[0].rootPath, candidate.rootPath);
+  assert.equal((await post("/api/servers/2/instances", candidate)).statusCode, 404);
+  const link = { serverId: 1, limsInstanceId: instance.id, environment: "test" };
+  assert.equal((await post("/api/projects/1/servers", link)).statusCode, 201);
+  assert.equal((await post("/api/projects/1/servers", link)).statusCode, 409);
+  assert.equal((await post("/api/projects/2/servers", link)).statusCode, 404);
+  const overview = (await app.inject({ url: "/api/servers?overview=1", headers })).json().servers;
+  assert.equal(overview.length, 1);
+  assert.equal(overview[0].privateKeyPath, undefined);
+  assert.equal(overview[0].instanceCount, 1);
+  assert.deepEqual(overview[0].links, [{ serverId: 1, projectId: 1, projectName: "project1", environment: "test", instanceName: candidate.name }]);
+  const other = (await app.inject({ url: "/api/servers?overview=1", headers: { "x-user": "2" } })).json().servers;
+  assert.equal(other[0].instanceCount, 0);
+  assert.deepEqual(other[0].links, []);
+  const plain = (await app.inject({ url: "/api/servers", headers })).json().servers;
+  assert.equal(plain[0].links, undefined);
+});

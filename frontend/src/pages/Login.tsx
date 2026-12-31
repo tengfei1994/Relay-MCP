@@ -17,6 +17,7 @@ export default function LoginPage({ initialMode = "login" }: { initialMode?: "lo
     ? "Your request was submitted. An administrator must approve it before you can sign in."
     : sessionStorage.getItem("relay-session-expired") ? "Your session has ended. Please sign in again." : "";
   useEffect(() => {
+    window.scrollTo(0, 0);
     setError(""); setPassword(""); setShowPassword(false);
   }, [mode]);
   const [loading, setLoading] = useState(false);

@@ -19,10 +19,14 @@ export function useRequestSteps(count: number) {
     let end = 0;
     let reading = false;
     let belowOffset: number | null = null;
+    let viewportHeight = window.innerHeight;
+    let atBottom = false;
 
     function update() {
       frame = 0;
       const { top, bottom } = track.getBoundingClientRect();
+      viewportHeight = window.innerHeight;
+      atBottom = window.scrollY > 0 && window.scrollY + viewportHeight >= document.documentElement.scrollHeight - 1;
       if (!travel) {
         const middle = window.innerHeight / 2;
         reading = top <= middle && bottom >= middle;
@@ -62,7 +66,9 @@ export function useRequestSteps(count: number) {
 
       // Resizing can move the hero above the track independently of pinning.
       // Preserve progress within the selected step, including at pixel boundaries.
-      if (reading && (travel || nextTravel) && (start !== nextStart || travel !== nextTravel)) {
+      if (atBottom && (end !== nextEnd || viewportHeight !== window.innerHeight)) {
+        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
+      } else if (reading && (travel || nextTravel) && (start !== nextStart || travel !== nextTravel)) {
         const stepSize = nextTravel / count;
         const inset = Math.min(1, stepSize / 2);
         const from = selected.current * stepSize;
@@ -71,7 +77,8 @@ export function useRequestSteps(count: number) {
         window.scrollTo({ top: nextStart + offset, behavior: "instant" });
       } else if (belowOffset !== null && end !== nextEnd) {
         // Preserve the next section's screen position without relying on browser anchoring.
-        const offset = Math.min(belowOffset, window.innerHeight);
+        const offset = belowOffset > 0 && viewportHeight > window.innerHeight
+          ? belowOffset * window.innerHeight / viewportHeight : belowOffset;
         window.scrollTo({ top: nextEnd - offset, behavior: "instant" });
       }
       start = nextStart;

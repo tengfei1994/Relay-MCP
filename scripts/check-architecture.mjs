@@ -15,6 +15,17 @@ for (const dir of ["src", "frontend/src"]) {
     if (file.endsWith(".d.ts")) continue;
     const source = ts.createSourceFile(file, ts.sys.readFile(file), ts.ScriptTarget.Latest);
     const from = label(file);
+    if (/^src\/server\/routes\/knowledge(?:\.ts|\/)/.test(from)) {
+      function checkKnowledgeAccess(node) {
+        if (ts.isPropertyAccessExpression(node) && ts.isPropertyAccessExpression(node.expression)
+          && node.expression.name.text === "db" && ["prepare", "transaction", "exec"].includes(node.name.text)) {
+          const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+          errors.add(`Move Knowledge database operations to src/knowledge: ${from}:${line}`);
+        }
+        ts.forEachChild(node, checkKnowledgeAccess);
+      }
+      checkKnowledgeAccess(source);
+    }
     const edges = new Set();
     graph.set(from, edges);
     for (const node of source.statements) {

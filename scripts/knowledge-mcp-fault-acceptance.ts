@@ -1,6 +1,7 @@
 /** Deterministic injected-fault evidence. All sockets are fresh loopback listeners;
  * all databases/credentials/documents are synthetic. Never loads server/index.ts,
  * mcp/index.ts, a managed runtime, a worker, or a real service database. */
+import { knowledgeRouteSources } from "./knowledge-route-sources.js";
 import {createHash,randomBytes} from "node:crypto";
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -26,7 +27,7 @@ const privateQuery="private_query_"+randomBytes(12).toString("hex"),privateError
 const query="cache "+privateQuery;
 const counts={faultHttp:0,relayHttp:0,mcpHttp:0};
 const upstreamMetadata:Array<Record<string,unknown>>=[],traces:unknown[]=[],mcpAudit:unknown[]=[],errorResponses:string[]=[];
-const report:any={schemaVersion:1,status:"running",injectedFaults:true,scope:"isolated synthetic databases and loopback HTTP; not cloud fault or semantic/model proof",startedAt:new Date().toISOString(),scenarios:[],counts,sourceHashes:Object.fromEntries(["scripts/knowledge-mcp-fault-acceptance.ts","src/knowledge/weknora.ts","src/knowledge/product-backend.ts","src/server/routes/knowledge.ts","src/mcp/tools/knowledge.ts","src/server/request-log.ts","src/shared/retrieval-audit.ts"].map(path=>[path,hash(readFileSync(path,"utf8"))]))};
+const report:any={schemaVersion:1,status:"running",injectedFaults:true,scope:"isolated synthetic databases and loopback HTTP; not cloud fault or semantic/model proof",startedAt:new Date().toISOString(),scenarios:[],counts,sourceHashes:Object.fromEntries(["scripts/knowledge-mcp-fault-acceptance.ts","src/knowledge/weknora.ts","src/knowledge/product-backend.ts",...knowledgeRouteSources,"src/mcp/tools/knowledge.ts","src/server/request-log.ts","src/shared/retrieval-audit.ts"].map(path=>[path,hash(readFileSync(path,"utf8"))]))};
 const check=(condition:unknown,code:string)=>{if(!condition)throw new Error(code);};
 const listen=(server:Server,port=0)=>new Promise<string>((yes,no)=>{server.once("error",no);server.listen(port,"127.0.0.1",()=>yes(`http://127.0.0.1:${(server.address() as AddressInfo).port}`));});
 const close=(server:Server)=>new Promise<void>(yes=>{server.closeAllConnections();server.close(()=>yes());});

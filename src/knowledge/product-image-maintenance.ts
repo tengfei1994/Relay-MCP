@@ -1,3 +1,4 @@
+import { replayOrRun } from "./api-replay.js";
 import { createHash } from "node:crypto";
 import type { KnowledgeStore } from "./store.js";
 
@@ -94,4 +95,13 @@ export function orphanImages(store: KnowledgeStore, expected?: string): CleanupS
     return { files: rows.length, bytes: rows.reduce((sum, r) => sum + r.bytes, 0), scan };
   });
   return expected === undefined ? work.deferred() : work.immediate();
+}
+
+export function applyImageCleanup(store: KnowledgeStore, actorId: number, input: {action:"apply"; scan:string}, key?: string) {
+  return store.db.transaction(() => replayOrRun(store, actorId, "product-images:cleanup", key, () => {
+    const removed = orphanImages(store, input.scan);
+    store.audit({ actorId, action: "product.images.cleanup", entityType: "product_images", entityId: input.scan,
+      details: { files: removed.files, bytes: removed.bytes } });
+    return removed;
+  }, input)).immediate();
 }

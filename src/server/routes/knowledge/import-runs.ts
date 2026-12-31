@@ -1,3 +1,4 @@
+import { importRunMetadata, listImportRuns, legacyRunAccessSql } from "../../../knowledge/import-history.js";
 import { db } from "../../db/index.js";
 import { users } from "../../db/schema.js";
 import { getKnowledgeStore } from "../../knowledge-context.js";
@@ -22,11 +23,6 @@ function importRunMetadataAccess(userId:number, row:KnowledgeRow):boolean | "leg
   return "legacy";
 }
 
-const legacyRunAccessSql = `SELECT EXISTS(SELECT 1 FROM knowledge_product_document_items WHERE run_id=?) AS has_items,
-  NOT EXISTS(SELECT 1 FROM knowledge_product_document_items i
-    LEFT JOIN knowledge_documents d ON d.id=i.document_id LEFT JOIN knowledge_product_classifications c ON c.document_id=d.id
-    WHERE i.run_id=? AND (d.id IS NULL OR d.lifecycle IS NULL OR d.lifecycle NOT IN ('approved','verified') OR c.classification IS NULL OR c.classification<>'product')) AS all_public`;
-
 async function visibleImportRuns(reply: FastifyReply, store:ReturnType<typeof getKnowledgeStore>,userId:number,rows:KnowledgeRow[]):Promise<KnowledgeRow[]> {
   const legacy = rows.filter(row => importRunMetadataAccess(userId, row) === "legacy");
   const checks = legacy.length ? await knowledgeRead(reply, store, legacy.map(row => ({ sql: legacyRunAccessSql, params: [row.id, row.id], mode: "get" }))) as Array<{has_items:number;all_public:number}> : [];
@@ -34,7 +30,7 @@ async function visibleImportRuns(reply: FastifyReply, store:ReturnType<typeof ge
   return rows.filter(row => {
     // Ownership, user access, and run metadata may have changed while the
     // worker was reading. Recheck them before exposing the run.
-    const current = store.db.prepare("SELECT batch_metadata_json FROM knowledge_ingest_runs WHERE id=?").get(row.id) as KnowledgeRow | undefined;
+    const current = importRunMetadata(store, row.id);
     if (!current || current.batch_metadata_json !== row.batch_metadata_json) return false;
     const access = importRunMetadataAccess(userId, row);
     return access === true || (access === "legacy" && allowed.has(String(row.id)));
@@ -46,7 +42,7 @@ export async function canReadImportRun(reply:FastifyReply, store:ReturnType<type
 }
 
 export async function listVisibleImportRuns(reply:FastifyReply,store:ReturnType<typeof getKnowledgeStore>,userId:number,limit:number,offset:number,withImageActions = false) {
-  const rows=store.db.prepare("SELECT id,status,imported,skipped,failed,started_at,finished_at,source_commit,source_sha256,batch_metadata_json,source_root IS NOT NULL AS has_source FROM knowledge_ingest_runs ORDER BY started_at DESC,id").all() as KnowledgeRow[];
+  const rows = listImportRuns(store);
   const visible=await visibleImportRuns(reply,store,userId,rows);
   const runs = visible.slice(offset,offset+limit).map(({batch_metadata_json,has_source,...row}) => {
     if (!withImageActions) return row;

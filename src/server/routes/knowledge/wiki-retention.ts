@@ -9,7 +9,6 @@ import { type FastifyInstance } from "fastify";
 import { z } from "zod";
 
 export function registerWikiRetention(app: FastifyInstance) {
-
   const canConfigureRetention = (userId:number, projectId?:string) => {
     const actor = db.select({admin:users.isAdmin,status:users.accountStatus}).from(users).where(eq(users.id,userId)).get();
     return actor?.status==="active" && actor.admin && (!projectId || canReadProject(userId,projectId));

@@ -1,18 +1,29 @@
+import { projectReviews, projectFeedback, feedbackTarget, insertFeedback, observationPage, candidatePage } from "../../../knowledge/review-queries.js";
+import { engineDocumentExists } from "../../../knowledge/engine-document-queries.js";
 import { getConfirmedMemory } from "../../../knowledge/memory-v2.js";
 import { readPublicProduct } from "../../../knowledge/product-search-v2.js";
 import { queryRelations, analyzeRelationImpact } from "../../../knowledge/relations.js";
-import { acceptCandidate, rejectCandidate, deprecateDocument, editDocument, editCandidateCard, mergeCandidates, promoteCaseToPattern, proposePlaybook, reviewDocument } from "../../../knowledge/review-service.js";
+import {
+  acceptCandidate,
+  rejectCandidate,
+  deprecateDocument,
+  editDocument,
+  editCandidateCard,
+  mergeCandidates,
+  promoteCaseToPattern,
+  proposePlaybook,
+  reviewDocument,
+} from "../../../knowledge/review-service.js";
 import { getKnowledgeStore } from "../../knowledge-context.js";
 import { resolveProject, userProjectIds, webMemoryAccess, knowledgeUserEnabled } from "./access.js";
 import { loadDocumentForUser } from "./document-access.js";
 import { queryValue, parseBoolean, parseBoundedInt, sendError, type KnowledgeRow, replayOrRun, idempotencyKey } from "./http.js";
-import { enrichDocumentRow, safeDocument, OBSERVATION_WITH_REVIEW, safeObservation } from "./projection.js";
+import { enrichDocumentRow, safeDocument, safeObservation } from "./projection.js";
 import { type FastifyInstance } from "fastify";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
 export function registerReviews(app: FastifyInstance) {
-
   app.get("/api/knowledge/relations", { onRequest: [app.authenticate] }, async (request, reply) => {
     const query = request.query as Record<string, unknown>;
     try {
@@ -35,17 +46,19 @@ export function registerReviews(app: FastifyInstance) {
     const query = request.query as Record<string, unknown>;
     try {
       const { store, projectId } = resolveProject(request.user.id, query.projectId);
-      const limit = parseBoundedInt(query.limit, 50, 1, 200); const offset = parseBoundedInt(query.offset, 0, 0, 1_000_000); const status = queryValue(query, "status");
-      const conditions = ["d.project_id = ?", "d.kind = 'candidate'"]; const params: unknown[] = [projectId];
-      if (status) { conditions.push("d.lifecycle = ?"); params.push(status); } else conditions.push("d.lifecycle <> 'deprecated'");
-      for (const [column, key] of [["c.candidate_type", "candidateType"], ["d.samplemanager_version", "sampleManagerVersion"], ["d.solution", "solution"], ["d.module", "module"], ["d.environment", "environment"]] as const) {
-        const value = queryValue(query, key); if (value) { conditions.push(`${column} = ?`); params.push(value); }
-      }
-      const createdAfter = queryValue(query, "createdAfter"); if (createdAfter) { conditions.push("d.created_at >= ?"); params.push(createdAfter); }
-      const createdBefore = queryValue(query, "createdBefore"); if (createdBefore) { conditions.push("d.created_at <= ?"); params.push(createdBefore); }
-      const minEvidence = queryValue(query, "minEvidenceCount"); if (minEvidence) { conditions.push("(SELECT COUNT(*) FROM knowledge_entity_evidence e WHERE e.entity_type='candidate' AND e.entity_id=d.id) >= ?"); params.push(parseBoundedInt(minEvidence, 0, 0, 100000)); }
-      const rows = store.db.prepare(`SELECT d.*,c.candidate_type,c.event_id,c.job_id,c.deployment_id,(SELECT COUNT(*) FROM knowledge_entity_evidence e WHERE e.entity_type='candidate' AND e.entity_id=d.id) AS evidence_count FROM knowledge_documents d LEFT JOIN knowledge_candidates c ON c.id=d.id WHERE ${conditions.join(" AND ")} ORDER BY d.updated_at DESC LIMIT ? OFFSET ?`).all(...params, limit, offset) as KnowledgeRow[];
-      const total = store.db.prepare(`SELECT COUNT(*) AS count FROM knowledge_documents d LEFT JOIN knowledge_candidates c ON c.id=d.id WHERE ${conditions.join(" AND ")}`).get(...params) as { count?: number };
+      const limit = parseBoundedInt(query.limit, 50, 1, 200); const offset = parseBoundedInt(query.offset, 0, 0, 1_000_000);
+      const minEvidence = queryValue(query, "minEvidenceCount");
+      const {rows,total} = candidatePage(store, projectId, limit, offset, {
+        status: queryValue(query, "status"),
+        candidateType: queryValue(query, "candidateType"),
+        sampleManagerVersion: queryValue(query, "sampleManagerVersion"),
+        solution: queryValue(query, "solution"),
+        module: queryValue(query, "module"),
+        environment: queryValue(query, "environment"),
+        createdAfter: queryValue(query, "createdAfter"),
+        createdBefore: queryValue(query, "createdBefore"),
+        minEvidenceCount: minEvidence ? parseBoundedInt(minEvidence, 0, 0, 100000) : undefined,
+      });
       return reply.send({ candidates: rows.map((row) => { const enriched = enrichDocumentRow(store, row); return safeDocument(enriched, false, store.getCandidateCard(String(row.id)), store.getScopeBinding(String(row.id))); }), page: { limit, offset, total: Number(total.count ?? 0) } });
     } catch (error) { return sendError(reply, error, 400); }
   });
@@ -58,9 +71,7 @@ export function registerReviews(app: FastifyInstance) {
       const projectIds = requestedProject ? [resolveProject(request.user.id, requestedProject).projectId] : userProjectIds(request.user.id);
       const limit = parseBoundedInt(query.limit, 50, 1, 200);
       const offset = parseBoundedInt(query.offset, 0, 0, 1_000_000);
-      const scope = JSON.stringify(projectIds);
-      const rows = store.db.prepare(`${OBSERVATION_WITH_REVIEW} WHERE o.project_id IN (SELECT value FROM json_each(?)) ORDER BY o.updated_at DESC LIMIT ? OFFSET ?`).all(scope, limit, offset);
-      const total = store.db.prepare("SELECT COUNT(*) AS count FROM knowledge_observations WHERE project_id IN (SELECT value FROM json_each(?))").get(scope) as { count?: number };
+      const { rows, total } = observationPage(store, projectIds, limit, offset);
       return reply.send({ observations: (rows as KnowledgeRow[]).map(safeObservation), page: { limit, offset, total: Number(total.count ?? 0) } });
     } catch (error) { return sendError(reply, error, 400); }
   });
@@ -69,7 +80,7 @@ export function registerReviews(app: FastifyInstance) {
     const query = request.query as Record<string, unknown>;
     try {
       const { store, projectId } = resolveProject(request.user.id, query.projectId); const limit = parseBoundedInt(query.limit, 100, 1, 500); const offset = parseBoundedInt(query.offset, 0, 0, 1_000_000);
-      const rows = store.db.prepare(`SELECT r.id,r.document_id,r.entity_type,r.entity_id,r.reviewer_id,r.action,r.reason,r.before_json,r.after_json,r.created_at FROM knowledge_reviews r JOIN knowledge_documents d ON d.id = r.document_id WHERE d.project_id = ? ORDER BY r.created_at DESC LIMIT ? OFFSET ?`).all(projectId, limit, offset);
+      const rows = projectReviews(store, projectId, limit, offset);
       return reply.send({ reviews: rows, page: { limit, offset } });
     } catch (error) { return sendError(reply, error, 400); }
   });
@@ -78,7 +89,7 @@ export function registerReviews(app: FastifyInstance) {
     const query = request.query as Record<string, unknown>;
     try {
       const { store, projectId } = resolveProject(request.user.id, query.projectId); const limit = parseBoundedInt(query.limit, 100, 1, 500); const offset = parseBoundedInt(query.offset, 0, 0, 1_000_000);
-      const rows = store.db.prepare(`SELECT f.id,f.document_id,f.entity_id,f.user_id,f.helpful,f.comment,f.created_at FROM knowledge_feedback f JOIN knowledge_documents d ON d.id = f.document_id WHERE d.project_id = ? ORDER BY f.created_at DESC LIMIT ? OFFSET ?`).all(projectId, limit, offset);
+      const rows = projectFeedback(store, projectId, limit, offset);
       return reply.send({ feedback: rows, page: { limit, offset } });
     } catch (error) { return sendError(reply, error, 400); }
   });
@@ -121,14 +132,14 @@ export function registerReviews(app: FastifyInstance) {
     const store = getKnowledgeStore();
     try {
       const id = body.data.memoryId ?? body.data.documentId!;
-      const local = store.db.prepare("SELECT kind,project_id FROM knowledge_documents WHERE id=?").get(id) as KnowledgeRow | undefined;
+      const local = feedbackTarget(store, id);
       let projectId: string | undefined;
       if (body.data.memoryId) { const memory=getConfirmedMemory(store,webMemoryAccess(request.user),id); projectId=memory.memoryScope === "project" && "projectId" in memory.scope ? memory.scope.projectId : undefined; }
-      else if (local?.kind === "product_document" || store.db.prepare("SELECT 1 FROM knowledge_weknora_documents WHERE id=? OR external_document_id=?").get(id,id)) { if (!knowledgeUserEnabled(request.user.id)) throw new Error("Product Knowledge access denied"); await readPublicProduct(store,{documentId:id}); if (!knowledgeUserEnabled(request.user.id)) throw new Error("Product Knowledge access denied"); }
+      else if (local?.kind === "product_document" || engineDocumentExists(store, id)) { if (!knowledgeUserEnabled(request.user.id)) throw new Error("Product Knowledge access denied"); await readPublicProduct(store,{documentId:id}); if (!knowledgeUserEnabled(request.user.id)) throw new Error("Product Knowledge access denied"); }
       else projectId=String(loadDocumentForUser(store,request.user.id,id).project_id);
       const result = replayOrRun(store, request.user.id, "feedback", idempotencyKey(request), () => {
         const feedbackId = `feedback-${randomUUID()}`; const createdAt = new Date().toISOString();
-        store.db.prepare("INSERT INTO knowledge_feedback(id,document_id,entity_id,user_id,helpful,comment,created_at) VALUES (?,?,?,?,?,?,?)").run(feedbackId, !body.data.memoryId && local ? id : null, id, request.user.id, body.data.helpful === undefined ? null : body.data.helpful ? 1 : 0, body.data.comment ?? null, createdAt);
+        insertFeedback(store, feedbackId, !body.data.memoryId && local ? id : null, id, request.user.id, body.data.helpful === undefined ? null : body.data.helpful ? 1 : 0, body.data.comment ?? null, createdAt);
         store.audit({ actorId: request.user.id, projectId, action: "knowledge.feedback", entityType: body.data.memoryId ? "confirmed_memory" : "document", entityId: id, details: { helpful: body.data.helpful } });
         return { ok: true, id:feedbackId, entityId:id, createdAt };
       }, body.data);

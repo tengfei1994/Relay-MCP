@@ -1,3 +1,4 @@
+import { sessionForInsight } from "../../../knowledge/review-queries.js";
 import { CandidateInsightCompiler } from "../../../knowledge/candidate-insight.js";
 import { createCandidateInsightProvider } from "../../../knowledge/candidate-provider.js";
 import { CandidateInsightReviewService } from "../../../knowledge/candidate-review.js";
@@ -6,7 +7,17 @@ import { CONFIRMED_MEMORY_TYPES } from "../../../knowledge/confirmed-memory.js";
 import { EvidenceStore } from "../../../knowledge/evidence-store.js";
 import { listLegacyCandidatesForReview, reviewLegacyCandidate } from "../../../knowledge/legacy-candidate-review.js";
 import { projectContext } from "../../../knowledge/memory-context.js";
-import { proposeGeneralization, searchConfirmedMemories, legacyMemoryReviewQueue, reviewLegacyMemoryScope, getConfirmedMemory, listMemorySubmissions, getMemorySubmission, submitMemory, reviewMemorySubmission } from "../../../knowledge/memory-v2.js";
+import {
+  proposeGeneralization,
+  searchConfirmedMemories,
+  legacyMemoryReviewQueue,
+  reviewLegacyMemoryScope,
+  getConfirmedMemory,
+  listMemorySubmissions,
+  getMemorySubmission,
+  submitMemory,
+  reviewMemorySubmission,
+} from "../../../knowledge/memory-v2.js";
 import { intakeAccess } from "../../intake-access.js";
 import { getKnowledgeStore } from "../../knowledge-context.js";
 import { projectMemoryRoutes } from "../project-memory.js";
@@ -48,7 +59,7 @@ export function registerMemory(app: FastifyInstance) {
   app.get("/api/knowledge/candidate-insights/:id", { onRequest: [app.authenticate] }, async (request, reply) => {
     try {
       const store=getKnowledgeStore(), insight=new CandidateInsightReviewService(store,undefined,Boolean(request.user.isAdmin)).get({actorId:request.user.id,id:String((request.params as {id:string}).id)});
-      const row=store.db.prepare("SELECT project_id,environment,intent_json,updated_at FROM knowledge_work_sessions WHERE id=? AND project_id=?").get(insight.workSessionId,insight.projectId) as KnowledgeRow|undefined;
+      const row=sessionForInsight(store, insight.workSessionId, insight.projectId);
       const intent=safeRows(() => JSON.parse(String(row?.intent_json ?? "{}")),{}) as KnowledgeRow;
       const sourceSession=row ? {projectId:row.project_id,environment:row.environment,updatedAt:row.updated_at,intent:{sampleManagerVersion:intent.sampleManagerVersion,solution:intent.solution,module:intent.module}} : undefined;
       return reply.send({insight,sourceSession});

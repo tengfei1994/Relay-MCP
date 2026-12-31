@@ -1,3 +1,4 @@
+import { candidateDetails, caseDetails, patternDetails, playbookDetails } from "../../../knowledge/document-queries.js";
 import { describeCandidate } from "../../../knowledge/candidate-narrative.js";
 import { lifecycleHumanStatus, evidenceDisplayTitle, evidenceDisplaySummary } from "../../../knowledge/display-projection.js";
 import { publicSourceLocation } from "../../../knowledge/source-display.js";
@@ -90,13 +91,11 @@ export function safeDocument(row: KnowledgeRow, includeBody = true, card?: Retur
 export function enrichDocumentRow(store: ReturnType<typeof getKnowledgeStore>, row: KnowledgeRow): KnowledgeRow {
   const kind = String(row.kind);
   if (kind === "candidate") {
-    const candidate = store.db.prepare(`SELECT candidate_type,event_id,job_id,deployment_id,
-      (SELECT COUNT(*) FROM knowledge_entity_evidence e WHERE e.entity_type = 'candidate' AND e.entity_id = knowledge_candidates.id) AS evidence_count
-      FROM knowledge_candidates WHERE id = ?`).get(String(row.id)) as KnowledgeRow | undefined;
+    const candidate = candidateDetails(store, String(row.id));
     return { ...row, ...(candidate ?? {}) };
   }
   if (kind === "case") {
-    const source = store.db.prepare("SELECT event_id,job_id,deployment_id,source_candidate_id,evidence_refs_json,business_context_json FROM knowledge_cases WHERE id = ?").get(String(row.id)) as KnowledgeRow | undefined;
+    const source = caseDetails(store, String(row.id));
     if (!source) return row;
     let evidenceCount: number | undefined;
     try {
@@ -106,11 +105,11 @@ export function enrichDocumentRow(store: ReturnType<typeof getKnowledgeStore>, r
     return { ...row, ...source, ...(evidenceCount === undefined ? {} : { evidence_count: evidenceCount }) };
   }
   if (kind === "pattern") {
-    const source = store.db.prepare("SELECT applicability,case_refs_json,evidence_refs_json,confidence,reviewed_by,verified_at FROM knowledge_patterns WHERE id = ?").get(String(row.id)) as KnowledgeRow | undefined;
+    const source = patternDetails(store, String(row.id));
     return { ...row, ...(source ?? {}) };
   }
   if (kind === "playbook") {
-    const source = store.db.prepare("SELECT steps_json,rollback,skill_diff,evidence_refs_json,confidence,reviewed_by,verified_at FROM knowledge_playbooks WHERE id = ?").get(String(row.id)) as KnowledgeRow | undefined;
+    const source = playbookDetails(store, String(row.id));
     return { ...row, ...(source ?? {}) };
   }
   return row;
@@ -134,11 +133,6 @@ export function safeEvidence(value: Record<string, unknown>): Record<string, unk
     deletedAt: value.deletedAt,
   };
 }
-
-export const OBSERVATION_WITH_REVIEW = `SELECT o.*, r.outcome AS review_outcome, r.reason AS review_reason,
-  r.rule_version AS review_rule_version, r.reviewed_at, r.next_review_at, r.review_count,
-  r.candidate_id AS review_candidate_id FROM knowledge_observations o
-  LEFT JOIN knowledge_observation_reviews r ON r.observation_id=o.id`;
 
 export function safeObservation(row: KnowledgeRow): Record<string, unknown> {
   const parse = (value: unknown): unknown[] => {

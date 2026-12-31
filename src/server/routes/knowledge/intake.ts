@@ -1,4 +1,4 @@
-import { intakeOverview, configureIntake, intakeBinding, intakeStore } from "../../../knowledge/intake-settings.js";
+import { intakeOverview, configureIntake, configureIntakeBatch, intakeStore } from "../../../knowledge/intake-settings.js";
 import { scanMemory, queueMemory } from "../../../knowledge/memory-intake.js";
 import { scanVision, queueVision } from "../../../knowledge/vision-queue.js";
 import { intakeAccess } from "../../intake-access.js";
@@ -8,7 +8,6 @@ import { type FastifyInstance } from "fastify";
 import { z } from "zod";
 
 export function registerIntake(app: FastifyInstance) {
-
   app.get("/api/knowledge/operations/intake", { onRequest: [app.authenticate] }, async (request, reply) => {
     if (!intakeAccess.isAdmin(request.user.id)) return reply.status(403).send({error:"Administrator access is required"});
     return reply.header("Cache-Control","no-store").send(intakeOverview(getKnowledgeStore()));
@@ -29,11 +28,7 @@ export function registerIntake(app: FastifyInstance) {
       const {changes} = body.data;
       if (new Set(changes.map(c => c.purpose)).size !== changes.length)
         return reply.status(400).send({error:"Choose one model per engine."});
-      // Both settings have to match the assignments the administrator reviewed.
-      const bindings = store.db.transaction(() => {
-        if (changes.some(c => c.generation !== intakeBinding(store,c.purpose).generation)) return undefined;
-        return changes.map(c => configureIntake(store,request.user.id,c));
-      }).immediate();
+      const bindings = configureIntakeBatch(store, request.user.id, changes);
       if (!bindings) return reply.status(409).send({error:"An assignment changed. Review the current settings and try again."});
       return reply.send({bindings});
     }

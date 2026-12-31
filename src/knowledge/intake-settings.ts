@@ -82,3 +82,12 @@ export function intakeOverview(store: KnowledgeStore) {
     images: counts("knowledge_vision_queue","status"), described: count("knowledge_image_descriptions"),
   };
 }
+
+export function configureIntakeBatch(store: KnowledgeStore, actorId: number,
+  changes: Array<Parameters<typeof configureIntake>[2] & {generation: string}>) {
+  // Both settings have to match the assignments the administrator reviewed.
+  return store.db.transaction(() => {
+    if (changes.some(c => c.generation !== intakeBinding(store,c.purpose).generation)) return undefined;
+    return changes.map(c => configureIntake(store,actorId,c));
+  }).immediate();
+}

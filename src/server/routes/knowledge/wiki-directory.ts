@@ -12,7 +12,6 @@ import { readCancellation, wikiRead, assertWikiActor } from "./reads.js";
 import { type FastifyRequest, type FastifyReply, type FastifyInstance } from "fastify";
 
 export function registerWikiDirectory(app: FastifyInstance) {
-
   app.get("/api/knowledge/wiki", { onRequest: [app.authenticate] }, async (request, reply) => {
     const query = request.query as Record<string, unknown>;
     const projectId = queryValue(query, "projectId");

@@ -1,12 +1,13 @@
+import { importRunDetail, importRunItems, importRetrySource, retryOptions, importRunExists, ingestJobDetail } from "../../../knowledge/import-history.js";
 import { enqueueProductImport } from "../../../knowledge/ingest-worker.js";
 import { latestImageBackfill, enqueueImageBackfill, BackfillUnavailable } from "../../../knowledge/product-image-backfill.js";
-import { orphanImages, StaleImageScan } from "../../../knowledge/product-image-maintenance.js";
+import { applyImageCleanup, orphanImages, StaleImageScan } from "../../../knowledge/product-image-maintenance.js";
 import { resolveWorkspacePath } from "../../../shared/workspace-path.js";
 import { db } from "../../db/index.js";
 import { users } from "../../db/schema.js";
 import { getKnowledgeStore } from "../../knowledge-context.js";
 import { resolveProject, canReadProject, knowledgeUserEnabled } from "./access.js";
-import { idempotencyKey, replayOrRun, sendError, parseBoundedInt, type KnowledgeRow, safeRows } from "./http.js";
+import { idempotencyKey, replayOrRun, sendError, parseBoundedInt, safeRows } from "./http.js";
 import { listVisibleImportRuns, canReadImportRun } from "./import-runs.js";
 import { eq } from "drizzle-orm";
 import { type FastifyInstance } from "fastify";
@@ -14,7 +15,6 @@ import { existsSync } from "node:fs";
 import { z } from "zod";
 
 export function registerImports(app: FastifyInstance) {
-
   app.post("/api/knowledge/product-documents/import", { onRequest: [app.authenticate] }, async (request, reply) => {
     const body = z.object({ root: z.string().min(1).optional(), projectId: z.number().int().positive().optional(), path: z.string().min(1).optional(), classification: z.enum(["product", "project"]), product: z.string().max(200).optional(), sampleManagerVersion: z.string().max(80).optional(), solution: z.string().max(200).optional(), module: z.string().max(200).optional(), language: z.string().max(20).optional(), authority: z.string().max(80).optional(), documentFamilyId: z.string().max(200).optional(), manifestPath: z.string().min(1).optional() }).refine((value) => Boolean(value.root || (value.projectId && value.path)), "root or projectId/path is required").refine(value => value.classification !== "project" || Boolean(value.projectId), "projectId is required for project material").safeParse(request.body);
     if (!body.success) return reply.status(400).send({ error: "Invalid product document import", details: body.error.issues });
@@ -43,12 +43,7 @@ export function registerImports(app: FastifyInstance) {
     const store = getKnowledgeStore(), input = body.data;
     if (input.action === "scan") return reply.send(orphanImages(store));
     try {
-      const result = store.db.transaction(() => replayOrRun(store, actorId, "product-images:cleanup", idempotencyKey(request), () => {
-        const removed = orphanImages(store, input.scan);
-        store.audit({ actorId, action: "product.images.cleanup", entityType: "product_images", entityId: input.scan,
-          details: { files: removed.files, bytes: removed.bytes } });
-        return removed;
-      }, input)).immediate();
+      const result = applyImageCleanup(store, actorId, input, idempotencyKey(request));
       return reply.send(result);
     } catch (error) {
       if (error instanceof StaleImageScan) return reply.status(409).send({ error: error.message });
@@ -62,15 +57,17 @@ export function registerImports(app: FastifyInstance) {
 
   app.get("/api/knowledge/product-documents/imports/:id", { onRequest: [app.authenticate] }, async (request, reply) => {
     const id = String((request.params as { id: string }).id); const store = getKnowledgeStore();
-    const found = store.db.prepare("SELECT id,status,imported,skipped,failed,started_at,finished_at,source_commit,source_sha256,batch_metadata_json FROM knowledge_ingest_runs WHERE id=?").get(id) as KnowledgeRow | undefined;
+    const found = importRunDetail(store, id);
     if (!found || !await canReadImportRun(reply,store,request.user.id,found)) return reply.status(404).send({ error: "Ingest run not found" });
     const {batch_metadata_json:_metadata,...run}=found;
     run.imageUsage = safeRows(() => JSON.parse(String(_metadata)).imageUsage, undefined);
-    const items = safeRows(() => store.db.prepare("SELECT id,relative_path,document_id,status,source_sha256,warning,error,created_at,updated_at FROM knowledge_product_document_items WHERE run_id=? ORDER BY relative_path").all(id), []);
+    const items = safeRows(() => importRunItems(store, id), []);
     return reply.send({ run, items });
   });
   app.get("/api/knowledge/ingest-jobs/:id", { onRequest: [app.authenticate] }, async (request, reply) => {
-    const id = String((request.params as { id: string }).id); const store = getKnowledgeStore(); const row = store.db.prepare("SELECT id,kind,status,attempts,available_at,started_at,finished_at,result_json,payload_json,error,created_at,updated_at FROM knowledge_ingest_jobs WHERE id=?").get(id) as KnowledgeRow | undefined;
+    const id = String((request.params as { id: string }).id);
+    const store = getKnowledgeStore();
+    const row = ingestJobDetail(store, id);
     if (!row) return reply.status(404).send({ error: "Ingest job not found" });
     if (row.kind === "product_migration" && !request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
     const payload=safeRows(()=>JSON.parse(String(row.payload_json ?? "{}")) as Record<string,unknown>,{});
@@ -91,7 +88,7 @@ export function registerImports(app: FastifyInstance) {
       if (!request.user.isAdmin || !actor?.admin || actor.active !== "active") return reply.status(403).send({ error: "Administrator access is required" });
       const { id } = request.params as { id: string };
       const store = getKnowledgeStore();
-      if (!store.db.prepare("SELECT 1 FROM knowledge_ingest_runs WHERE id=?").get(id)) return reply.status(404).send({ error: "Import not found" });
+      if (!importRunExists(store, id)) return reply.status(404).send({ error: "Import not found" });
       if (request.method === "GET") return reply.send({ job: latestImageBackfill(store, id, actorId) });
       const input = z.discriminatedUnion("action", [
         z.object({ action: z.literal("scan") }).strict(),
@@ -111,12 +108,12 @@ export function registerImports(app: FastifyInstance) {
   app.post("/api/knowledge/product-documents/imports/:id/retry", { onRequest: [app.authenticate] }, async (request, reply) => {
     if (!request.user.isAdmin) return reply.status(403).send({ error: "Administrator access is required" });
     const id = String((request.params as { id: string }).id); const store = getKnowledgeStore();
-    const run = store.db.prepare("SELECT id,source_root,batch_metadata_json FROM knowledge_ingest_runs WHERE id=?").get(id) as KnowledgeRow | undefined;
+    const run = importRetrySource(store, id);
     if (!run?.source_root || !await canReadImportRun(reply,store,request.user.id,run)) return reply.status(404).send({ error: "Retry source is unavailable" });
     try {
-      const metadata = safeRows(() => JSON.parse(String(run.batch_metadata_json ?? "{}")), {}) as Record<string, unknown>;
       const key = idempotencyKey(request) ?? `retry:${id}`;
-      const report = replayOrRun(store, request.user.id, "product-documents:retry", key, () => enqueueProductImport(store, { root: String(run.source_root), sampleManagerVersion: String(metadata.sampleManagerVersion ?? ""), product: metadata.product ? String(metadata.product) : undefined, solution: metadata.solution ? String(metadata.solution) : undefined, module: metadata.module ? String(metadata.module) : undefined, language: metadata.language ? String(metadata.language) : undefined, authority: metadata.authority ? String(metadata.authority) : undefined, documentFamilyId: metadata.documentFamilyId ? String(metadata.documentFamilyId) : undefined, manifestPath: metadata.manifestPath ? String(metadata.manifestPath) : undefined, classification: metadata.classification === "product" || metadata.classification === "project" ? metadata.classification : undefined, sourceProjectId: metadata.sourceProjectId ? String(metadata.sourceProjectId) : undefined, idempotencyKey: key }), { id });
+      const report = replayOrRun(store, request.user.id, "product-documents:retry", key,
+        () => enqueueProductImport(store, retryOptions(run, key)), { id });
       store.audit({ actorId: request.user.id, action: "knowledge.product_documents.retry", entityType: "product_document_batch", entityId: id, details: { retryRunId: report.id } });
       return reply.status(202).send(report);
     } catch (error) { return sendError(reply, error, 400); }

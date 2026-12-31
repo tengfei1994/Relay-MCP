@@ -5,13 +5,8 @@ import type { WikiRead, WikiRepair, WikiSnapshot } from "./wiki-read.js";
 import type { WikiOutlineIndex } from "../knowledge/wiki.js";
 import type { WikiAccessSnapshot } from "../knowledge/wiki-access.js";
 
-/** Only server-created, parameterized read statements may be sent to this worker. */
-export interface KnowledgeReadStatement {
-  sql: string;
-  params?: unknown[];
-  mode: "get" | "all";
-  fallback?: unknown;
-}
+import type { KnowledgeReadStatement } from "../knowledge/read-statement.js";
+export type { KnowledgeReadStatement } from "../knowledge/read-statement.js";
 
 const resolve = createRequire(import.meta.url).resolve;
 const sqliteModule = resolve("better-sqlite3");

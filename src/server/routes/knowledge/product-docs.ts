@@ -1,3 +1,5 @@
+import { countVersions, documentProject, setDiffReview } from "../../../knowledge/product-version-queries.js";
+import { projectReviewer } from "../../../knowledge/review-queries.js";
 import { enqueueProductImport } from "../../../knowledge/ingest-worker.js";
 import { updateProductDocumentLifecycle, correctProductMetadata } from "../../../knowledge/knowledge-products.js";
 import { MigrationController } from "../../../knowledge/migration-control.js";
@@ -13,7 +15,6 @@ import { existsSync } from "node:fs";
 import { z } from "zod";
 
 export function registerProductDocs(app: FastifyInstance) {
-
   app.post("/api/knowledge/product-docs/import", { onRequest: [app.authenticate] }, async (request, reply) => {
     const body = z.object({ root: z.string().min(1).optional(), projectId: z.number().int().positive().optional(), path: z.string().min(1).optional(), classification: z.enum(["product", "project"]), product: z.string().max(200).optional(), sampleManagerVersion: z.string().max(80).optional(), solution: z.string().max(200).optional(), module: z.string().max(200).optional(), language: z.string().max(20).optional(), authority: z.string().max(80).optional(), documentFamilyId: z.string().max(200).optional(), manifestPath: z.string().min(1).optional(), asynchronous: z.boolean().optional().default(true) }).refine((value) => Boolean(value.root || (value.projectId && value.path)), "root or projectId/path is required").refine(value => value.classification !== "project" || Boolean(value.projectId), "projectId is required for project material").safeParse(request.body);
     if (!body.success) return reply.status(400).send({ error: "Invalid product document import", details: body.error.issues });
@@ -57,7 +58,7 @@ export function registerProductDocs(app: FastifyInstance) {
 
   app.get("/api/knowledge/product-docs/:id/diff", { onRequest: [app.authenticate] }, async (request, reply) => {
     const id = String((request.params as { id: string }).id); const against = queryValue(request.query as Record<string, unknown>, "against"); if (!against) return reply.status(400).send({ error: "against is required" });
-    const store = getKnowledgeStore(); const exists = store.db.prepare("SELECT COUNT(*) AS count FROM knowledge_product_documents WHERE id IN (?,?)").get(id, against) as { count?: number }; if (Number(exists.count) !== 2) return reply.status(404).send({ error: "Product document not found" });
+    const store = getKnowledgeStore(); const exists = countVersions(store, id, against); if (Number(exists.count) !== 2) return reply.status(404).send({ error: "Product document not found" });
     try {const diff=await diffProductBackend(store,{leftId:id,rightId:against,userId:request.user.id,isAdmin:false}); if(!knowledgeUserEnabled(request.user.id))return reply.status(403).send({error:"Product Knowledge access denied"}); return reply.send(diff);}catch(error){return sendError(reply,error,error instanceof WeKnoraError?503:404);}
   });
 
@@ -96,13 +97,13 @@ export function registerProductDocs(app: FastifyInstance) {
     if (!body.success) return reply.status(400).send({ error: "Invalid diff review", details: body.error.issues });
     try {
       const store = getKnowledgeStore();
-      const row = store.db.prepare("SELECT project_id FROM knowledge_documents WHERE id = ? AND kind = 'product_document'").get(id) as { project_id?: string } | undefined;
+      const row = documentProject(store, id);
       if (!row) return reply.status(404).send({ error: "Product document not found" });
-      const acl = row.project_id ? store.db.prepare("SELECT can_review FROM knowledge_acl WHERE project_id = ? AND user_id = ?").get(row.project_id, request.user.id) as { can_review?: number } | undefined : undefined;
+      const acl = row.project_id ? projectReviewer(store, row.project_id, request.user.id) : undefined;
       if (!request.user.isAdmin && acl?.can_review !== 1) return reply.status(403).send({ error: "Reviewer access required" });
       const result = replayOrRun(store, request.user.id, "product-documents:diff-review", idempotencyKey(request), () => {
         const now = new Date().toISOString();
-        store.db.prepare("UPDATE knowledge_product_documents SET diff_review_status = ?, diff_reviewed_by = ?, diff_reviewed_at = ?, updated_at = ? WHERE id = ?").run(body.data.status, request.user.id, now, now, id);
+        setDiffReview(store, body.data.status, request.user.id, now, now, id);
         const response = { ok: true, id, against: body.data.against, status: body.data.status, reviewedAt: now };
         store.audit({ actorId: request.user.id, projectId: row.project_id, action: "knowledge.product_document.diff_review", entityType: "product_document", entityId: id, details: { ...response, reason: body.data.reason } });
         return response;

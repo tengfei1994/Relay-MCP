@@ -1,3 +1,5 @@
+import { consumerHeartbeat } from "../../../knowledge/capture-queries.js";
+import { healthQueries } from "../../../knowledge/index-maintenance.js";
 import { relayEventSpoolHealth } from "../../../knowledge/event-sink.js";
 import { getKnowledgeStore } from "../../knowledge-context.js";
 import { safeRows } from "./http.js";
@@ -6,7 +8,7 @@ import { type FastifyReply } from "fastify";
 
 export function captureHealth(store: ReturnType<typeof getKnowledgeStore>) {
   const { spoolPath:_spoolPath,drainingPath:_drainingPath,lastError:_lastError,lastDeadLetterError:_lastDeadLetterError,...spool } = relayEventSpoolHealth();
-  const heartbeat = safeRows(() => store.db.prepare("SELECT last_seen_at,active_until FROM knowledge_consumer_registry WHERE consumer_name = ?").get("knowledge-capture") as { last_seen_at?: string; active_until?: string } | undefined, undefined);
+  const heartbeat = safeRows(() => consumerHeartbeat(store, "knowledge-capture"), undefined);
   const workerStatus = heartbeat?.active_until && Date.parse(heartbeat.active_until) > Date.now() ? "running" : "stale_or_not_seen";
   return {
     database: { status: "available", checkedAt: new Date().toISOString() },
@@ -20,9 +22,6 @@ export function fullHealth(store: ReturnType<typeof getKnowledgeStore>, fts: num
 }
 
 export async function knowledgeHealth(reply: FastifyReply, store: ReturnType<typeof getKnowledgeStore>) {
-  const [fts, vectors] = await knowledgeRead(reply, store, [
-    { sql: "SELECT COUNT(*) AS count FROM knowledge_fts", mode: "get", fallback: { count: 0 } },
-    { sql: "SELECT COUNT(*) AS count FROM knowledge_embeddings", mode: "get", fallback: { count: 0 } },
-  ]) as Array<{ count: number }>;
+  const [fts, vectors] = await knowledgeRead(reply, store, healthQueries()) as Array<{ count: number }>;
   return fullHealth(store, Number(fts.count ?? 0), Number(vectors.count ?? 0));
 }

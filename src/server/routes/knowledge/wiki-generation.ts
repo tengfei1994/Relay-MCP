@@ -1,16 +1,16 @@
+import { generationJobPage, generationJobPayload } from "../../../knowledge/wiki-job-queries.js";
 import { controlWikiGenerationJob, WikiGenerationControlError } from "../../../knowledge/ingest-controls.js";
 import { enqueueWikiGenerationDetailed } from "../../../knowledge/ingest-worker.js";
 import { listWikiTopicGenerationStatuses } from "../../../knowledge/wiki-generation.js";
 import { wikiJobView, wikiFailureMessage } from "../../../knowledge/wiki-job-view.js";
 import { getKnowledgeStore } from "../../knowledge-context.js";
 import { canReadProject, knowledgeUserEnabled } from "./access.js";
-import { queryValue, parseBoundedInt, type KnowledgeRow, safeRows, sendError } from "./http.js";
+import { queryValue, parseBoundedInt, safeRows, sendError } from "./http.js";
 import { type FastifyInstance } from "fastify";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
 export function registerWikiGeneration(app: FastifyInstance) {
-
   app.get("/api/knowledge/wiki/generation", { onRequest: [app.authenticate] }, async (request, reply) => {
     const query = request.query as Record<string, unknown>, projectId = queryValue(query, "projectId"), environment = queryValue(query, "environment");
     if (!projectId && environment) return reply.status(400).send({ error: "environment requires projectId" });
@@ -25,15 +25,10 @@ export function registerWikiGeneration(app: FastifyInstance) {
     const view = wikiJobView(store, scope, canManage);
     const topicRecords = queryValue(query, "view") === "jobs" ? [] : listWikiTopicGenerationStatuses(store, scope);
     const topicStatuses = topicRecords.slice(topicOffset, topicOffset + topicLimit).map(view.topic);
-    const jobScope = "kind='wiki_generation' AND COALESCE(json_extract(payload_json,'$.projectId'),'')=? AND COALESCE(json_extract(payload_json,'$.environment'),'')=?";
-    const jobTotal = Number((store.db.prepare(`SELECT COUNT(*) AS count FROM knowledge_ingest_jobs WHERE ${jobScope}`).get(scopeProject, scopeEnvironment) as { count?: number } | undefined)?.count ?? 0);
-    const jobs = (store.db.prepare(`SELECT * FROM knowledge_ingest_jobs WHERE ${jobScope} ORDER BY CASE WHEN status IN ('queued','running') THEN 0 ELSE 1 END, updated_at DESC, id DESC LIMIT ? OFFSET ?`).all(scopeProject, scopeEnvironment, jobLimit, jobOffset) as KnowledgeRow[]).map(view.job);
-    const activeJobs = (store.db.prepare(`SELECT * FROM knowledge_ingest_jobs WHERE ${jobScope} AND status IN ('queued','running') ORDER BY updated_at DESC, id DESC`).all(scopeProject, scopeEnvironment) as KnowledgeRow[]).map(view.job);
-    const jobId = queryValue(query, "jobId");
-    const focusedRow = !canManage ? undefined : (jobId
-      ? store.db.prepare(`SELECT * FROM knowledge_ingest_jobs WHERE ${jobScope} AND id=?`).get(scopeProject, scopeEnvironment, jobId)
-      : store.db.prepare(`SELECT * FROM knowledge_ingest_jobs WHERE ${jobScope} AND trigger_kind='manual'
-          AND json_array_length(payload_json,'$.topicGroupIds')=1 ORDER BY created_at DESC,rowid DESC LIMIT 1`).get(scopeProject, scopeEnvironment)) as KnowledgeRow | undefined;
+    const page = generationJobPage(store, scopeProject, scopeEnvironment, jobLimit, jobOffset, canManage, queryValue(query, "jobId"));
+    const { jobTotal, focusedRow } = page;
+    const jobs = page.jobs.map(view.job);
+    const activeJobs = page.activeJobs.map(view.job);
     const focusedJob = focusedRow && view.job(focusedRow);
     const states = queryValue(query, "view") === "topics" ? [] : topicRecords.map((topic) => ({
       topic_group_id: topic.topicGroupId,
@@ -65,7 +60,7 @@ export function registerWikiGeneration(app: FastifyInstance) {
     if (!body.success) return reply.status(400).send({ error: "A pause or resume action is required" });
     const id = String((request.params as { id: string }).id);
     try {
-      const row=getKnowledgeStore().db.prepare("SELECT payload_json FROM knowledge_ingest_jobs WHERE id=?").get(id) as {payload_json?:string}|undefined;
+      const row = generationJobPayload(getKnowledgeStore(), id);
       if (!row) return reply.status(404).send({error:"Ingest job not found"});
       const payload=safeRows(()=>JSON.parse(String(row.payload_json ?? "{}")) as Record<string,unknown>,{}),projectId=payload.projectId ? String(payload.projectId) : undefined;
       if (projectId ? !canReadProject(request.user.id,projectId) : !knowledgeUserEnabled(request.user.id)) return reply.status(404).send({error:"Ingest job not found"});

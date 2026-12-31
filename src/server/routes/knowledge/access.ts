@@ -1,9 +1,10 @@
+import { reviewerGrant } from "../../../knowledge/review-queries.js";
+import { pageVisibility } from "../../../knowledge/wiki-scope-queries.js";
 import { type MemoryAccess } from "../../../knowledge/memory-v2.js";
 import { wikiPageVisible, wikiSourcesVisible } from "../../../knowledge/wiki-access.js";
 import { db } from "../../db/index.js";
 import { users, projects } from "../../db/schema.js";
 import { getKnowledgeStore } from "../../knowledge-context.js";
-import { type KnowledgeRow } from "./http.js";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 
@@ -29,7 +30,7 @@ export function canReadProject(userId: number, projectId: string): boolean {
 
 export function assertCurrentWikiAccess(userId: number, pageId: string, projectId?: string, returned?: {sourceRefs?:string[]; citations?:Array<{documentId:string}>}): void {
   if (projectId && !canReadProject(userId,projectId)) throw new Error("Project access denied");
-  const store=getKnowledgeStore(), row=store.db.prepare("SELECT id,project_id,source_refs_json FROM knowledge_wiki_pages WHERE id=?").get(pageId) as KnowledgeRow|undefined;
+  const store = getKnowledgeStore(), row = pageVisibility(store, "id", pageId);
   const canProduct=knowledgeUserEnabled(userId);
   if (!row || !wikiPageVisible(store,row,canProduct,projectId)) throw new Error("Wiki page is unavailable in this scope");
   if (returned && !wikiSourcesVisible(store,[...(returned.sourceRefs ?? []),...(returned.citations ?? []).map(item => item.documentId)],row.project_id ? String(row.project_id) : undefined,canProduct)) throw new Error("Wiki source access changed");
@@ -43,7 +44,7 @@ export function userProjectIds(userId: number): string[] {
 }
 
 export function knowledgeReviewAllowed(store: ReturnType<typeof getKnowledgeStore>, userId: number): boolean {
-  return store.db.prepare("SELECT 1 FROM knowledge_acl WHERE user_id = ? AND can_review = 1 LIMIT 1").get(userId) !== undefined;
+  return reviewerGrant(store, userId) !== undefined;
 }
 
 export function knowledgeUserEnabled(userId: number): boolean {

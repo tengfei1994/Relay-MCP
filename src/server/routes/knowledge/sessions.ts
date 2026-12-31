@@ -16,7 +16,6 @@ export function scopedWorkSessions(store = getKnowledgeStore()): WorkSessionServ
 }
 
 export function registerSessions(app: FastifyInstance) {
-
   // Integrated Knowledge control-plane endpoints (#44-#56). These are
   // additive and deliberately return safe metadata only.
   app.post("/api/knowledge/sessions", { onRequest: [app.authenticate] }, async (request, reply) => {

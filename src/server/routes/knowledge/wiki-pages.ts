@@ -1,3 +1,4 @@
+import { pageScope } from "../../../knowledge/wiki-scope-queries.js";
 import { activeWikiService } from "../../../knowledge/engine-service.js";
 import { wikiRevisionVisible } from "../../../knowledge/wiki-access.js";
 import { attachWikiFigures } from "../../../knowledge/wiki-figures.js";
@@ -9,7 +10,6 @@ import { type FastifyInstance } from "fastify";
 import { z } from "zod";
 
 export function registerWikiPages(app: FastifyInstance) {
-
   app.post("/api/knowledge/wiki", { onRequest: [app.authenticate] }, async (request, reply) => {
     const body = z.object({ environment: z.string().optional(), pageKey: z.string().min(1).max(300), title: z.string().min(1).max(500), body: z.string().min(1), projectId: z.string().optional(), productVersion: z.string().optional(), topicId: z.string().optional(), topicGroupId: z.string().optional(), supportedVersions: z.array(z.string()).max(20).optional(), solution: z.string().optional(), module: z.string().optional(), sourceRefs: z.array(z.string()).max(100).optional(), reason: z.string().min(1).max(2_000) }).safeParse(request.body ?? {});
     if (!body.success) return reply.status(400).send({ error: "Invalid Wiki page" });
@@ -20,7 +20,7 @@ export function registerWikiPages(app: FastifyInstance) {
   // an untrusted link or use the visible list as an authorization decision.
   const assertWikiNavigationScope = (actorId: number, column: "id" | "page_key", identity: string, projectId?: string, environment?: string) => {
     const store = getKnowledgeStore();
-    const row = store.db.prepare(`SELECT project_id,environment FROM knowledge_wiki_pages WHERE ${column}=?`).get(identity) as { project_id?: string | null; environment?: string | null } | undefined;
+    const row = pageScope(store, column, identity);
     const global = Boolean(row && row.project_id == null && row.environment == null);
     if (!row) throw new Error("Wiki page not found in the selected scope");
     if (!projectId && !environment) {

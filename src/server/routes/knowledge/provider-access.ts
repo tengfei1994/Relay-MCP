@@ -1,3 +1,4 @@
+import { embeddingCount } from "../../../knowledge/overview-queries.js";
 import { managedControlPlane } from "../../../knowledge/engine-service.js";
 import { ProviderRegistry } from "../../../knowledge/provider-registry.js";
 import { createManagedProviderRegistry } from "../../../knowledge/provider-setup.js";
@@ -11,7 +12,7 @@ export function managedProviderRegistry(store = getKnowledgeStore()): ProviderRe
 export function weknoraControlPlane(store = getKnowledgeStore()) { return managedControlPlane(store); }
 
 export function knowledgeProviderSummary(store: ReturnType<typeof getKnowledgeStore>): Array<Record<string, unknown>> {
-  const vectorCount = safeRows(() => Number((store.db.prepare("SELECT COUNT(*) AS count FROM knowledge_embeddings").get() as { count?: number }).count ?? 0), 0);
+  const vectorCount = safeRows(() => Number((embeddingCount(store)).count ?? 0), 0);
   const configured = (name: string) => Boolean(process.env[name] && String(process.env[name]).trim());
   const builtIns = [
     { name: "FTS5", type: "lexical", model: "sqlite-fts5", status: "ready", configured: true, secretConfigured: false, lastCallAt: null, errorRate: null },

@@ -13,7 +13,6 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
 export function registerProviders(app: FastifyInstance) {
-
   app.get("/api/knowledge/providers/managed", { onRequest: [app.authenticate] }, async (request, reply) => {
     const vision=request.user.isAdmin ? intakeBinding(getKnowledgeStore(),"vision_llm") : undefined;
     const intake = vision ? { memory:intakeBinding(getKnowledgeStore(),"candidate_llm"), vision } : undefined;

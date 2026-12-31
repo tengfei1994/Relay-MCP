@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { ArrowLeft, ArrowRight, BookOpen, FolderOpen, Layers, Loader2 } from "lucide-react";
@@ -13,12 +13,16 @@ export default function LoginPage({ initialMode = "login" }: { initialMode?: "lo
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
-  const notice = location.state?.submitted
+  const confirmation = useRef<HTMLParagraphElement>(null);
+  const submitted = Boolean(location.state?.submitted);
+  const notice = submitted
     ? "Your request was submitted. An administrator must approve it before you can sign in."
     : sessionStorage.getItem("relay-session-expired") ? "Your session has ended. Please sign in again." : "";
   useEffect(() => {
+    if (submitted) confirmation.current?.scrollIntoView({ block: "center" });
+    else window.scrollTo(0, 0);
     setError(""); setPassword(""); setShowPassword(false);
-  }, [mode]);
+  }, [mode, submitted]);
   const [loading, setLoading] = useState(false);
   const { login, register } = useAuth();
   const navigate = useNavigate();
@@ -61,7 +65,7 @@ export default function LoginPage({ initialMode = "login" }: { initialMode?: "lo
           <div><label htmlFor="username" className="mb-1.5 block text-sm font-medium">Username</label><input id="username" type="text" minLength={2} maxLength={50} autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} required className="w-full rounded-field border border-line-strong bg-white px-3 py-2.5 text-sm text-fg focus:border-mint focus:outline-none focus:ring-2 focus:ring-mint/20" />{mode === "register" && <p className="mt-1 text-xs text-muted">Use letters, numbers, hyphens or underscores.</p>}</div>
           <div><label htmlFor="password" className="mb-1.5 block text-sm font-medium">Password</label><div className="auth-password"><input id="password" type={showPassword ? "text" : "password"} minLength={6} autoComplete={mode === "login" ? "current-password" : "new-password"} value={password} onChange={(event) => setPassword(event.target.value)} required className="w-full rounded-field border border-line-strong bg-white px-3 py-2.5 text-sm text-fg focus:border-mint focus:outline-none focus:ring-2 focus:ring-mint/20" /><button type="button" className="auth-password-toggle" aria-label="Show password" title={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} onClick={() => setShowPassword((visible) => !visible)}>{showPassword ? "Hide" : "Show"}</button></div></div>
           {error && <p role="alert" className="rounded-field border border-coral/50 bg-coral/10 px-3 py-2 text-sm text-coral">{error}</p>}
-          {notice && <p role="status" className="rounded-field border border-mint/40 bg-mint/10 px-3 py-2 text-sm text-fg">{notice}</p>}
+          {notice && <p ref={confirmation} role="status" className="rounded-field border border-mint/40 bg-mint/10 px-3 py-2 text-sm text-fg">{notice}</p>}
           <button type="submit" disabled={loading} className="auth-submit">{loading ? "Please wait…" : mode === "login" ? "Sign in" : "Submit request"}{loading ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <ArrowRight size={16} aria-hidden="true" />}</button>
         </form>
         <p className="mt-5 text-center text-sm text-muted">{mode === "login" ? "No account?" : "Already have an account?"}{" "}<Link to={mode === "login" ? "/apply" : "/login"} state={{ from: location.state?.from }} className="inline-flex min-h-10 items-center text-mint hover:underline">{mode === "login" ? "Request access" : "Sign in"}</Link></p>

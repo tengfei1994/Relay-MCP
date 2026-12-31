@@ -19,6 +19,8 @@ type Props = {
 };
 type Choice = InstanceRecord | CandidateRecord;
 const saved = (value: Choice): value is InstanceRecord => "id" in value;
+const ambiguous = (item: Choice, found: CandidateRecord[] = []) =>
+  found.filter(candidate => candidate.name.trim().toLowerCase() === item.name.trim().toLowerCase()).length > 1;
 const environments = ["test", "validation", "production"];
 const missingInstance = "The selected instance is no longer available. Choose another instance or skip this step.";
 
@@ -87,7 +89,8 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
   // so switching radio choices after a resume cannot discard a warning.
   const reviewRequired = scanning || !!scanError || (!discovery && !!start.reviewRequired) ||
     confirmed.some(item => !!warnings.get(item.id) && !requiresReview(item));
-  const review = selected && (saved(selected) ? warnings.get(selected.id) : requiresReview(selected));
+  const conflict = selected && !saved(selected) && ambiguous(selected, discovery);
+  const review = selected && (saved(selected) ? warnings.get(selected.id) : conflict || requiresReview(selected));
   const occupied = conflicts?.id === selection ? conflicts?.rows.get(environment.trim().toLowerCase()) : undefined;
   const checking = selection !== "new" && (!chosen || conflicts?.id !== selection);
   const duplicate = selection === "new" && available.some(p => p.name === newName.trim());
@@ -99,6 +102,14 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
     setSelected(item);
     setAcknowledged(false);
     setError("");
+  }
+
+  function changeRoot(folder: string) {
+    setRoot(folder);
+    if (!discovery) return;
+    setDiscovery(undefined);
+    if (user) setPendingChecks(scanReview(user.id, server));
+    pick(selected && saved(selected) ? selected : undefined);
   }
 
   function changeServer() {
@@ -153,7 +164,9 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
       setConfirmed(current);
       setDiscovery(found);
       const options = choicesForServer(current, found);
-      pick(missing ? undefined : latest ?? options.find(item => !saved(item) && !requiresReview(item)) ?? options[0]);
+      pick(missing ? undefined : latest ??
+        options.find(item => !saved(item) && !requiresReview(item) && !ambiguous(item, found)) ??
+        options.find(item => saved(item) || !ambiguous(item, found)));
     } catch (reason) {
       if (mounted.current) { setScanError(errorMessage(reason)); pick(missing ? undefined : preferred ?? existing[0]); }
     } finally {
@@ -259,18 +272,14 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
       if (user && scanSnapshot(user.id, server) !== knownScan.current) {
         throw new Error("Another scan changed this server. Scan again before importing.");
       }
-      const matches = discovery?.filter(item => item.name.trim().toLowerCase() === selected.name.trim().toLowerCase());
-      const ambiguous = (matches?.length ?? 0) > 1;
       // A lost response can leave a committed import without an ID in this tab.
-      if (ambiguous) rememberScan("all");
+      if (conflict) rememberScan("all");
       const imported = instanceFrom((await api.saveInstance(server.id, { ...selected, expectedSetupRef }, true)).instance);
       if (!mounted.current) return;
       if (!imported || imported.serverId !== server.id) throw new Error("Could not confirm the imported instance. Refresh the list.");
       setConfirmed(items => [...items, imported]);
       pick(imported);
-      // Importing one of several same-name installations can expose a conflict.
-      // Keep it selected with the comparison visible until explicitly confirmed.
-      if (savedInstanceWarning(imported, discovery) && (!acknowledged || ambiguous)) return;
+      if (savedInstanceWarning(imported, discovery) && !acknowledged) return;
       continueWith(imported);
     });
   }
@@ -333,7 +342,7 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
       {canScan && <details className="setup-extra" open={scanError || discovery?.length === 0 ? true : undefined}>
         <summary>Custom scan folder</summary>
         <Field label="Windows folder" hint="Leave blank to search default locations.">
-          <Input value={root} onChange={e => setRoot(e.target.value)} placeholder="D:\SampleManager"/>
+          <Input value={root} onChange={e => changeRoot(e.target.value)} disabled={busy} placeholder="D:\SampleManager"/>
         </Field>
       </details>}
       {canScan && !scanError && discovery?.length === 0 && <p role="status">No installations found. Check the folder and try again or continue without an instance.</p>}
@@ -345,7 +354,7 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
         <span><strong>{item.name}</strong> · {item.version || runtimeLabel(item.runtimeKind)}
           <small>{item.rootPath}</small><small>Database · {databaseLabel(item)}</small>
         </span>
-        {(saved(item) ? warnings.get(item.id) : requiresReview(item)) ? <StatusPill status="Review" tone="warn"/> :
+        {(saved(item) ? warnings.get(item.id) : requiresReview(item) || ambiguous(item, discovery)) ? <StatusPill status="Review" tone="warn"/> :
           saved(item) ? <StatusPill status="Imported" tone="neutral"/> :
           <StatusPill status={item.databaseProbe?.status === "verified" ? "Verified" : "Detected"} tone="ok"/>}
       </label>)}
@@ -363,7 +372,10 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
           </div>)}
       </details>}
       {canScan && review && selected && <div className="setup-warning"><TriangleAlert size={15}/>
-        <span>{saved(selected) ? warnings.get(selected.id) : selected.warnings?.join(" ") || "Relay couldn’t verify this installation."}</span>
+        <span>{saved(selected) ? warnings.get(selected.id) : [
+          conflict && "Multiple installations share this name. Confirm the path and database for " + selected.rootPath + " before importing.",
+          selected.warnings?.join(" "),
+        ].filter(Boolean).join(" ") || "Relay couldn’t verify this installation."}</span>
         <label className="agent-replace"><input type="checkbox" checked={acknowledged} onChange={e => setAcknowledged(e.target.checked)}/>I’ve reviewed the installation and database settings.</label>
       </div>}
       {notice}

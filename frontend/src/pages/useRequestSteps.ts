@@ -15,6 +15,8 @@ export function useRequestSteps(count: number) {
     let frame = 0;
     let previous = -1;
     let travel = 0;
+    let start = 0;
+    let end = 0;
     let reading = false;
     let belowOffset: number | null = null;
 
@@ -55,20 +57,25 @@ export function useRequestSteps(count: number) {
       track.toggleAttribute("data-pinned", fits);
       const bounds = track.getBoundingClientRect();
       const nextTravel = fits ? bounds.height - panel.getBoundingClientRect().height : 0;
+      const nextStart = window.scrollY + bounds.top;
+      const nextEnd = nextStart + bounds.height;
 
-      // Rotation and motion settings can add or remove the entire scroll track.
-      // Keep the current step or the position of the content below it, including
-      // in browsers that do not automatically anchor scroll during a resize.
-      if (travel !== nextTravel) {
-        if (reading) {
-          const fraction = travel ? previous : (selected.current + .5) / count;
-          const top = window.scrollY + bounds.top + nextTravel * fraction;
-          window.scrollTo({ top, behavior: "instant" });
-        } else if (belowOffset !== null) {
-          const offset = Math.min(belowOffset, window.innerHeight / 2);
-          window.scrollTo({ top: window.scrollY + bounds.bottom - offset, behavior: "instant" });
-        }
+      // Resizing can move the hero above the track independently of pinning.
+      // Preserve progress within the selected step, including at pixel boundaries.
+      if (reading && (travel || nextTravel) && (start !== nextStart || travel !== nextTravel)) {
+        const stepSize = nextTravel / count;
+        const inset = Math.min(1, stepSize / 2);
+        const from = selected.current * stepSize;
+        const desired = travel ? previous * nextTravel : from + stepSize / 2;
+        const offset = Math.max(from + inset, Math.min(from + stepSize - inset, desired));
+        window.scrollTo({ top: nextStart + offset, behavior: "instant" });
+      } else if (belowOffset !== null && end !== nextEnd) {
+        // Preserve the next section's screen position without relying on browser anchoring.
+        const offset = Math.min(belowOffset, window.innerHeight);
+        window.scrollTo({ top: nextEnd - offset, behavior: "instant" });
       }
+      start = nextStart;
+      end = nextEnd;
       travel = nextTravel;
       if (!travel) {
         previous = -1;
@@ -80,6 +87,8 @@ export function useRequestSteps(count: number) {
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(panel);
+    const hero = track.previousElementSibling;
+    if (hero) observer.observe(hero);
     window.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", measure);
     motion.addEventListener("change", measure);

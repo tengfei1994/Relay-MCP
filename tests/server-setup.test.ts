@@ -93,8 +93,9 @@ test("setup checkpoints remember IDs but neither credentials nor discovery data"
     assert.equal(readSetup(20, { ...device, setupRef: "replaced" }), undefined);
     saveSetup(20, device, { ...progress, projectId: "new" });
     assert.equal(readSetup(20, device)?.projectId, "new");
-    saveSetup(20, device, { stage: "scan", chooseAgain: true });
+    saveSetup(20, device, { stage: "scan", chooseAgain: true, pathRequired: true });
     assert.equal(readSetup(20, device)?.chooseAgain, true);
+    assert.equal(readSetup(20, device)?.pathRequired, true);
     const flagged = { ...progress, stage: "choose" as const, reviewRequired: true, instanceRevision: "version" };
     saveSetup(20, device, flagged);
     assert.deepEqual(readSetup(20, device), flagged);

@@ -208,7 +208,7 @@ function Connection({ serverId, project, onClose, start, writeSetup, expectedRef
         // A replacement connection needs fresh confirmation before using a saved instance.
         stage: scan ? "scan" : resume?.instanceId ? "choose" : "link",
         instanceId: resume?.instanceId, instanceRevision: resume?.instanceRevision,
-        chooseAgain: resume?.chooseAgain,
+        chooseAgain: resume?.chooseAgain, pathRequired: resume?.pathRequired,
         reviewRequired: !!selected || resume?.reviewRequired,
         projectId: project?.id ?? resume?.projectId, environment: resume?.environment,
       };

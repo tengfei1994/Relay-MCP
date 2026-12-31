@@ -6,6 +6,7 @@ export type SetupTarget = {
   instanceId?: number;
   instanceRevision?: string;
   chooseAgain?: boolean;
+  pathRequired?: boolean;
   reviewRequired?: boolean;
   projectId?: number | "new";
   environment?: string;
@@ -65,6 +66,7 @@ export function saveSetup(actor: number, server: Device, target?: SetupTarget) {
       projectId: target.projectId, instanceId: target.instanceId, environment: target.environment,
       instanceRevision: target.instanceRevision, reviewRequired: target.reviewRequired || undefined,
       chooseAgain: target.chooseAgain || undefined,
+      pathRequired: target.pathRequired || undefined,
     }));
   } catch { /* Storage may be disabled. The current dialog still works. */ }
 }
@@ -95,6 +97,7 @@ export function readSetup(actor: number, server: Device): SetupTarget | undefine
       ...(typeof item.instanceRevision === "string" ? { instanceRevision: item.instanceRevision } : {}),
       ...(item.reviewRequired === true ? { reviewRequired: true } : {}),
       ...(item.chooseAgain === true ? { chooseAgain: true } : {}),
+      ...(item.pathRequired === true ? { pathRequired: true } : {}),
       projectId: item.projectId === "new" || Number.isSafeInteger(item.projectId) ? item.projectId : undefined,
       environment: typeof item.environment === "string" ? item.environment : undefined,
     };

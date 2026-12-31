@@ -52,6 +52,8 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
   const [newName, setNewName] = useState("");
   const [environment, setEnvironment] = useState(start.environment ?? "test");
   const [path, setPath] = useState("");
+  const [omitPath, setOmitPath] = useState(false);
+  const needsPath = !!start.pathRequired && !omitPath;
   const [stage, setStage] = useState<"choose" | "link" | "done">(
     !windows || (start.stage === "link" && !start.instanceId) ? "link" : "choose");
   const [instance, setInstance] = useState<InstanceRecord>();
@@ -96,7 +98,7 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
   const occupied = conflicts?.id === selection ? conflicts?.rows.get(environment.trim().toLowerCase()) : undefined;
   const checking = selection !== "new" && (!chosen || conflicts?.id !== selection);
   const duplicate = selection === "new" && available.some(p => p.name === newName.trim());
-  const invalid = checking || !environment.trim() || environment.trim().length > 50 || (!agent && !path.trim()) || !!occupied ||
+  const invalid = checking || !environment.trim() || environment.trim().length > 50 || ((!agent || needsPath) && !path.trim()) || !!occupied ||
     (selection === "new" && (!canCreate || duplicate || !/^[a-zA-Z0-9_-]{1,100}$/.test(newName.trim())));
 
   function pick(item?: Choice) {
@@ -236,14 +238,16 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
   useEffect(() => {
     if (!user || reading || (stage === "choose" && listError) || stage === "done" || result) return;
     const savedChoice = stage === "link" ? instance : selected && saved(selected) ? selected : undefined;
+    const rediscover = scanning || (discovery && (selected ? !saved(selected) || review : choices.some(item => !saved(item))));
     writeSetup?.({
-      stage: stage === "choose" && !root.trim() && (scanning || discovery && selected && (!saved(selected) || review)) ? "scan" : stage,
+      stage: stage === "choose" && !root.trim() && rediscover ? "scan" : stage,
       projectId: selection,
       instanceId: savedChoice?.id ?? missingId, instanceRevision: savedChoice?.revision,
       reviewRequired, chooseAgain: stage === "choose" && chooseAgain,
+      pathRequired: needsPath || !!path.trim(),
       environment,
     });
-  }, [stage, scanning, reading, listError, instance, selected, missingId, selection, environment, user, server, result, root, review, reviewRequired, discovery, chooseAgain]);
+  }, [stage, scanning, reading, listError, instance, selected, missingId, selection, environment, user, server, result, root, review, reviewRequired, discovery, chooseAgain, confirmed, needsPath, path]);
 
   useEffect(() => {
     if (stage !== "link" || typeof selection !== "number") return;
@@ -434,8 +438,14 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
       {conflictError && chosen && <div role="alert">{conflictError} <Button type="button" variant="ghost" onClick={() => setAttempt(n => n + 1)}>Retry</Button></div>}
       {occupied && <p role="alert" className="setup-warning">{environment.trim()} already uses {occupied}. Choose another environment.</p>}
       {environment.trim().length > 50 && <p role="alert" className="setup-warning">Use at most 50 characters for the environment.</p>}
-      {agent ? <details className="setup-extra"><summary>Remote path (optional)</summary>
-        <Field label="Windows folder"><Input value={path} disabled={busy} onChange={e => setPath(e.target.value)}/></Field>
+      {agent && start.pathRequired ? <div className="agent-setup-stack">
+        <Field label="Remote path" hint="Remote paths are not saved. Re-enter the folder or confirm you want to omit it.">
+          <Input value={path} disabled={busy || omitPath} required={needsPath} onChange={e => setPath(e.target.value)}/>
+        </Field>
+        <label className="agent-replace"><input type="checkbox" disabled={busy} checked={omitPath}
+          onChange={e => { setOmitPath(e.target.checked); setPath(""); }}/>Link without a remote path</label>
+      </div> : agent ? <details className="setup-extra"><summary>Remote path (optional)</summary>
+        <Field label={windows ? "Windows folder" : "Remote folder"}><Input value={path} disabled={busy} onChange={e => setPath(e.target.value)}/></Field>
       </details> : <Field label="Remote path" required hint="Relay will create this folder over SSH if it does not exist.">
         <Input value={path} disabled={busy} required onChange={e => setPath(e.target.value)}/>
       </Field>}

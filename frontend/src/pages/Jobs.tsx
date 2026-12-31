@@ -232,7 +232,7 @@ function ScopedJobs() {
     if (!selectedId) position.current = undefined;
     else if (index >= 0) position.current = { id: selectedId, index };
   }, [selectedId, index]);
-  if (selectedId && (jobs || error) && index < 0) {
+  if (selectedId && index < 0) {
     const slot = position.current?.id === selectedId ? position.current.index : 0;
     rows.splice(slot, 0, { id: selectedId, job: jobs?.find(job => job.id === selectedId && sameJobProject(job, selectedProject)) });
   }

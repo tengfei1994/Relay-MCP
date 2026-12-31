@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkConnection, choicesForServer, linkedEnvironments, readSetup, requiresReview, savedInstanceWarning, saveSetup, suggestedTokenEnvironment } from "../frontend/src/lib/server-setup.js";
+import { checkConnection, choicesForServer, linkedEnvironments, readSetup, requiresReview, savedInstanceWarning, saveSetup, setupEntry, suggestedTokenEnvironment } from "../frontend/src/lib/server-setup.js";
 
 const candidate = {
   name: "SM_TEST", rootPath: "D:/test", runtimeKind: "dotnet", exePath: "D:/test/bin", formsPath: "D:/test/forms",
@@ -88,6 +88,14 @@ test("setup checkpoints remember IDs but neither credentials nor discovery data"
     const flagged = { ...progress, stage: "choose" as const, reviewRequired: true, instanceRevision: "version" };
     saveSetup(20, device, flagged);
     assert.deepEqual(readSetup(20, device), flagged);
+    const direct = { stage: "link" as const, instanceId: 32 };
+    assert.deepEqual(setupEntry(20, device, direct), { ...direct, reviewRequired: true });
+    assert.deepEqual(setupEntry(20, { ...device, setupRef: "other" }, direct), direct);
+    saveSetup(20, device, { ...flagged, stage: "scan" });
+    assert.deepEqual(setupEntry(20, device, { stage: "choose", projectId: 8 }),
+      { stage: "scan", projectId: 8, reviewRequired: true });
+    assert.equal(setupEntry(20, device, direct).stage, "scan");
+    assert.equal(setupEntry(20, device, { stage: "link" }).stage, "link");
     saveSetup(20, device);
     assert.equal(readSetup(20, device), undefined);
   } finally {

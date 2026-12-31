@@ -42,6 +42,19 @@ export function readSetup(actor: number, server: Device): SetupTarget | undefine
   } catch { return; }
 }
 
+// A new entry point may change the project or selected instance. Pending checks
+// still belong to the same connection, including before its first heartbeat.
+export function setupEntry(actor: number | undefined, server: Device, request: SetupTarget): SetupTarget {
+  const prior = actor === undefined ? undefined : readSetup(actor, server);
+  if (!prior) return request;
+  const serverOnly = request.stage === "link" && !request.instanceId;
+  return {
+    ...request,
+    stage: !serverOnly && prior.stage === "scan" ? "scan" : request.stage,
+    reviewRequired: request.reviewRequired || prior.reviewRequired,
+  };
+}
+
 export function choicesForServer(saved: InstanceRecord[], discovered: CandidateRecord[]) {
   const names = new Set(saved.map(item => item.name.trim().toLowerCase()));
   return [...saved, ...discovered.filter(item => !names.has(item.name.trim().toLowerCase()))];

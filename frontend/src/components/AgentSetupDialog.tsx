@@ -3,7 +3,7 @@ import { ArrowRight, Download, Laptop, Plus, RefreshCw, Server, ShieldCheck } fr
 import { api, type AgentSetupState, type RelayServerSummary } from "../api/client";
 import type { Project } from "../context/ProjectScope";
 import { useAuth } from "../App";
-import { saveSetup, type SetupTarget } from "../lib/server-setup";
+import { saveSetup, setupEntry, type SetupTarget } from "../lib/server-setup";
 import { ServerGraphic, SetupProgress } from "./SetupProgress";
 import { ServerTargets } from "./ServerTargets";
 import { Button, CopyButton, Dialog, Field, Input, Select, StatusPill } from "./ui";
@@ -39,6 +39,7 @@ function downloadDetails(details: string) {
 
 export function AgentSetupDialog(props: Props) {
   const { project, onClose } = props;
+  const { user } = useAuth();
   const [device, setDevice] = useState<RelayServerSummary | "new">();
   const [choices, setChoices] = useState<RelayServerSummary[]>();
   const [attempt, setAttempt] = useState(0);
@@ -73,7 +74,7 @@ export function AgentSetupDialog(props: Props) {
   const fromList = device && device !== "new" ? device : undefined;
   return <Connection {...props} serverId={fromList?.id ?? props.serverId}
     expectedRef={fromList?.setupRef ?? props.expectedRef} mode={fromList?.connectionMode ?? props.mode}
-    start={fromList ? { stage: "choose", projectId: project?.id } : props.start}
+    start={fromList ? setupEntry(user?.id, fromList, { stage: "choose", projectId: project?.id }) : props.start}
     onBack={device ? () => setDevice(undefined) : undefined} />;
 }
 

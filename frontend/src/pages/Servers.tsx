@@ -5,7 +5,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../App";
 import { useProjectScope } from "../context/ProjectScope";
 import { api, type ServerLinkSummary } from "../api/client";
-import { readSetup, saveSetup, type SetupTarget } from "../lib/server-setup";
+import { readSetup, saveSetup, setupEntry, type SetupTarget } from "../lib/server-setup";
 import "./servers.css";
 import { ServerInstances } from "./Instances";
 import { Button, ConfirmDialog, CopyButton, Dialog, Field, Input, PageHeader, Select, Skeleton, StatusPill, useToast } from "../components/ui";
@@ -330,7 +330,8 @@ export default function ServersPage() {
     setShowAdd(true);
   }
   function setup(server: Server, start?: SetupTarget) {
-    setPairing({ serverId: server.id, expectedRef: server.setupRef, mode: server.connectionMode, start });
+    setPairing({ serverId: server.id, expectedRef: server.setupRef, mode: server.connectionMode,
+      start: start && setupEntry(user?.id, server, start) });
   }
   const addDirty = showAdd && JSON.stringify(newServer) !== addInitialRef.current;
   const editDirty = editServer !== null && JSON.stringify(editForm) !== editInitialRef.current;

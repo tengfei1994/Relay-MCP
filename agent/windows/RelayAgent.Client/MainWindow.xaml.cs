@@ -9,6 +9,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Text;
 using System.Text.RegularExpressions;
+using static RelayAgent.Client.ConnectionSettings;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -980,23 +981,11 @@ namespace RelayAgent.Client
 
         private AgentConfig ReadConfigurationFromView()
         {
-            var relayUrl = Equals(RelayUrlBox.Tag, "protected")
-                ? _loadedConfig.RelayUrl
-                : RelayUrlBox.Text.Trim();
-            var token = Equals(AgentTokenBox.Tag, "protected")
-                ? _loadedConfig.Token
-                : AgentTokenBox.Password.Trim();
-
-            return new AgentConfig
-            {
-                RelayUrl = relayUrl,
-                AgentId = AgentIdBox.Text.Trim(),
-                Token = token,
-                PollSeconds = ReadInteger(PollSecondsBox.Text, 10, 2, 120),
-                AuditEnabled = AuditEnabledCheck.IsChecked == true,
-                AuditLogPayloads = AuditPayloadsCheck.IsChecked == true,
-                AuditRetentionDays = ReadInteger(AuditRetentionBox.Text, 14, 1, 365)
-            };
+            return ConnectionSettings.Read(_loadedConfig,
+                Equals(RelayUrlBox.Tag, "protected") ? null : RelayUrlBox.Text,
+                Equals(AgentTokenBox.Tag, "protected") ? null : AgentTokenBox.Password,
+                AgentIdBox.Text, PollSecondsBox.Text, AuditEnabledCheck.IsChecked == true,
+                AuditPayloadsCheck.IsChecked == true, AuditRetentionBox.Text);
         }
 
         private async void TestRelayAsync()
@@ -1004,31 +993,12 @@ namespace RelayAgent.Client
             try
             {
                 var config = ReadConfigurationFromView();
-                config.Validate();
                 SetFooter("Testing Relay connection...");
-                using (var client = new HttpClient())
+                using (var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) })
                 {
-                    client.Timeout = TimeSpan.FromSeconds(15);
-                    client.DefaultRequestHeaders.Add("Authorization", "Bearer " + AgentConfig.NormalizeToken(config.Token));
-                    client.DefaultRequestHeaders.Add("X-Relay-Agent-Id", config.AgentId);
-                    using (var request = new HttpRequestMessage(
-                        HttpMethod.Get,
-                        config.RelayUrl.TrimEnd('/') + AgentProtocol.ConnectionStatusPath(config.AgentId)))
-                    using (var response = await HttpAuditStore.SendAsync(
-                        client,
-                        request,
-                        config,
-                        "",
-                        CancellationToken.None))
-                    {
-                        var hasHeartbeat = await AgentProtocol.ValidateConnectionAsync(response, config.AgentId);
-                        SetFooter("Relay connection verified.");
-                        SetConnectionNotice(
-                            hasHeartbeat
-                                ? "Relay authentication succeeded. Agent has checked in."
-                                : "Relay authentication succeeded. Agent has not checked in yet; start the service.",
-                            SuccessBrush);
-                    }
+                    var notice = await ConnectionSettings.TestAsync(config, client);
+                    SetFooter("Relay connection verified.");
+                    SetConnectionNotice(notice, SuccessBrush);
                 }
                 RefreshAudit();
                 RefreshRuntimeStatus();
@@ -2687,23 +2657,6 @@ namespace RelayAgent.Client
                 ? Convert.ToString(comboBox == null ? null : comboBox.SelectedItem)
                 : Convert.ToString(item.Content);
             return string.IsNullOrWhiteSpace(value) ? fallback : value;
-        }
-
-        private static int ReadInteger(
-            string value,
-            int fallback,
-            int minimum,
-            int maximum)
-        {
-            int parsed;
-            return int.TryParse(value, out parsed)
-                ? Clamp(parsed, minimum, maximum)
-                : fallback;
-        }
-
-        private static int Clamp(int value, int minimum, int maximum)
-        {
-            return Math.Max(minimum, Math.Min(value, maximum));
         }
 
         private static string FormatAccessLevel(DatabaseAccessLevel level)

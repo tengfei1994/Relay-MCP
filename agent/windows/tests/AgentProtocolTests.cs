@@ -112,6 +112,20 @@ internal static class AgentProtocolTests
     private static async Task RunAsync()
     {
         await CheckPairing();
+        var saved = new AgentConfig { RelayUrl = "https://relay.example/", Token = "Bearer header.payload.signature" };
+        var settings = ConnectionSettings.Read(saved, null, null, " win-test ", "0", false, false, "999");
+        Require(settings.PollSeconds == 2 && settings.AuditRetentionDays == 365, "Bound numeric settings.");
+        var handler = new PairingFixture();
+        using (var client = new HttpClient(handler))
+        {
+            Require((await ConnectionSettings.TestAsync(settings, client)).Contains("not checked in yet"), "Await first heartbeat.");
+            handler.CheckedIn = true;
+            Require((await ConnectionSettings.TestAsync(settings, client)).Contains("has checked in."), "Report online status.");
+            var empty = ConnectionSettings.Read(saved, null, " ", "win-test", "", false, false, "");
+            Require(empty.PollSeconds == 10 && empty.AuditRetentionDays == 14, "Restore numeric defaults.");
+            await ExpectFailure(() => ConnectionSettings.TestAsync(empty, client), "Agent token is required");
+            Require(saved.Token.StartsWith("Bearer "), "Do not mutate saved credentials during connection tests.");
+        }
         Require(AgentProtocol.ConnectionStatusPath("agent one/2") == "/api/agents/agent%20one%2F2",
             "Connection testing must use the non-claiming status endpoint and escape the Agent ID.");
 

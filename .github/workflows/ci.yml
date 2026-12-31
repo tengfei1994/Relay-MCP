@@ -55,6 +55,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: microsoft/setup-msbuild@v2
+      - name: Build Windows Agent desktop and service executable
+        run: msbuild agent/windows/RelayAgent.Client/RelayAgent.Client.csproj /p:Configuration=Release /nologo
       - name: Build Agent protocol tests (.NET Framework 4.8)
         run: msbuild agent/windows/tests/AgentProtocolTests.csproj /p:Configuration=Release /nologo
       - name: Run Agent protocol tests

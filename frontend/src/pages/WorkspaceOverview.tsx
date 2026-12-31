@@ -6,7 +6,7 @@ import { useProjectScope } from "../context/ProjectScope";
 import { healthLabels, useRelayHealth } from "../context/RelayHealth";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
 import { PageHeader } from "../components/ui";
-import { useAuth } from "../App";
+import { useAuth } from "../context/AuthContext";
 import "./workspace-overview.css";
 
 type FileEntry = { name: string; type: string; modifiedAt?: string };

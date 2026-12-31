@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, Images } from "lucide-react";
 import { api } from "../../api/client";
-import { useAuth } from "../../App";
+import { useAuth } from "../../context/AuthContext";
 import type { KnowledgeScope } from "../../knowledge/integrated-search";
 import { Button, Combobox } from "../ui";
 import { modelChoices, selectedModel, type RuntimeModel } from "../../knowledge/provider-models";

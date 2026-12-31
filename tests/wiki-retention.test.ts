@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { createKnowledgeStore } from "../src/knowledge/store.js";
 import { WikiService } from "../src/knowledge/wiki.js";
 import { dueWikiRetention, indexRetentionLinks, prepareRetentionLinks, previewWikiRetention, runWikiRetention, setWikiRetention, wikiRetentionPolicy, WikiLinkIndexRequired } from "../src/knowledge/wiki-retention.js";
-import { dispatchDueWikiRetention, startWikiRetention, wikiRetentionPreview } from "../src/knowledge/wiki-retention-dispatch.js";
+import { dispatchDueWikiRetention, retentionDiagnostic, startWikiRetention, wikiRetentionPreview } from "../src/knowledge/wiki-retention-dispatch.js";
 
 const initial = new Date("2026-01-01T00:00:00.000Z");
 const due = new Date("2026-03-01T00:00:00.000Z");
@@ -505,7 +505,11 @@ test("failed worker backs off and shutdown waits for a different scope's in-flig
   setWikiRetention(store,config,1,new Date(0));
   setWikiRetention(store,{...config,scope},1,new Date(1000));
   writeFileSync(archives,"unavailable");
-  await assert.rejects(dispatchDueWikiRetention(store));
+  await assert.rejects(dispatchDueWikiRetention(store), error => {
+    assert.deepEqual(retentionDiagnostic(error), {mode:"run",reason:"archive",exitCode:1});
+    return true;
+  });
+  assert.deepEqual(retentionDiagnostic(Error(archives)), {reason:"unavailable"});
   assert.equal(wikiRetentionPolicy(store,{}).lastResult?.status,"failed");
   assert.equal(dueWikiRetention(store)?.projectId,"1");
   rmSync(archives);

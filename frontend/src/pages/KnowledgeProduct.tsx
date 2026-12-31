@@ -6,7 +6,7 @@ import { useProjectScope } from "../context/ProjectScope";
 import { buildKnowledgeScope, knowledgeItemScope, withKnowledgeScope, type KnowledgeScope } from "../knowledge/integrated-search";
 import { LazyKnowledgeMarkup as KnowledgeMarkup } from "../components/LazyKnowledgeMarkup";
 import { Dialog as SharedDialog, Drawer as SharedDrawer, useToast } from "../components/ui";
-import { useAuth } from "../App";
+import { useAuth } from "../context/AuthContext";
 import { ProductImages } from "../components/knowledge/ProductImages";
 import { ImageBackfillDialog } from "../components/knowledge/ImageBackfillDialog";
 import { ImageChanges, ImageCleanup, ImageUsage, type ImageChange } from "../components/knowledge/ImageLifecycle";

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, LogOut, UserRound, Home } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { useAuth } from "../../App";
+import { useAuth } from "../../context/AuthContext";
 
 export function UserMenu() {
   const { user, logout } = useAuth();

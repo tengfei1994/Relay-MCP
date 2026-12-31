@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowRight, ChevronRight, History, RefreshCw, Search, Settings2 } from "lucide-react";
 import { Link } from "react-router-dom";
-import { useAuth } from "../App";
+import { useAuth } from "../context/AuthContext";
 import { api } from "../api/client";
 import type { MemoryItem, MemoryTopic, ProjectMemory, TopicHistory } from "../api/project-memory";
 import { StandardPage } from "../components/knowledge/KnowledgeFrame";

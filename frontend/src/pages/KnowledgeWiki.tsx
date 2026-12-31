@@ -1,4 +1,4 @@
-import { useAuth } from "../App";
+import { useAuth } from "../context/AuthContext";
 import { WikiPane } from "./KnowledgeIntegrated";
 import { WorkspacePage } from "../components/knowledge/KnowledgeFrame";
 

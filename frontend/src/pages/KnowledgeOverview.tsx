@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
-import { useAuth } from "../App";
+import { useAuth } from "../context/AuthContext";
 import { useProjectScope } from "../context/ProjectScope";
 import { Button, ErrorState, PageHeader, Skeleton } from "../components/ui";
 import AttentionList from "../components/knowledge/AttentionList";

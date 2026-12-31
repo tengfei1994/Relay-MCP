@@ -30,8 +30,11 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --prefix frontend
 
-      - name: Enforce MCP composition boundary
-        run: npm run check:mcp-boundary
+      - name: Type-check backend and frontend
+        run: npm run typecheck
+
+      - name: Check architecture
+        run: npm run check:architecture
 
       - name: Run tests
         run: npm test
@@ -45,3 +48,21 @@ jobs:
 
       - name: Build backend and frontend
         run: npm run build
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build Agent protocol tests (.NET Framework 4.8)
+        run: msbuild agent/windows/tests/AgentProtocolTests.csproj /p:Configuration=Release /nologo
+      - name: Run Agent protocol tests
+        run: ./agent/windows/tests/bin/Release/AgentProtocolTests.exe
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Verify Wiki archives and retention workers on Windows
+        run: npm run test:wiki-retention

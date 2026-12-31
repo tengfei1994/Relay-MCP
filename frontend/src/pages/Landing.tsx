@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { ArrowDown, ArrowRight, BookOpen, CheckCircle2, ChevronDown, Compass, Server } from "lucide-react";
 import { api, type RelayJob } from "../api/client";
 import { StatusPill } from "../components/ui";
-import { useAuth } from "../App";
+import { useAuth } from "../context/AuthContext";
 import "./landing-v3.css";
 
 const stages = [

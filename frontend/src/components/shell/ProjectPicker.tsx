@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, Folder } from "lucide-react";
 import { useProjectScope } from "../../context/ProjectScope";
-import { useAuth } from "../../App";
+import { useAuth } from "../../context/AuthContext";
 import { Dialog } from "../ui";
 
 // Let the prefix shrink with the available width. Always keep the identifier or extension.

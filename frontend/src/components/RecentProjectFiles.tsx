@@ -1,3 +1,4 @@
+import { formatBytes } from "../lib/formatBytes";
 import { useEffect, useRef, useState } from "react";
 import { File } from "lucide-react";
 import { api } from "../api/client";
@@ -11,13 +12,6 @@ const list = (value: unknown): JsonRecord[] => Array.isArray(value) ? value.filt
 const formatDate = (value: string) => {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
-};
-const formatBytes = (value?: number) => {
-  if (value === undefined) return "";
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(value / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 };
 const directoryLimit = 24;
 const directoryConcurrency = 4;

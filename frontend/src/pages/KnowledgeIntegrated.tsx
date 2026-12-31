@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { CheckCircle2, Plus, Library, ChevronLeft, ChevronRight, FileText, GitCompare, History, Pencil, RefreshCw, ShieldAlert, Workflow, BookOpen } from "lucide-react";
 import { api } from "../api/client";
-import { useAuth } from "../App";
+import { useAuth } from "../context/AuthContext";
 import { Badge, cardClass, formatDate, inputClass, StatePanel, StatusBadge } from "../components/KnowledgePrimitives";
 import { Button, ConfirmDialog, Dialog, Drawer, Field, Input, Textarea, useToast } from "../components/ui";
 import { ProviderSettings } from "../components/knowledge/ProviderSettings";

@@ -94,9 +94,25 @@ function privateDirectory(store:KnowledgeStore,dir:string) {
   }
 }
 
+export class WikiArchiveError extends Error {}
+
+// Keep the cause local. The worker sends only a fixed category over IPC.
+function archiveOperation<T>(operation: () => T): T {
+  try {
+    return operation();
+  } catch (error) {
+    if (error instanceof WikiArchiveError || String((error as NodeJS.ErrnoException)?.code).startsWith("SQLITE_")) throw error;
+    throw new WikiArchiveError("Wiki archive failed", {cause: error});
+  }
+}
+
 // A crash after the final batch can leave recovery markers even if no
 // further rows expire. Do not create an archive directory for an empty run.
 export function reconcileWikiArchives(store:KnowledgeStore) {
+  return archiveOperation(() => reconcile(store));
+}
+
+function reconcile(store:KnowledgeStore) {
   if (!store.db.name || store.db.memory) return;
   const dir=store.db.name+".wiki-archives";
   if (lstatSync(dir,{throwIfNoEntry:false})) privateDirectory(store,dir);
@@ -110,6 +126,10 @@ function removeIfPresent(path:string) {
 // Archive only the rows being retired. A full DB backup per batch would
 // repeatedly copy all original documents, vector indexes and image blobs.
 export function archiveWikiRows(store: KnowledgeStore, batch: Batch) {
+  return archiveOperation(() => archiveRows(store, batch));
+}
+
+function archiveRows(store: KnowledgeStore, batch: Batch) {
   const db = store.db;
   if (!db.inTransaction || !db.name || db.memory) throw Error("Wiki archive needs a file-backed database snapshot");
   const pages = "SELECT value FROM json_each(@pages)";

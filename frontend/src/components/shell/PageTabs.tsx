@@ -1,6 +1,6 @@
 import { withKnowledgeScope, type KnowledgeScope } from "../../knowledge/integrated-search";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
-import { useAuth } from "../../App";
+import { useAuth } from "../../context/AuthContext";
 import { pageTabNavigation, matchesPath } from "./navigation";
 
 export type PageTabSection = keyof typeof pageTabNavigation;

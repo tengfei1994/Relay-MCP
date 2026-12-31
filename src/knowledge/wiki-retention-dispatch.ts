@@ -16,6 +16,18 @@ type Results = {
 // Keep both scans and compression off the Web process, including manual
 // previews. Permit just one child per DB per server instance.
 const active = new Set<string>();
+export class RetentionWorkerError extends Error {
+  constructor(readonly mode: RetentionRequest["mode"], readonly reason: string, readonly exitCode: number | null) {
+    super(`Wiki retention worker failed (${mode}, ${reason}, exit ${exitCode})`);
+  }
+}
+
+export function retentionDiagnostic(error: unknown) {
+  return error instanceof RetentionWorkerError
+    ? {mode:error.mode, reason:error.reason, exitCode:error.exitCode}
+    : {reason:"unavailable"};
+}
+
 function dispatch<T extends RetentionRequest>(request:T) {
   type Report = Results[T["mode"]];
   if (active.has(request.file)) return Promise.reject(Error("Wiki retention busy"));
@@ -27,16 +39,23 @@ function dispatch<T extends RetentionRequest>(request:T) {
       stdio:["ignore","ignore","ignore","ipc"],
     });
     if (child.pid) { try { setPriority(child.pid,10); } catch { /* best effort */ } }
-    const timer = setTimeout(()=>child.kill("SIGKILL"),120_000);
+    let failure: string | undefined;
+    const timer = setTimeout(()=>{ failure = "timeout"; child.kill("SIGKILL"); },120_000);
     let result: Report | undefined;
-    child.once("message", message=>{ result=(message as {result:Report}).result; });
-    child.once("error",()=>child.kill());
+    child.once("message", message=>{
+      const report = message as {result?:Report; failure?:unknown};
+      if (report.failure === "archive" || report.failure === "database" || report.failure === "processing") {
+        failure ??= report.failure;
+      }
+      result=report.result;
+    });
+    child.once("error",()=>{ failure ??= child.pid ? "ipc" : "startup"; child.kill(); });
     child.once("close",code=>{
       clearTimeout(timer);
-      if (code===0 && result) resolve(result);
-      else reject(Error("Wiki retention worker failed"));
+      if (code===0 && result && !failure) resolve(result);
+      else reject(new RetentionWorkerError(request.mode, failure ?? "exit", code));
     });
-    child.send(request,error=>{ if (error) child.kill(); });
+    child.send(request,error=>{ if (error) { failure ??= child.pid ? "ipc" : "startup"; child.kill(); } });
   }).finally(()=>active.delete(request.file));
 }
 
@@ -68,7 +87,7 @@ export async function dispatchDueWikiRetention(store: KnowledgeStore) {
   }
 }
 
-export function startWikiRetention(store: KnowledgeStore, onError: () => void, intervalMs=60_000) {
+export function startWikiRetention(store: KnowledgeStore, onError: (error: unknown) => void, intervalMs=60_000) {
   let running: Promise<void> | undefined;
   const timer = setInterval(()=>{
     if (!running) running = dispatchDueWikiRetention(store).catch(onError).finally(()=>{running=undefined;});

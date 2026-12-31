@@ -6,7 +6,7 @@ import { useRelayHealth } from "../context/RelayHealth";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
 import { PageHeader, StatusPill } from "../components/ui";
 import "./console-overview.css";
-import { useAuth } from "../App";
+import { useAuth } from "../context/AuthContext";
 import UsersPage from "./Users";
 import TokensPage from "./Tokens";
 import { AdminSectionNav } from "../components/shell/AdminSectionNav";

@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { ChevronDown, Folder, Link2, ScanLine, Plus, RefreshCw, Server as ServerIcon, CheckCircle, XCircle, Clock, Trash2, Key, Pencil } from "lucide-react";
 import { AgentSetupDialog } from "../components/AgentSetupDialog";
 import { Link, useSearchParams } from "react-router-dom";
-import { useAuth } from "../App";
+import { useAuth } from "../context/AuthContext";
 import { useProjectScope } from "../context/ProjectScope";
 import { api, type ServerLinkSummary } from "../api/client";
 import { readSetup, recordScanReview, saveSetup, setupEntry, setupWriter, type SetupTarget } from "../lib/server-setup";

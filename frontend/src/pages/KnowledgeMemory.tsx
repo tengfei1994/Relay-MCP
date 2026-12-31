@@ -4,7 +4,7 @@ import { Search } from "lucide-react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api, type IntakeStats } from "../api/client";
 import { GeneralizeMemory, IntakeActivity } from "../components/knowledge/Intake";
-import { useAuth } from "../App";
+import { useAuth } from "../context/AuthContext";
 import { PageTabs } from "../components/shell/PageTabs";
 import { StandardPage } from "../components/knowledge/KnowledgeFrame";
 import { Badge, Button, DataTable, Drawer, EmptyState, ErrorState, Input, Select, StatusPill } from "../components/ui";

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, Download, Laptop, Plus, RefreshCw, Server, ShieldCheck } from "lucide-react";
 import { api, type AgentSetupState, type RelayServerSummary } from "../api/client";
 import type { Project } from "../context/ProjectScope";
-import { useAuth } from "../App";
+import { useAuth } from "../context/AuthContext";
 import { recordScanReview, setupEntry, setupWriter, type SetupTarget } from "../lib/server-setup";
 import { ServerGraphic, SetupProgress } from "./SetupProgress";
 import { ServerTargets } from "./ServerTargets";

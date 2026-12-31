@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, Loader2, Pause, Play, RefreshCw, Workflow } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useAuth } from "../App";
+import { useAuth } from "../context/AuthContext";
 import { api } from "../api/client";
 import { Badge, formatDate, StatePanel, StatusBadge } from "../components/KnowledgePrimitives";
 import { ManageFrame } from "../components/knowledge/ManageFrame";

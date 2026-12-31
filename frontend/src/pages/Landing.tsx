@@ -107,6 +107,7 @@ function FlowPreview() {
         <div className="landing-wrap landing-flow-grid" style={{ "--step": stage } as CSSProperties}>
           <h2 id="flow-title">How it works</h2>
           <div className="landing-steps" role="group" aria-label="Example request steps">
+            <span className="landing-selection" aria-hidden="true" />
             {stages.map(({ label }, index) => (
               <button key={label} type="button" aria-pressed={index === stage}
                 aria-controls="flow-detail" onClick={() => selectStage(index)}>{label}</button>

@@ -1,5 +1,7 @@
 html:has(.relay-landing) { scroll-padding-top: 0 }
 .relay-landing {
+  container: landing / inline-size;
+  overflow-wrap: anywhere;
   --display: "Bricolage Grotesque Variable", var(--font-sans);
   --ink-home: #101b31;
   --copy: clamp(1rem, 1.25vw, 1.25rem);
@@ -209,10 +211,11 @@ html:has(.relay-landing) { scroll-padding-top: 0 }
   grid-template-rows: auto auto 1fr auto;
 }
 .landing-steps {
+  container: request-steps / inline-size;
   position: relative;
   display: grid;
   width: min(100%, 28em);
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   padding: 4px;
   background: #e2eaf7;
   border-radius: 100px;
@@ -221,8 +224,7 @@ html:has(.relay-landing) { scroll-padding-top: 0 }
   font-weight: 500;
   font-size: var(--small);
 }
-.landing-steps::before {
-  content: "";
+.landing-selection {
   position: absolute;
   inset: 4px auto 4px 4px;
   width: calc(25% - 2px);
@@ -235,6 +237,11 @@ html:has(.relay-landing) { scroll-padding-top: 0 }
 .landing-steps button { position: relative; border-radius: inherit; min-height: 44px; transition: color .18s }
 .landing-steps button:hover { color: var(--ink-home) }
 .landing-steps button[aria-pressed=true] { color: rgb(var(--brand-blue-deep)) }
+@container request-steps (width < 18em) {
+  .landing-steps button { grid-column: span 2; padding: .25em; overflow-wrap: anywhere }
+  .landing-selection { display: none }
+  .landing-steps button[aria-pressed=true] { background: var(--surface) }
+}
 .landing-next {
   display: inline-flex;
   align-items: center;
@@ -371,7 +378,7 @@ html:has(.relay-landing) { scroll-padding-top: 0 }
   .relay-landing h2 { font-size: min(10.3vw, 2.5rem) }
   .landing-intro h1 { font-size: min(10vw, 4rem); line-height: 1.04 }
   .landing-intro p { max-width: min(94%, 41ch); font-size: clamp(1rem, 4.6vw, 1.125rem); margin-block: 20px 24px }
-  .landing-flow-grid, .landing-section { grid-template-columns: 1fr; grid-template-rows: auto }
+  .landing-flow-grid, .landing-section { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto }
   .landing-flow-panel { padding-block: 24px }
   .landing-flow-grid { justify-items: center }
   .landing-detail { width: min(100%, 30em); min-height: 14.5em }
@@ -414,4 +421,16 @@ html:has(.relay-landing) { scroll-padding-top: 0 }
 @media (max-width: 375px) {
   .relay-landing { --small: .875rem }
   .relay-landing .landing-brand { font-size: 1.2rem }
+}
+@container landing (width < 48rem) {
+  .landing-header, .landing-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px }
+  .landing-header nav { display: none }
+  .landing-brand { white-space: nowrap }
+  .relay-landing h2 { font-size: min(10.3vw, 40px) }
+}
+@container landing (width < 19rem) {
+  .landing-header, .landing-footer { justify-content: center; padding-block: 12px }
+  .landing-cta { max-width: 100%; white-space: normal; gap: .3em; padding-inline: .45em; text-align: center }
+  .landing-section ol { padding-inline-start: 1.45em }
+  .landing-section li { padding-inline-start: .25em }
 }

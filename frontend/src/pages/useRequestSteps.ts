@@ -1,10 +1,11 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
-// Use the page's native scroll position for both directions. Short screens and
-// reduced-motion users keep the same step buttons without any extra scroll space.
+// Short screens and reduced-motion users keep the same step buttons without
+// extra scroll space. The page always uses native scrolling.
 export function useRequestSteps(count: number) {
   const trackRef = useRef<HTMLElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const selected = useRef(0);
   const [{ stage, manual }, setSelection] = useState({ stage: 0, manual: false });
 
   useLayoutEffect(() => {
@@ -13,24 +14,30 @@ export function useRequestSteps(count: number) {
     const motion = window.matchMedia("(prefers-reduced-motion: no-preference)");
     let frame = 0;
     let previous = -1;
-    let current = -1;
+    let travel = 0;
+    let reading = false;
 
     function update() {
       frame = 0;
-      const bounds = track.getBoundingClientRect();
-      const travel = bounds.height - panel.getBoundingClientRect().height;
-      if (travel < 1) return;
-      const progress = Math.max(0, Math.min(1, -bounds.top / travel));
-      if (progress === previous) return;
-
-      // The dial follows every frame. React only changes the example at a boundary.
-      track.style.setProperty("--progress", String(progress));
-      const index = Math.min(count - 1, Math.floor(progress * count));
-      if (index !== current) {
-        current = index;
-        setSelection(last => last.stage === index ? last : { stage: index, manual: false });
+      const { top, bottom } = track.getBoundingClientRect();
+      if (!travel) {
+        const middle = window.innerHeight / 2;
+        reading = top <= middle && bottom >= middle;
+        return;
       }
+
+      reading = top <= 1 && -top <= travel + 1;
+      const progress = Math.max(0, Math.min(1, -top / travel));
+      if (progress === previous) return;
       previous = progress;
+      track.style.setProperty("--progress", String(progress));
+
+      // The dial follows each frame. Only step boundaries change the example.
+      const index = Math.min(count - 1, Math.floor(progress * count));
+      if (index !== selected.current) {
+        selected.current = index;
+        setSelection({ stage: index, manual: false });
+      }
     }
 
     function schedule() {
@@ -39,25 +46,32 @@ export function useRequestSteps(count: number) {
 
     function measure() {
       cancelAnimationFrame(frame);
-      frame = 0;
       // The CSS minimum is 100svh, stable as mobile browser toolbars come and go.
       const smallViewport = parseFloat(getComputedStyle(panel).minHeight);
       const fits = motion.matches && panel.offsetHeight <= smallViewport + 1;
       track.toggleAttribute("data-pinned", fits);
-      window.removeEventListener("scroll", schedule);
-      if (fits) {
-        window.addEventListener("scroll", schedule, { passive: true });
-        update();
-      } else {
+      const bounds = track.getBoundingClientRect();
+      const nextTravel = fits ? bounds.height - panel.getBoundingClientRect().height : 0;
+
+      // Rotation and motion settings can add or remove the entire scroll track.
+      // Re-anchor only while reading the walkthrough, leaving other sections alone.
+      if (reading && travel !== nextTravel) {
+        const fraction = travel ? previous : (selected.current + .5) / count;
+        const top = window.scrollY + bounds.top + nextTravel * fraction;
+        window.scrollTo({ top, behavior: "instant" });
+      }
+      travel = nextTravel;
+      if (!travel) {
         previous = -1;
-        current = -1;
         track.style.removeProperty("--progress");
       }
+      update();
     }
 
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(panel);
+    window.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", measure);
     motion.addEventListener("change", measure);
     return () => {
@@ -70,15 +84,16 @@ export function useRequestSteps(count: number) {
   }, [count]);
 
   function selectStage(index: number) {
-    if (index === stage) return;
+    if (index === selected.current) return;
     const track = trackRef.current!;
     if (track.hasAttribute("data-pinned")) {
-      // Land inside the interval, so one pixel of rounding can't flip the selection.
+      // Land inside the interval so rounding can't flip the selection.
       const bounds = track.getBoundingClientRect();
       const travel = bounds.height - panelRef.current!.getBoundingClientRect().height;
       const top = window.scrollY + bounds.top + travel * (index + .5) / count;
       window.scrollTo({ top, behavior: "instant" });
     }
+    selected.current = index;
     setSelection({ stage: index, manual: true });
   }
 

@@ -89,13 +89,28 @@ function agentStatus(server: typeof servers.$inferSelect, now: number) {
   const heartbeat = !lastSeenAt ? "never_seen" : agentHeartbeatIsFresh(lastSeenAt, now) ? "online" : "offline";
   const pairing = db.select({ expiresAt: agentPairings.expiresAt, ref: agentPairings.setupRef }).from(agentPairings)
     .where(and(eq(agentPairings.serverId, server.id), gt(agentPairings.expiresAt, now))).get();
-  const keys = db.select({ pending: agentTokens.setupPending, ref: agentTokens.setupRef }).from(agentTokens)
+  const keys = db.select({ id: agentTokens.id, pending: agentTokens.setupPending, ref: agentTokens.setupRef }).from(agentTokens)
     .where(and(eq(agentTokens.serverId, server.id), eq(agentTokens.agentId, server.agentId), eq(agentTokens.active, true)))
     .orderBy(desc(agentTokens.id)).all();
   const setupState = pairing ? "approved" : keys.some(key => key.pending) ? "waiting" :
     !keys.length ? "unpaired" : heartbeat === "never_seen" ? "waiting" : heartbeat;
+  // Pre-pairing clients may have an active credential without a setup reference.
+  const setupRef = pairing?.ref ?? keys.find(key => key.ref)?.ref ?? (keys.length
+    ? "legacy-" + createHash("sha256").update(JSON.stringify([server.id, server.agentId, keys.map(key => key.id)])).digest("hex")
+    : undefined);
   return { heartbeat, lastSeenAt, machine: state?.machine, setupState, pairingExpiresAt: pairing?.expiresAt,
-    hasCredentials: keys.length > 0, setupRef: pairing?.ref ?? keys.find(key => key.ref)?.ref };
+    hasCredentials: keys.length > 0, setupRef };
+}
+
+export const setupChanged = "Server connection changed or is offline. Reopen setup to confirm the target.";
+
+// Older API clients do not provide this precondition. The setup wizard always does.
+export function matchesSetup(server: typeof servers.$inferSelect, expected: string | undefined, requireReady = true) {
+  if (expected === undefined) return true;
+  const state = agentStatus(server, Date.now());
+  if (!expected || state.setupRef !== expected) return false;
+  if (!requireReady) return true;
+  return server.connectionMode === "ssh" ? server.status === "connected" : state.setupState === "online";
 }
 
 // Load the console summary in two batched queries, independent of the server count.
@@ -303,11 +318,19 @@ export async function serverRoutes(app: FastifyInstance) {
         .where(req.user.isAdmin ? eq(servers.id, Number(id)) : and(eq(servers.id, Number(id)), eq(servers.userId, req.user.id)))
         .get();
       if (!server) return reply.status(404).send({ error: "Not found" });
+      const body = z.object({ expectedSetupRef: z.string().optional() }).safeParse(req.body ?? {});
+      if (!body.success || !matchesSetup(server, body.data.expectedSetupRef, false)) {
+        return reply.status(409).send({ error: setupChanged });
+      }
       if ((server.connectionMode ?? "ssh") === "agent") {
         return reply.send({ ok: true, output: "Agent server saved. Use Relay Agent Client heartbeat to verify runtime connectivity." });
       }
 
       const ssh = new NodeSSH();
+      const sameEndpoint = () => {
+        const current = db.select().from(servers).where(eq(servers.id, server.id)).get();
+        return current && matchesSetup(current, agentStatus(server, Date.now()).setupRef, false);
+      };
       try {
         await ssh.connect({
           host: server.host,
@@ -320,6 +343,7 @@ export async function serverRoutes(app: FastifyInstance) {
         const detectedOs = await detectTargetOs(ssh);
         ssh.dispose();
 
+        if (!sameEndpoint()) return reply.status(409).send({ error: setupChanged });
         db.update(servers)
           .set({ status: "connected", os: detectedOs })
           .where(eq(servers.id, server.id))
@@ -327,6 +351,7 @@ export async function serverRoutes(app: FastifyInstance) {
 
         return reply.send({ ok: true, output: result.stdout });
       } catch (err: any) {
+        if (!sameEndpoint()) return reply.status(409).send({ error: setupChanged });
         db.update(servers)
           .set({ status: "failed" })
           .where(eq(servers.id, server.id))

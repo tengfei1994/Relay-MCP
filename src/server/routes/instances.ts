@@ -5,6 +5,7 @@ import { discoverSampleManagerInstances } from "../../shared/samplemanager-disco
 import { db } from "../db/index.js";
 import { limsInstances, servers } from "../db/schema.js";
 import { createManagedServerRunner } from "../remote-runner-factory.js";
+import { matchesSetup, setupChanged } from "./servers.js";
 
 const nullableText = z.string().nullish().transform((value) => value ?? "");
 const arrayOf = <T extends z.ZodTypeAny>(item: T) =>
@@ -164,11 +165,12 @@ export async function instanceRoutes(app: FastifyInstance) {
 
   app.post("/api/servers/:serverId/instances/discover", { onRequest: [app.authenticate] }, async (req, reply) => {
     const { serverId } = req.params as { serverId: string };
-    const body = z.object({ rootHints: z.array(z.string()).max(20).optional() }).safeParse(req.body ?? {});
+    const body = z.object({ rootHints: z.array(z.string()).max(20).optional(), expectedSetupRef: z.string().optional() }).safeParse(req.body ?? {});
     if (!body.success) return reply.status(400).send({ error: "Invalid discovery options" });
     const server = db.select().from(servers)
       .where(req.user.isAdmin ? eq(servers.id, Number(serverId)) : and(eq(servers.id, Number(serverId)), eq(servers.userId, req.user.id))).get();
     if (!server) return reply.status(404).send({ error: "Server not found" });
+    if (!matchesSetup(server, body.data.expectedSetupRef)) return reply.status(409).send({ error: setupChanged });
     if (server.os !== "windows") return reply.status(400).send({ error: "SampleManager discovery requires a Windows server" });
     try {
       const runner = createManagedServerRunner(server);
@@ -188,7 +190,7 @@ export async function instanceRoutes(app: FastifyInstance) {
 
   app.post("/api/servers/:serverId/instances", { onRequest: [app.authenticate] }, async (req, reply) => {
     const { serverId } = req.params as { serverId: string };
-    const body = InstanceInputSchema.safeParse(req.body);
+    const body = InstanceInputSchema.extend({ expectedSetupRef: z.string().optional() }).safeParse(req.body);
     if (!body.success) {
       const summary = body.error.issues
         .map((issue) => `${issue.path.join(".") || "instance"}: ${issue.message}`)
@@ -198,12 +200,21 @@ export async function instanceRoutes(app: FastifyInstance) {
     const server = db.select().from(servers)
       .where(req.user.isAdmin ? eq(servers.id, Number(serverId)) : and(eq(servers.id, Number(serverId)), eq(servers.userId, req.user.id))).get();
     if (!server) return reply.status(404).send({ error: "Server not found" });
-    const existing = db.select().from(limsInstances)
-      .where(and(eq(limsInstances.serverId, server.id), eq(limsInstances.name, body.data.name.trim()))).get();
-    if (existing && (req.query as { createOnly?: string }).createOnly === "1") {
+    if (!matchesSetup(server, body.data.expectedSetupRef)) return reply.status(409).send({ error: setupChanged });
+    const name = body.data.name.trim();
+    const values = valuesForInstance(server.userId, server.id, body.data);
+    if ((req.query as { createOnly?: string }).createOnly === "1") {
+      const inserted = db.transaction(tx => {
+        const names = tx.select({ name: limsInstances.name }).from(limsInstances)
+          .where(eq(limsInstances.serverId, server.id)).all();
+        if (names.some(row => row.name.trim().toLowerCase() === name.toLowerCase())) return;
+        return tx.insert(limsInstances).values(values).returning().get();
+      }, { behavior: "immediate" });
+      if (inserted) return reply.status(201).send({ instance: mapInstance(inserted) });
       return reply.status(409).send({ error: "This instance has already been imported. Refresh the list to use it." });
     }
-    const values = valuesForInstance(server.userId, server.id, body.data);
+    const existing = db.select().from(limsInstances)
+      .where(and(eq(limsInstances.serverId, server.id), eq(limsInstances.name, name))).get();
     const row = existing
       ? db.update(limsInstances).set(values).where(eq(limsInstances.id, existing.id)).returning().get()
       : db.insert(limsInstances).values(values).returning().get();

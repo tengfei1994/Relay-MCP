@@ -5,6 +5,7 @@ import { limsInstances, projects, servers, projectServers } from "../db/schema.j
 import { RemoteRunner } from "../../shared/remote-runner.js";
 import { z } from "zod";
 import { quotePosix, quotePowerShell } from "../../shared/shell-utils.js";
+import { matchesSetup, setupChanged } from "./servers.js";
 
 // Use the same normalization as selectProjectTarget, including for legacy rows.
 function environmentTaken(projectId: number, environment: string, exceptId?: number) {
@@ -71,6 +72,7 @@ export async function projectServerRoutes(app: FastifyInstance) {
 
       const LinkSchema = z.object({
         serverId: z.number().int(),
+        expectedSetupRef: z.string().optional(),
         remotePath: z.string().optional(),
         environment: z.string().trim().min(1).default("production"),
         connectionMode: z.enum(["ssh", "agent"]).optional(),
@@ -93,6 +95,10 @@ export async function projectServerRoutes(app: FastifyInstance) {
         .get();
       if (!server) return reply.status(404).send({ error: "Server not found" });
       const connectionMode = body.data.connectionMode ?? server.connectionMode ?? "ssh";
+      const expected = body.data.expectedSetupRef;
+      if (!matchesSetup(server, expected) || (expected !== undefined && connectionMode !== server.connectionMode)) {
+        return reply.status(409).send({ error: setupChanged });
+      }
       const remotePath = body.data.remotePath?.trim() ?? "";
       if (connectionMode === "ssh" && !remotePath) {
         return reply.status(400).send({ error: "Remote path is required for SSH links" });
@@ -131,6 +137,10 @@ export async function projectServerRoutes(app: FastifyInstance) {
 
       // Another request may have linked this environment during the SSH call.
       const result = db.transaction(tx => {
+        if (expected !== undefined) {
+          const current = tx.select().from(servers).where(eq(servers.id, server.id)).get();
+          if (!current || current.userId !== project.userId || !matchesSetup(current, expected)) return "changed";
+        }
         if (environmentTaken(project.id, body.data.environment)) return;
         return tx.insert(projectServers).values({
           projectId: project.id,
@@ -141,6 +151,7 @@ export async function projectServerRoutes(app: FastifyInstance) {
           limsInstanceId: body.data.limsInstanceId ?? null,
         }).returning().get();
       }, { behavior: "immediate" });
+      if (result === "changed") return reply.status(409).send({ error: setupChanged });
       if (!result) return reply.status(409).send({ error: `Environment '${body.data.environment}' already has a server linked` });
 
       return reply.status(201).send({ link: result });

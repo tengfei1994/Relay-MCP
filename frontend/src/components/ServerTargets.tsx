@@ -22,12 +22,14 @@ const environments = ["test", "validation", "production"];
 
 async function verify(server: RelayServerSummary) {
   checkConnection(server, (await api.getServer(server.id)).server);
+  if (!server.setupRef) throw new Error("Could not verify the connection. Reopen setup.");
+  return server.setupRef;
 }
 
 export function ServerTargets({ server, start, project, onClose, onBack }: Props) {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const [priorSetup] = useState(() => user && onBack ? readSetup(user.id, server) : undefined);
+  const [priorSetup] = useState(() => user ? readSetup(user.id, server) : undefined);
   const scope = useProjectScope();
   const windows = server.os === "windows";
   const agent = server.connectionMode === "agent";
@@ -92,9 +94,9 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
     setDiscovery(undefined);
     pick(undefined);
     try {
-      await verify(server);
+      const expectedSetupRef = await verify(server);
       if (!mounted.current) return;
-      const response = await api.discoverInstances(server.id, root.trim() ? [root.trim()] : []);
+      const response = await api.discoverInstances(server.id, root.trim() ? [root.trim()] : [], expectedSetupRef);
       if (!mounted.current) return;
       if (response.serverId !== server.id) throw new Error("The scan returned a different server.");
       const found = candidatesFrom(response);
@@ -138,6 +140,8 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
 
   useEffect(() => {
     mounted.current = true;
+    // Finish later is available before the first instance request completes.
+    if (user && initialPending.current && !priorSetup) saveSetup(user.id, server, start);
     // Schedule once, including under React StrictMode. A status refresh must never start another scan.
     const timer = windows && stage === "choose" ? window.setTimeout(() => void loadInstances(true), 0) : undefined;
     return () => { mounted.current = false; window.clearTimeout(timer); };
@@ -183,9 +187,9 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
     if (!selected || !choices.includes(selected) || (review && !acknowledged)) return;
     if (saved(selected)) { continueWith(selected); return; }
     void run(async () => {
-      await verify(server);
+      const expectedSetupRef = await verify(server);
       if (!mounted.current) return;
-      const imported = instanceFrom((await api.saveInstance(server.id, selected, true)).instance);
+      const imported = instanceFrom((await api.saveInstance(server.id, { ...selected, expectedSetupRef }, true)).instance);
       if (!mounted.current) return;
       if (!imported || imported.serverId !== server.id) throw new Error("Could not confirm the imported instance. Refresh the list.");
       setConfirmed(items => [...items, imported]);
@@ -197,7 +201,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   function link() {
     if (invalid || scope.loading || scope.error) return;
     void run(async () => {
-      await verify(server);
+      const expectedSetupRef = await verify(server);
       if (!mounted.current) return;
       let target = chosen;
       if (selection === "new" && canCreate) {
@@ -212,7 +216,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
       }
       if (!target || target.userId !== server.userId) throw new Error("Select a project owned by this server’s account.");
       try {
-        await api.linkServer(target.id, server.id, path.trim(), environment.trim(), agent ? "agent" : "ssh", instance?.id);
+        await api.linkServer(target.id, server.id, path.trim(), environment.trim(), agent ? "agent" : "ssh", instance?.id, expectedSetupRef);
       } catch (reason) {
         if (mounted.current) setAttempt(n => n + 1);
         throw reason;

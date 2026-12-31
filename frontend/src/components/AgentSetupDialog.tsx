@@ -227,10 +227,10 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
           {statusError ? <Button onClick={() => setRefresh(n => n + 1)}>Retry</Button> :
             server && !interrupted && <Button loading={busy} onClick={() => void run(async () => {
               const current = (await api.getServer(server.id)).server;
-              if (current.connectionMode !== "ssh" || current.setupRef !== server.setupRef || current.userId !== server.userId)
+              if (!server.setupRef || current.connectionMode !== "ssh" || current.setupRef !== server.setupRef || current.userId !== server.userId)
                 throw new Error("The SSH destination changed. Select the server again.");
               if (!alive.current) return;
-              const result = await api.testServer(server.id);
+              const result = await api.testServer(server.id, server.setupRef);
               if (!result.ok) throw new Error(result.error || "SSH test failed.");
               if (alive.current) setRefresh(n => n + 1);
             })}>Test SSH &amp; continue</Button>}

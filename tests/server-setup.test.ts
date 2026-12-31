@@ -104,9 +104,12 @@ test("server overview and instance import respect ownership, existing settings a
   assert.equal(first.statusCode, 201);
   const instance = first.json().instance;
   assert.equal((await post(path, { ...candidate, rootPath: "D:/overwrite" })).statusCode, 409);
+  assert.equal((await post(path, { ...candidate, name: " sm_test " })).statusCode, 409);
+  assert.equal((await post(path, { ...candidate, name: "SM_B", expectedSetupRef: "retired" })).statusCode, 409);
   assert.equal((await app.inject({ url: "/api/servers/1/instances", headers })).json().instances[0].rootPath, candidate.rootPath);
   assert.equal((await post("/api/servers/2/instances", candidate)).statusCode, 404);
   const link = { serverId: 1, limsInstanceId: instance.id, environment: "test" };
+  assert.equal((await post("/api/projects/1/servers", { ...link, expectedSetupRef: "retired" })).statusCode, 409);
   assert.equal((await post("/api/projects/1/servers", link)).statusCode, 201);
   assert.equal((await post("/api/projects/1/servers", link)).statusCode, 409);
   assert.equal((await post("/api/projects/1/servers", { ...link, environment: " TEST " })).statusCode, 409);
@@ -135,4 +138,8 @@ test("server overview and instance import respect ownership, existing settings a
   assert.ok(firstRef);
   db.update(servers).set({ host: "two.test" }).where(eq(servers.id, 3)).run();
   assert.notEqual(await sshRef(), firstRef);
+  db.update(servers).set({ status: "connected" }).where(eq(servers.id, 3)).run();
+  assert.equal((await post("/api/servers/3/test", { expectedSetupRef: firstRef })).statusCode, 409);
+  assert.equal((await post("/api/servers/3/instances/discover", { expectedSetupRef: firstRef })).statusCode, 409);
+  assert.equal((await post("/api/projects/1/servers", { serverId: 3, expectedSetupRef: firstRef, remotePath: "/srv/example" })).statusCode, 409);
 });

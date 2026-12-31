@@ -58,6 +58,7 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
   const [confirmed, setConfirmed] = useState<InstanceRecord[]>([]);
   const [discovery, setDiscovery] = useState<CandidateRecord[]>();
   const [selected, setSelected] = useState<Choice>();
+  const [chooseAgain, setChooseAgain] = useState(!!start.chooseAgain);
   const [missingId, setMissingId] = useState<number>();
   const [acknowledged, setAcknowledged] = useState(false);
   const [root, setRoot] = useState("");
@@ -99,7 +100,10 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
     (selection === "new" && (!canCreate || duplicate || !/^[a-zA-Z0-9_-]{1,100}$/.test(newName.trim())));
 
   function pick(item?: Choice) {
-    if (item) setMissingId(undefined);
+    if (item) {
+      setMissingId(undefined);
+      setChooseAgain(!saved(item));
+    }
     setSelected(item);
     setAcknowledged(false);
     setError("");
@@ -166,14 +170,13 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
       setDiscovery(found);
       if (!found.length) setFolderOpen(true);
       const options = choicesForServer(current, found);
-      pick(missing ? undefined : latest ??
-        options.find(item => !saved(item) && !requiresReview(item) && !ambiguous(item, found)) ??
-        options.find(item => saved(item) || !ambiguous(item, found)));
+      // Only a saved ID can identify a previous choice across scans.
+      pick(missing || chooseAgain ? undefined : latest ?? (options.length === 1 ? options[0] : undefined));
     } catch (reason) {
       if (mounted.current) {
         setScanError(errorMessage(reason));
         setFolderOpen(true);
-        pick(missing ? undefined : preferred ?? existing[0]);
+        pick(missing || chooseAgain ? undefined : preferred ?? (existing.length === 1 ? existing[0] : undefined));
       }
     } finally {
       scanLock.current = false;
@@ -197,7 +200,7 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
       const previous = list.find(item => item.id === previousId);
       const missing = !!previousId && !previous;
       setMissingId(missing ? previousId : undefined);
-      pick(missing ? undefined : previous ?? list[0]);
+      pick(missing || chooseAgain ? undefined : previous ?? (list.length === 1 ? list[0] : undefined));
       if (initial && start.stage === "link" && previous && previous.revision === start.instanceRevision &&
           !pendingReview(previous) && !savedInstanceWarning(previous)) {
         setInstance(previous);
@@ -237,10 +240,10 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
       stage: stage === "choose" && !root.trim() && (scanning || discovery && selected && (!saved(selected) || review)) ? "scan" : stage,
       projectId: selection,
       instanceId: savedChoice?.id ?? missingId, instanceRevision: savedChoice?.revision,
-      reviewRequired,
+      reviewRequired, chooseAgain: stage === "choose" && chooseAgain,
       environment,
     });
-  }, [stage, scanning, reading, listError, instance, selected, missingId, selection, environment, user, server, result, root, review, reviewRequired, discovery]);
+  }, [stage, scanning, reading, listError, instance, selected, missingId, selection, environment, user, server, result, root, review, reviewRequired, discovery, chooseAgain]);
 
   useEffect(() => {
     if (stage !== "link" || typeof selection !== "number") return;
@@ -265,6 +268,7 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
   function continueWith(item?: InstanceRecord) {
     setError("");
     setMissingId(undefined);
+    setChooseAgain(false);
     setInstance(item);
     setStage("link");
   }
@@ -360,6 +364,7 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
         </Field>
       </details>}
       {canScan && !scanError && discovery?.length === 0 && <p role="status">No installations found. Check the folder and try again or continue without an instance.</p>}
+      {canScan && chooseAgain && !selected && <p className="setup-note">Your previous choice was not imported. Select the installation again or scan its folder.</p>}
       {canScan && !scanError && discovery && choices.length < confirmed.length + discovery.length &&
         <p className="setup-note">Already imported instances keep their saved settings.</p>}
       {canScan && !choices.length && !discovery && !scanError && <p className="text-sm text-muted">Scan this Windows server for SampleManager or link the server without an instance.</p>}

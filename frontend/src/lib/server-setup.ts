@@ -5,6 +5,7 @@ export type SetupTarget = {
   stage: "scan" | "choose" | "link";
   instanceId?: number;
   instanceRevision?: string;
+  chooseAgain?: boolean;
   reviewRequired?: boolean;
   projectId?: number | "new";
   environment?: string;
@@ -63,6 +64,7 @@ export function saveSetup(actor: number, server: Device, target?: SetupTarget) {
       generation,
       projectId: target.projectId, instanceId: target.instanceId, environment: target.environment,
       instanceRevision: target.instanceRevision, reviewRequired: target.reviewRequired || undefined,
+      chooseAgain: target.chooseAgain || undefined,
     }));
   } catch { /* Storage may be disabled. The current dialog still works. */ }
 }
@@ -92,6 +94,7 @@ export function readSetup(actor: number, server: Device): SetupTarget | undefine
       stage: item.stage, instanceId: Number.isSafeInteger(item.instanceId) ? item.instanceId : undefined,
       ...(typeof item.instanceRevision === "string" ? { instanceRevision: item.instanceRevision } : {}),
       ...(item.reviewRequired === true ? { reviewRequired: true } : {}),
+      ...(item.chooseAgain === true ? { chooseAgain: true } : {}),
       projectId: item.projectId === "new" || Number.isSafeInteger(item.projectId) ? item.projectId : undefined,
       environment: typeof item.environment === "string" ? item.environment : undefined,
     };
@@ -149,7 +152,8 @@ export function savedInstanceWarning(saved: InstanceRecord, discovered?: Candida
   const matches = discovered.filter(item => normalize(item.name) === normalize(saved.name));
   if (!matches.length) return "This scan did not find the saved installation. Confirm the saved path before continuing.";
   const different = matches.find(item => path(item.rootPath) !== path(saved.rootPath));
-  const changed = matches.find(item => normalize(item.databaseName ?? "") !== normalize(saved.databaseName ?? "") ||
+  // SQL Server can use a case-sensitive collation for database identifiers.
+  const changed = matches.find(item => (item.databaseName ?? "") !== (saved.databaseName ?? "") ||
     normalize(item.databaseHost ?? "") !== normalize(saved.databaseHost ?? ""));
   const settings = installationSettings(saved);
   const detected = matches.map(installationSettings);

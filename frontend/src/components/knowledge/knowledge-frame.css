@@ -1,28 +1,7 @@
-.knowledge-page-frame {
-  box-sizing: border-box;
-  width: 100%;
-  margin-inline: auto;
-  padding: 18px var(--page-gutter) 44px;
-}
-
-.knowledge-page-frame-standard {
-  max-width: 1600px;
-}
-
-.knowledge-page-frame-workspace {
-  max-width: 1600px;
-}
-
-@media (max-width: 700px) {
-  .knowledge-page-frame {
-    padding: 16px 20px 36px;
-  }
-}
-
 .doc-filters{display:grid;gap:12px}
 .doc-filter-row,.doc-applied{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .doc-filter-row>.ui-control{width:auto;flex:0 1 165px}
-.doc-filter-row .doc-search{position:relative;flex:1 1 230px;min-width:0}
+.doc-filter-row .doc-search{position:relative;flex:1 1 230px;min-width:0;max-width:var(--search-width)}
 .doc-search svg{position:absolute;left:13px;top:13px;color:rgb(var(--muted))}
 .doc-search input.ui-control{padding-left:38px}
 .doc-filter-more{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr));gap:12px;align-items:end;background:var(--surface);border:1px solid var(--line);padding:16px;border-radius:12px}
@@ -33,5 +12,6 @@
 @media(max-width:640px){
   .doc-filter-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
   .doc-filter-row>.ui-control{width:100%;min-width:0}
+  .doc-filter-row .doc-search{max-width:none}
   .doc-filter-row>.doc-search,.doc-filter-row:not(:has(select))>input{grid-column:1/-1}
 }

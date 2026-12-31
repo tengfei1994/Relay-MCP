@@ -226,5 +226,5 @@ export default function UsersPage({ embedded: embeddedProp = false }: { embedded
         <ConfirmDialog open={Boolean(deleteTarget)} onClose={() => setDeleteTarget(null)} title="Delete user" description={deleteTarget ? `Delete ${deleteTarget.username}? Their projects and servers will also be removed. This cannot be undone.` : ""} confirmLabel="Delete user" tone="danger" onConfirm={deleteUser} />
       </div>
   );
-  return embedded ? content : <AppPageFrame variant="standard">{content}</AppPageFrame>;
+  return embedded ? content : <AppPageFrame>{content}</AppPageFrame>;
 }

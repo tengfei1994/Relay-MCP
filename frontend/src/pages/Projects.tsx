@@ -792,7 +792,7 @@ export default function ProjectsPage() {
   }
 
   return (
-    <AppPageFrame variant="wide" className="app-page-frame-workspace project-workbench">
+    <AppPageFrame className="app-page-frame-workspace project-workbench">
       {(workspaceError || projectsError) && <p className="mb-3 rounded-[10px] border border-coral/40 bg-coral/10 px-4 py-3 text-sm text-coral" role="alert">{workspaceError || projectsError}</p>}
       <div className="app-workspace-panel directory-surface flex min-h-0 flex-1">
       <aside className="app-project-sidebar flex flex-col border-r border-line">

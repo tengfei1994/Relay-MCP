@@ -4,7 +4,7 @@ import { Link, useLocation } from "react-router-dom";
 import { api } from "../api/client";
 import { useRelayHealth } from "../context/RelayHealth";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
-import { PageHeader } from "../components/ui";
+import { PageHeader, StatusPill } from "../components/ui";
 import "./console-overview.css";
 import { useAuth } from "../App";
 import UsersPage from "./Users";
@@ -57,7 +57,7 @@ export default function AdminOverview() {
   const knowledgeQueue = pendingCandidates + pendingSubmissions + pendingClassification;
   const runtimeState = health === "healthy" ? "Healthy" : health === "offline" ? "Offline" : health === "degraded" ? "Degraded" : "Checking";
 
-  return <AppPageFrame variant="standard" className="admin-overview-page">
+  return <AppPageFrame className="admin-overview-page">
     <PageHeader
       title="Admin"
       description="Instance management"
@@ -91,8 +91,9 @@ export default function AdminOverview() {
         <div className="admin-list-head"><span>User</span><span>Role</span><span>Knowledge</span><span>Status</span></div>
         {users.length ? users.map((item) => (
           <Link key={item.id} to={"/admin?view=users&user=" + item.id} className="admin-person-row">
-            <span><strong>{item.username}</strong></span><span>{item.isAdmin ? "Admin" : "User"}</span>
-            <span>{item.isAdmin ? "On (admin)" : item.knowledgeEnabled ? "On" : "Off"}</span><span className={item.accountStatus === "active" ? "is-good" : "is-warn"}>{item.accountStatus || "pending"}</span>
+            <span><strong title={item.username}>{item.username}</strong></span><span>{item.isAdmin ? "Admin" : "User"}</span>
+            <span>{item.isAdmin ? "On (admin)" : item.knowledgeEnabled ? "On" : "Off"}</span>
+            <span><StatusPill status={item.accountStatus || "pending"} tone={item.accountStatus === "active" ? "ok" : "warn"} /></span>
           </Link>
         )) : <div className="admin-list-empty">{loading ? "Loading accounts..." : "No users found."}</div>}
       </div>

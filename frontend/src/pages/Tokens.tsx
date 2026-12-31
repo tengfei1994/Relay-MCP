@@ -318,5 +318,5 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
         confirmLabel={revokeTarget?.active ? "Revoke" : "Remove"} tone="danger" onConfirm={revokeAgent} />
       </div>
   );
-  return embedded ? content : <AppPageFrame variant="standard">{content}</AppPageFrame>;
+  return embedded ? content : <AppPageFrame>{content}</AppPageFrame>;
 }

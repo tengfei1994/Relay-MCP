@@ -266,7 +266,7 @@ export default function ToolsPage() {
     showFirst();
   }
   return (
-    <AppPageFrame variant="standard" className="catalog-frame">
+    <AppPageFrame>
       <div className="tools-page">
         <PageHeader title="MCP tools" description="Browse commands available to connected agents" />
         <div className="tools-layout" ref={directory}>

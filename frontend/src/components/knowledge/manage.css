@@ -1,5 +1,4 @@
-.knowledge-page-frame.km-frame {
-  padding: 20px clamp(16px, 2.25vw, 36px) 28px;
+.km-frame {
   container: manage / inline-size;
 }
 .km-layout {
@@ -188,9 +187,7 @@ button.km-row:hover { background-color: #f6f9ff; }
   .km-track { margin-top: 12px; height: 6px; }
 }
 @media (max-width: 700px) {
-  .knowledge-page-frame.km-frame { padding: 0; }
-  .km-layout { border: 0; border-radius: 0; }
   .km-pane { padding: 20px 16px; }
   .km-sheet.ui-dialog { padding: 20px 16px; }
-  .km-trigger { background: #f6f9ff; padding-inline: 16px; }
+  .km-trigger { background: #f6f9ff; padding-inline: 16px; border-radius: 19px 19px 0 0; }
 }

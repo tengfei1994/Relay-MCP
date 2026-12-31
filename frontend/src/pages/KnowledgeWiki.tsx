@@ -5,7 +5,7 @@ import { WorkspacePage } from "../components/knowledge/KnowledgeFrame";
 export default function KnowledgeWiki() {
   const { user } = useAuth();
   return (
-    <WorkspacePage className="wiki-route-shell">
+    <WorkspacePage>
       <WikiPane isAdmin={Boolean(user?.isAdmin)} />
     </WorkspacePage>
   );

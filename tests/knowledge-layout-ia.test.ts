@@ -9,8 +9,8 @@ const read = (...parts: string[]) => readFileSync(join(root, ...parts), "utf8");
 
 test("Knowledge pages use shared standard and workspace frames", () => {
   const frame = read("components", "knowledge", "KnowledgeFrame.tsx");
-  assert.match(frame, /export function StandardPage/);
-  assert.match(frame, /export function WorkspacePage/);
+  assert.match(frame, /AppPageFrame as StandardPage/);
+  assert.match(frame, /AppPageFrame as WorkspacePage/);
   for (const file of ["KnowledgeOverview.tsx", "KnowledgeMemory.tsx", "KnowledgeProject.tsx", "KnowledgeSource.tsx"]) {
     assert.match(read("pages", file), /StandardPage/);
   }
@@ -74,14 +74,19 @@ test("Knowledge sub-navigation uses exact matching for Overview", () => {
   assert.deepEqual(knowledgeNavigation.filter((item) => item.matches("/knowledge/wiki")).map((item) => item.label), ["Wiki"]);
 });
 
-test("Knowledge frame keeps the shared content rail", () => {
-  const frameCss = readFileSync(join(process.cwd(), "frontend", "src", "components", "knowledge", "knowledge-frame.css"), "utf8");
-  const shellCss = readFileSync(join(process.cwd(), "frontend", "src", "components", "shell", "shell.css"), "utf8");
-  assert.doesNotMatch(frameCss, /max-width:\s*1280px/);
-  assert.match(frameCss, /max-width:\s*1600px/);
-  assert.match(shellCss, /app-page-frame-standard\{max-width:1600px\}/);
-  assert.match(shellCss, /clamp\(20px,3vw,40px\)/);
-  assert.doesNotMatch(shellCss, /shell-footer/);
+test("Console content, top bar and Knowledge navigation share one responsive gutter", () => {
+  const shell = read("components", "shell", "shell.css");
+  for (const selector of [".shell-content-column > main", ".shell-topbar", ".knowledge-section-nav"]) {
+    const rule = shell.slice(shell.indexOf(selector)).split("}")[0];
+    assert.match(rule, /padding:[^;]*var\(--page-gutter\)/, selector);
+  }
+  assert.match(shell, /scrollbar-gutter:\s*stable/);
+  assert.doesNotMatch(shell, /--page-max|shell-footer/);
+  const styles = [shell, read("components", "knowledge", "knowledge-frame.css"), read("components", "knowledge", "manage.css"),
+    ...["project-files.css", "wiki.css", "tools.css"].map(file => read("pages", file))].join("\n");
+  const frames = styles.match(/\.(?:app-page-frame[\w-]*|knowledge-page-frame[\w-]*|knowledge-section-nav-inner|project-workbench|wiki-route-shell|catalog-frame|km-frame)\s*\{[^}]*\}/g);
+  assert.ok(frames?.length);
+  for (const rule of frames) assert.doesNotMatch(rule, /max-width\s*:|margin-inline:\s*auto|padding(?:-inline)?\s*:/);
 });
 
 test("Activity and Servers each have one entry and preserve legacy links", () => {

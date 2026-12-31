@@ -5,7 +5,7 @@ import { api, type RelayServerSummary } from "../api/client";
 import { useAuth } from "../App";
 import { useProjectScope, type Project } from "../context/ProjectScope";
 import { candidatesFrom, errorMessage, instanceFrom, instancesFrom, runtimeLabel, type CandidateRecord, type InstanceRecord } from "../lib/instances";
-import { checkConnection, choicesForServer, linkedEnvironments, readSetup, requiresReview, savedInstanceWarning, saveSetup, type SetupTarget } from "../lib/server-setup";
+import { checkConnection, choicesForServer, databaseLabel, linkedEnvironments, readSetup, requiresReview, savedInstanceWarning, saveSetup, type SetupTarget } from "../lib/server-setup";
 import { Button, Dialog, Field, Input, Select, StatusPill } from "./ui";
 import { ServerGraphic, SetupProgress } from "./SetupProgress";
 
@@ -66,8 +66,10 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   const lock = useRef(false);
   const scanLock = useRef(false);
   const initialPending = useRef(stage === "choose");
-  const choices = choicesForServer(confirmed, discovery ?? []);
-  const warnings = new Map(confirmed.map(item => [item.id, savedInstanceWarning(item, discovery)]));
+  // On a failed rescan keep the last comparison, but never import stale candidates.
+  const choices = choicesForServer(confirmed, scanError ? [] : discovery ?? []);
+  const warnings = new Map(confirmed.map(item => [item.id, savedInstanceWarning(item, discovery) ||
+    (scanError ? "The scan failed. Confirm the saved path and database before continuing." : "")]));
   const resumed = confirmed.find(item => item.id === (instance?.id ?? start.instanceId));
   const needsVerification = instance ? instance.revision !== resumed?.revision :
     start.reviewRequired || start.instanceRevision !== resumed?.revision;
@@ -98,7 +100,6 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
     scanLock.current = true;
     setScanning(true);
     setScanError("");
-    setDiscovery(undefined);
     pick(preferred);
     try {
       const expectedSetupRef = await verify(server);
@@ -122,7 +123,6 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
     setReading(true);
     setListError("");
     setError("");
-    setDiscovery(undefined);
     try {
       const list = instancesFrom(await api.listInstances(server.id)).filter(item => item.serverId === server.id);
       if (!mounted.current) return;
@@ -131,7 +131,8 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
       const previousId = initial ? start.instanceId : instance?.id ?? start.instanceId;
       const previous = list.find(item => item.id === previousId);
       pick(previous ?? list[0]);
-      if (initial && start.stage === "link" && previous && previous.revision === start.instanceRevision && !start.reviewRequired) {
+      if (initial && start.stage === "link" && previous && previous.revision === start.instanceRevision &&
+          !start.reviewRequired && !savedInstanceWarning(previous)) {
         setInstance(previous);
         setStage("link");
       } else if (previousId && !previous) {
@@ -150,7 +151,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   useEffect(() => {
     mounted.current = true;
     // Finish later is available before the first instance request completes.
-    if (user && initialPending.current && !priorSetup) saveSetup(user.id, server, start);
+    if (user && initialPending.current) saveSetup(user.id, server, { ...start, projectId: project?.id ?? start.projectId });
     // Schedule once, including under React StrictMode. A status refresh must never start another scan.
     const timer = windows && stage === "choose" ? window.setTimeout(() => void loadInstances(true), 0) : undefined;
     return () => { mounted.current = false; window.clearTimeout(timer); };
@@ -268,14 +269,14 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
           <Input value={root} onChange={e => setRoot(e.target.value)} placeholder="D:\SampleManager"/>
         </Field>
       </details>}
-      {canScan && discovery?.length === 0 && <p role="status">No installations found. Check the folder and try again or continue without an instance.</p>}
-      {canScan && discovery && choices.length < confirmed.length + discovery.length &&
+      {canScan && !scanError && discovery?.length === 0 && <p role="status">No installations found. Check the folder and try again or continue without an instance.</p>}
+      {canScan && !scanError && discovery && choices.length < confirmed.length + discovery.length &&
         <p className="setup-note">Already imported instances keep their saved settings.</p>}
       {canScan && !choices.length && !discovery && !scanError && <p className="text-sm text-muted">Scan this Windows server for SampleManager or link the server without an instance.</p>}
       {!reading && !scanning && !listError && choices.map((item, index) => <label className="setup-choice" key={saved(item) ? "saved-" + item.id : "new-" + index}>
         <input type="radio" name="instance" checked={item === selected} onChange={() => pick(item)} disabled={busy}/>
         <span><strong>{item.name}</strong> · {item.version || runtimeLabel(item.runtimeKind)}
-          <small>{item.rootPath}</small><small>Database · {item.databaseName || "Not detected"}</small>
+          <small>{item.rootPath}</small><small>Database · {databaseLabel(item)}</small>
         </span>
         {(saved(item) ? warnings.get(item.id) : requiresReview(item)) ? <StatusPill status="Review" tone="warn"/> :
           saved(item) ? <StatusPill status="Imported" tone="neutral"/> :
@@ -286,7 +287,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
         <p>{selected.databaseConfigSource} {selected.databaseProbe?.status && " · Schema " + selected.databaseProbe.status}</p>
         {selected.confidence != null && <p>{selected.confidence}% confidence</p>}
       </details>}
-      {review && selected && <div className="setup-warning"><TriangleAlert size={15}/>
+      {canScan && review && selected && <div className="setup-warning"><TriangleAlert size={15}/>
         <span>{saved(selected) ? warnings.get(selected.id) : selected.warnings?.join(" ") || "Relay couldn’t verify this installation."}</span>
         <label className="agent-replace"><input type="checkbox" checked={acknowledged} onChange={e => setAcknowledged(e.target.checked)}/>I’ve reviewed the installation and database settings.</label>
       </div>}

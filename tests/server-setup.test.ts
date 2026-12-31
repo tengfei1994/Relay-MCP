@@ -19,6 +19,14 @@ test("discovery reuses imported settings and flags unverified or incomplete resu
   assert.match(savedInstanceWarning(saved, [{ ...candidate, rootPath: saved.rootPath, databaseName: "NEW" }]), /database/);
   assert.match(savedInstanceWarning(saved, []), /did not find/);
   assert.equal(savedInstanceWarning(saved), "");
+  for (const status of ["needs-review", "unavailable"]) {
+    assert.ok(savedInstanceWarning({ ...saved, status }));
+    assert.ok(savedInstanceWarning({ ...saved, status }, [saved]));
+  }
+  const db = { ...saved, databaseName: "Lab", databaseHost: "db-a" };
+  const warning = savedInstanceWarning(db, [{ ...db, databaseHost: "db-b" }]);
+  assert.match(warning, /Lab · db-b.*Lab · db-a/);
+  assert.equal(savedInstanceWarning(db, [{ ...db, databaseHost: "DB-A" }]), "");
   assert.equal(requiresReview(other), true);
   assert.equal(requiresReview({ ...candidate, warnings: ["check DB"] }), true);
   assert.equal(requiresReview({ ...candidate, databaseProbe: { status: "verified" } }), false);

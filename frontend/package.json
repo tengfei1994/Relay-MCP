@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "typecheck": "tsc --noEmit",
     "build": "node --import tsx/esm build.mjs",
     "preview": "vite preview"
   },

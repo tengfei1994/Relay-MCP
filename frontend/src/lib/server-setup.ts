@@ -75,9 +75,10 @@ export function setupWriter(actor: number, server: Device) {
     catch { return null; }
   };
   let owned = snapshot();
-  return (target?: SetupTarget) => {
-    if (snapshot() !== owned) return;
-    saveSetup(actor, server, target);
+  return (target?: SetupTarget, connection: Device = server) => {
+    // Pairing can change the credential while this dialog still owns the same server.
+    if (connection.id !== server.id || connection.userId !== server.userId || snapshot() !== owned) return;
+    saveSetup(actor, connection, target);
     owned = snapshot();
   };
 }

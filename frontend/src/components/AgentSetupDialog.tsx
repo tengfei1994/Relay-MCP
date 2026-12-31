@@ -133,9 +133,7 @@ function Connection({ serverId, project, onClose, start, writeSetup, expectedRef
         }
         // A previous agent may still be online if the pairing was cancelled.
         // Only this setup's credential may complete the current dialog.
-        if (!expectedSetup.current && (fresh.setupState === "approved" || fresh.setupState === "waiting")) {
-          expectedSetup.current = fresh.setupRef;
-        }
+        if (!expectedSetup.current && fresh.setupRef) expectedSetup.current = fresh.setupRef;
         if (user && !writer.current) writer.current = setupWriter(user.id, fresh);
         setServer(fresh);
         setStatusError("");
@@ -197,6 +195,9 @@ function Connection({ serverId, project, onClose, start, writeSetup, expectedRef
         ...(selected ? { serverId: selected.id } : { name: name.trim() }),
         projectId: project?.id, replace,
       };
+      const owner = selected && user
+        ? (selected.id === activeId ? writer.current : undefined) ?? setupWriter(user.id, selected)
+        : undefined;
       const result = review
         ? await api.approveAgent({ ...input, code, machine: review.machine })
         : await api.setupManualAgent(input);
@@ -214,8 +215,8 @@ function Connection({ serverId, project, onClose, start, writeSetup, expectedRef
       if (user) {
         const approved = { ...result.server, setupRef: result.setupRef };
         if (selected) recordScanReview(user.id, approved, "all");
-        writer.current = setupWriter(user.id, approved);
-        writer.current(next);
+        writer.current = owner ?? setupWriter(user.id, approved);
+        writer.current(next, approved);
       }
       setServer({ ...result.server, setupRef: result.setupRef, connectionMode: "agent", setupState: review ? "approved" : "waiting",
         pairingExpiresAt: review?.expiresAt });
@@ -229,7 +230,7 @@ function Connection({ serverId, project, onClose, start, writeSetup, expectedRef
 
   function closeConnection() {
     if (user && waiting && target && server?.setupRef && server.setupRef === expectedSetup.current) {
-      writer.current?.({ ...target, projectId: project?.id ?? target.projectId });
+      writer.current?.({ ...target, projectId: project?.id ?? target.projectId }, server);
     }
     onClose(server);
   }
@@ -247,7 +248,7 @@ function Connection({ serverId, project, onClose, start, writeSetup, expectedRef
         </div>
       </Dialog>;
     }
-    return <ServerTargets start={target} server={server} project={project} writeSetup={writer.current}
+    return <ServerTargets start={target} server={server} project={project} writeSetup={next => writer.current?.(next, server)}
       onClose={() => onClose(server)} onBack={onBack}/>;
   }
   if (mode === "ssh") {

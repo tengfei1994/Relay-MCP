@@ -246,8 +246,8 @@ export async function instanceRoutes(app: FastifyInstance) {
     // Manual edits cannot attest that a previous discovery verified the new settings.
     const row = db.update(limsInstances)
       .set(valuesForInstance(existing.userId, existing.serverId, {
-        ...body.data, confidence: undefined,
-        databaseProbe: body.data.databaseProbe?.status === "verified" ? undefined : body.data.databaseProbe,
+        ...body.data, confidence: undefined, warnings: undefined, databaseProbe: undefined,
+        status: body.data.status === "unavailable" ? "unavailable" : "needs-review",
       }))
       .where(eq(limsInstances.id, existing.id)).returning().get();
     return reply.send({ instance: mapInstance(row) });

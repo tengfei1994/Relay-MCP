@@ -135,6 +135,13 @@ test("setup checkpoints remember IDs but neither credentials nor discovery data"
     otherTab();
     waiting(progress);
     assert.equal(readSetup(20, device), undefined);
+    const approval = setupWriter(20, device);
+    const replacement = { ...device, setupRef: "new-connection" };
+    approval(progress, replacement);
+    assert.deepEqual(readSetup(20, replacement), progress);
+    saveSetup(20, replacement, { ...progress, projectId: 12 });
+    approval(progress, replacement);
+    assert.equal(readSetup(20, replacement)?.projectId, 12);
   } finally {
     if (original) Object.defineProperty(globalThis, "localStorage", original);
     else Reflect.deleteProperty(globalThis, "localStorage");
@@ -241,10 +248,12 @@ test("server overview and instance import respect ownership, existing settings a
   const list = await app.inject({ url: "/api/servers/3/instances", headers });
   assert.notEqual(instanceFrom(list.json().instances[0])?.importedRef, await sshRef());
   const manualEdit = await app.inject({ method: "PUT", url: "/api/instances/" + imported.json().instance.id,
-    headers, payload: { ...candidate, databaseHost: "another-db", databaseProbe: { status: "verified" } } });
+    headers, payload: { ...candidate, databaseHost: "another-db", warnings: ["Old database"], databaseProbe: { status: "failed" } } });
   assert.equal(manualEdit.statusCode, 200);
   assert.equal(instanceFrom(manualEdit.json().instance)?.importedRef, undefined);
   assert.equal(instanceFrom(manualEdit.json().instance)?.databaseProbe, undefined);
+  assert.deepEqual(instanceFrom(manualEdit.json().instance)?.warnings, []);
+  assert.equal(instanceFrom(manualEdit.json().instance)?.status, "needs-review");
   db.update(servers).set({ status: "connected" }).where(eq(servers.id, 3)).run();
   assert.equal((await post("/api/servers/3/test", { expectedSetupRef: firstRef })).statusCode, 409);
   for (const route of ["setup", "push-key"]) {

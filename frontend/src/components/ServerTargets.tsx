@@ -5,7 +5,7 @@ import { api, type RelayServerSummary } from "../api/client";
 import { useAuth } from "../App";
 import { useProjectScope, type Project } from "../context/ProjectScope";
 import { candidatesFrom, errorMessage, instanceFrom, instancesFrom, runtimeLabel, type CandidateRecord, type InstanceRecord } from "../lib/instances";
-import { checkConnection, choicesForServer, databaseLabel, installationSettings, linkedEnvironments, readSetup, requiresReview, savedInstanceWarning, saveSetup, type SetupTarget } from "../lib/server-setup";
+import { checkConnection, choicesForServer, databaseLabel, installationSettings, linkedEnvironments, readSetup, recordScanReview, requiresReview, savedInstanceWarning, saveSetup, scanReview, type SetupTarget } from "../lib/server-setup";
 import { Button, Dialog, Field, Input, Select, StatusPill } from "./ui";
 import { ServerGraphic, SetupProgress } from "./SetupProgress";
 
@@ -31,6 +31,8 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   const navigate = useNavigate();
   const { user } = useAuth();
   const [priorSetup] = useState(() => user ? readSetup(user.id, server) : undefined);
+  const [pendingChecks] = useState(() => user ? scanReview(user.id, server) : []);
+  const pendingReview = (id: number) => start.reviewRequired || pendingChecks === "all" || pendingChecks.includes(id);
   const scope = useProjectScope();
   const windows = server.os === "windows";
   const agent = server.connectionMode === "agent";
@@ -72,7 +74,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   const choices = choicesForServer(confirmed, scanError ? [] : discovery ?? []);
   const warnings = new Map(confirmed.map(item => {
     const changed = item.id === (instance?.id ?? start.instanceId) && item.revision !== (instance?.revision ?? start.instanceRevision);
-    const pending = !discovery && (start.reviewRequired || changed);
+    const pending = !discovery && (pendingReview(item.id) || changed);
     const warning = savedInstanceWarning(item, discovery) ||
       (pending ? "The saved installation needs verification. Scan again or confirm its current path and database." :
         scanError ? "The scan failed. Confirm the saved path and database before continuing." : "");
@@ -107,6 +109,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   async function scan(existing: InstanceRecord[], preferred?: InstanceRecord, missing = !!missingId) {
     if (scanLock.current || lock.current) return;
     scanLock.current = true;
+    if (user) recordScanReview(user.id, server, "all");
     setScanning(true);
     setScanError("");
     pick(preferred);
@@ -117,6 +120,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
       if (!mounted.current) return;
       if (response.serverId !== server.id) throw new Error("The scan returned a different server.");
       const found = candidatesFrom(response);
+      if (user) recordScanReview(user.id, server, existing.filter(item => savedInstanceWarning(item, found)).map(item => item.id));
       setDiscovery(found);
       const options = choicesForServer(existing, found);
       pick(missing ? undefined : preferred ?? options.find(item => !saved(item) && !requiresReview(item)) ?? options[0]);
@@ -146,7 +150,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
       setMissingId(missing ? previousId : undefined);
       pick(missing ? undefined : previous ?? list[0]);
       if (initial && start.stage === "link" && previous && previous.revision === start.instanceRevision &&
-          !start.reviewRequired && !savedInstanceWarning(previous)) {
+          !pendingReview(previous.id) && !savedInstanceWarning(previous)) {
         setInstance(previous);
         setStage("link");
       } else if (initial && start.stage === "scan") {

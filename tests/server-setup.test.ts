@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { instanceFrom } from "../frontend/src/lib/instances.js";
-import { checkConnection, choicesForServer, linkedEnvironments, readSetup, requiresReview, savedInstanceWarning, saveSetup, setupEntry, suggestedTokenEnvironment } from "../frontend/src/lib/server-setup.js";
+import { checkConnection, choicesForServer, linkedEnvironments, readSetup, recordScanReview, requiresReview, savedInstanceWarning, saveSetup, scanReview, setupEntry, suggestedTokenEnvironment } from "../frontend/src/lib/server-setup.js";
 
 const candidate = {
   name: "SM_TEST", rootPath: "D:/test", runtimeKind: "dotnet", exePath: "D:/test/bin", formsPath: "D:/test/forms",
@@ -102,8 +102,16 @@ test("setup checkpoints remember IDs but neither credentials nor discovery data"
       { stage: "scan", projectId: 8, reviewRequired: true });
     assert.equal(setupEntry(20, device, direct).stage, "scan");
     assert.equal(setupEntry(20, device, { stage: "link" }).stage, "link");
+    recordScanReview(20, device, "all");
+    assert.equal(scanReview(20, device), "all");
+    recordScanReview(20, device, [5]);
     saveSetup(20, device);
     assert.equal(readSetup(20, device), undefined);
+    assert.deepEqual(scanReview(20, device), [5]);
+    assert.deepEqual(scanReview(20, { ...device, setupRef: "replaced" }), []);
+    assert.deepEqual(scanReview(21, device), []);
+    recordScanReview(20, device, []);
+    assert.deepEqual(scanReview(20, device), []);
   } finally {
     if (original) Object.defineProperty(globalThis, "localStorage", original);
     else Reflect.deleteProperty(globalThis, "localStorage");

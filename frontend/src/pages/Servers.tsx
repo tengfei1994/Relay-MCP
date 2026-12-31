@@ -5,7 +5,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../App";
 import { useProjectScope } from "../context/ProjectScope";
 import { api, type ServerLinkSummary } from "../api/client";
-import { readSetup, saveSetup, setupEntry, type SetupTarget } from "../lib/server-setup";
+import { readSetup, recordScanReview, saveSetup, setupEntry, type SetupTarget } from "../lib/server-setup";
 import "./servers.css";
 import { ServerInstances } from "./Instances";
 import { Button, ConfirmDialog, CopyButton, Dialog, Field, Input, PageHeader, Select, Skeleton, StatusPill, useToast } from "../components/ui";
@@ -308,7 +308,10 @@ export default function ServersPage() {
   const confirmDeleteServer = async () => {
     if (!confirm || confirm.kind !== "server") return;
     await api.deleteServer(confirm.id);
-    if (user && confirmServer) saveSetup(user.id, confirmServer);
+    if (user && confirmServer) {
+      saveSetup(user.id, confirmServer);
+      recordScanReview(user.id, confirmServer, []);
+    }
     setServers((s) => s.filter((sv) => sv.id !== confirm.id));
     setConfirm(null);
     toast.success("Server deleted");

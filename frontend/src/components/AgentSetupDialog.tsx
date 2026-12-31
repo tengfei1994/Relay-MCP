@@ -3,7 +3,7 @@ import { ArrowRight, Download, Laptop, Plus, RefreshCw, Server, ShieldCheck } fr
 import { api, type AgentSetupState, type RelayServerSummary } from "../api/client";
 import type { Project } from "../context/ProjectScope";
 import { useAuth } from "../App";
-import { saveSetup, setupEntry, type SetupTarget } from "../lib/server-setup";
+import { recordScanReview, saveSetup, setupEntry, type SetupTarget } from "../lib/server-setup";
 import { ServerGraphic, SetupProgress } from "./SetupProgress";
 import { ServerTargets } from "./ServerTargets";
 import { Button, CopyButton, Dialog, Field, Input, Select, StatusPill } from "./ui";
@@ -81,7 +81,7 @@ export function AgentSetupDialog(props: Props) {
 function Connection({ serverId, project, onClose, start, expectedRef, mode, onBack, onSsh }: Props) {
   const { user } = useAuth();
   const [target, setTarget] = useState(start);
-  const [scan, setScan] = useState(true);
+  const [wantScan, setScan] = useState(true);
   const [step, setStep] = useState<Step>(serverId ? "status" : "code");
   const [servers, setServers] = useState<RelayServerSummary[]>([]);
   const [server, setServer] = useState<RelayServerSummary>();
@@ -101,6 +101,8 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
   const alive = useRef(true);
   const activeId = server?.id ?? serverId;
   const selected = servers.find(row => String(row.id) === targetId);
+  const canScan = !selected || selected.os === "windows";
+  const scan = wantScan && canScan;
   const needsConfirmation = !!(selected?.hasCredentials || selected?.setupState === "approved");
   const interrupted = !!expectedSetup.current && expectedSetup.current !== server?.setupRef;
   const online = !statusError && !interrupted && server?.setupState === "online";
@@ -204,7 +206,11 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
         projectId: project?.id ?? resume?.projectId, environment: resume?.environment,
       };
       setTarget(next);
-      if (user) saveSetup(user.id, { ...result.server, setupRef: result.setupRef }, next);
+      if (user) {
+        const approved = { ...result.server, setupRef: result.setupRef };
+        if (selected) recordScanReview(user.id, approved, "all");
+        saveSetup(user.id, approved, next);
+      }
       setServer({ ...result.server, setupRef: result.setupRef, connectionMode: "agent", setupState: review ? "approved" : "waiting",
         pairingExpiresAt: review?.expiresAt });
       setSecret("token" in result ? result.token : "");
@@ -223,11 +229,11 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
   }
 
   if (step === "targets" && server && target) {
-    if (target.instanceId && server.os !== "windows") {
+    if ((target.instanceId || target.stage === "scan") && server.os !== "windows") {
       return <Dialog open wide title="Check the server" className="agent-setup" onClose={() => onClose(server)}>
         <SetupProgress step={1}/>
         <div className="agent-setup-stack">
-          <p role="alert">{server.name} is no longer a Windows server. The selected SampleManager instance cannot be linked.</p>
+          <p role="alert">{server.name} is not configured for Windows. SampleManager discovery and instance linking require a Windows server.</p>
           <div className="agent-setup-actions">
             <Button variant="ghost" onClick={() => onClose(server)}>Close</Button>
             <Button onClick={() => setTarget({ ...target, stage: "link", instanceId: undefined })}>Continue without instance</Button>
@@ -322,9 +328,9 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
         {needsConfirmation && <label className="agent-replace"><input type="checkbox" checked={replace} required onChange={e => setReplace(e.target.checked)} />
           <span>Replace this connection. Pending setup will be cancelled now. Active credentials will be retired when the new agent checks in.</span>
         </label>}
-        <label className="agent-replace"><input type="checkbox" checked={scan} disabled={busy} onChange={e => setScan(e.target.checked)}/>
+        {canScan ? <label className="agent-replace"><input type="checkbox" checked={scan} disabled={busy} onChange={e => setScan(e.target.checked)}/>
           <span><strong>Scan for SampleManager when online</strong><br/>Read-only discovery. You choose what to import.</span>
-        </label>
+        </label> : <p className="setup-note">SampleManager discovery requires Windows. This server is configured for Linux. You can connect without scanning or update its operating system in Servers.</p>}
       </>}
       {step === "code" && <p className="setup-note"><ShieldCheck size={16}/>Pairing creates the Agent Token automatically.</p>}
       {error && <div role="alert" className="text-sm text-coral">{error}</div>}

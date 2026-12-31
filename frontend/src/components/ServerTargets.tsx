@@ -19,6 +19,7 @@ type Props = {
 type Choice = InstanceRecord | CandidateRecord;
 const saved = (value: Choice): value is InstanceRecord => "id" in value;
 const environments = ["test", "validation", "production"];
+const missingInstance = "The selected instance is no longer available. Choose another instance or skip this step.";
 
 async function verify(server: RelayServerSummary) {
   checkConnection(server, (await api.getServer(server.id)).server);
@@ -94,12 +95,14 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   }
 
   function changeServer() {
-    // Going back to the picker abandons this choice, unlike Finish later.
-    if (user) saveSetup(user.id, server, priorSetup);
+    // Restore the previous project selection, keeping any new findings for this server.
+    if (user) saveSetup(user.id, server, reviewRequired
+      ? { stage: "choose", ...priorSetup, reviewRequired: true }
+      : priorSetup);
     onBack?.();
   }
 
-  async function scan(existing: InstanceRecord[], preferred?: InstanceRecord) {
+  async function scan(existing: InstanceRecord[], preferred?: InstanceRecord, missing = false) {
     if (scanLock.current || lock.current) return;
     scanLock.current = true;
     setScanning(true);
@@ -114,12 +117,15 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
       const found = candidatesFrom(response);
       setDiscovery(found);
       const options = choicesForServer(existing, found);
-      pick(preferred ?? options.find(item => !saved(item) && !requiresReview(item)) ?? options[0]);
+      pick(missing ? undefined : preferred ?? options.find(item => !saved(item) && !requiresReview(item)) ?? options[0]);
     } catch (reason) {
-      if (mounted.current) { setScanError(errorMessage(reason)); pick(preferred ?? existing[0]); }
+      if (mounted.current) { setScanError(errorMessage(reason)); pick(missing ? undefined : preferred ?? existing[0]); }
     } finally {
       scanLock.current = false;
-      if (mounted.current) setScanning(false);
+      if (mounted.current) {
+        setScanning(false);
+        if (missing) setError(missingInstance);
+      }
     }
   }
 
@@ -139,11 +145,11 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
           !start.reviewRequired && !savedInstanceWarning(previous)) {
         setInstance(previous);
         setStage("link");
+      } else if (initial && start.stage === "scan") {
+        void scan(list, previous, !!previousId && !previous);
       } else if (previousId && !previous) {
         pick(undefined);
-        setError("The selected instance is no longer available. Choose another instance or skip this step.");
-      } else if (initial && start.stage === "scan") {
-        void scan(list, previous);
+        setError(missingInstance);
       }
     } catch (reason) {
       if (mounted.current) setListError(errorMessage(reason));

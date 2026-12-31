@@ -18,7 +18,7 @@ function formatDate(value?: string) {
   return value ? new Date(value).toLocaleString() : "—";
 }
 
-function JobDetail({ jobId, onClose }: { jobId: string; onClose: () => void }) {
+function JobDetail({ jobId, listReady, onClose }: { jobId: string; listReady: boolean; onClose: () => void }) {
   const { selectedProject, loading: projectLoading } = useProjectScope();
   const [range, setRange] = useState<number | null>(null);
   const [job, setJob] = useState<JobDetails>();
@@ -33,7 +33,7 @@ function JobDetail({ jobId, onClose }: { jobId: string; onClose: () => void }) {
     if (bounds && (bounds.top < 72 || bounds.top > window.innerHeight - 80)) {
       panel.current?.closest("li")?.scrollIntoView({ block: "start" });
     }
-  }, [jobId]);
+  }, [jobId, listReady]);
 
   useEffect(() => {
     let active = true;
@@ -266,7 +266,7 @@ function ScopedJobs() {
               </span>
               <StatusPill status={job.status} /><ChevronDown size={16} aria-hidden="true" />
             </button>}
-            {selectedId === id && <JobDetail jobId={id} onClose={() => showJob()} />}
+            {selectedId === id && <JobDetail jobId={id} listReady={!!jobs} onClose={() => showJob()} />}
           </li>)}
         </ul>
       )}

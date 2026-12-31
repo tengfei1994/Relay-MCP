@@ -436,9 +436,9 @@ export const api = {
     request<{ ok: boolean; output?: string; error?: string }>(
       "POST", `/servers/${id}/test`, expectedSetupRef ? { expectedSetupRef } : undefined
     ),
-  pushKey: (id: number, password: string) =>
+  pushKey: (id: number, password: string, expectedSetupRef: string) =>
     request<{ ok: boolean; message?: string }>(
-      "POST", `/servers/${id}/push-key`, { password }
+      "POST", `/servers/${id}/push-key`, { password, expectedSetupRef }
     ),
   deleteServer: (id: number) =>
     request<{ ok: boolean }>("DELETE", `/servers/${id}`),
@@ -457,6 +457,7 @@ export const api = {
   setupServer: async (
     id: number,
     password: string,
+    expectedSetupRef: string,
     onMessage: (type: "log" | "success" | "error", message: string) => void
   ): Promise<void> => {
     const token = getToken();
@@ -466,7 +467,7 @@ export const api = {
         "Content-Type": "application/json",
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, expectedSetupRef }),
     });
     if (!res.ok || !res.body) {
       const err = await res.json().catch(() => ({ error: res.statusText }));

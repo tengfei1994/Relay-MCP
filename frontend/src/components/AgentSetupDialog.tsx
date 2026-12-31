@@ -220,6 +220,18 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
   }
 
   if (step === "targets" && server && target) {
+    if (target.instanceId && server.os !== "windows") {
+      return <Dialog open wide title="Check the server" className="agent-setup" onClose={() => onClose(server)}>
+        <SetupProgress step={1}/>
+        <div className="agent-setup-stack">
+          <p role="alert">{server.name} is no longer a Windows server. The selected SampleManager instance cannot be linked.</p>
+          <div className="agent-setup-actions">
+            <Button variant="ghost" onClick={() => onClose(server)}>Close</Button>
+            <Button onClick={() => setTarget({ ...target, stage: "link", instanceId: undefined })}>Continue without instance</Button>
+          </div>
+        </div>
+      </Dialog>;
+    }
     return <ServerTargets start={target} server={server} project={project} onClose={() => onClose(server)} onBack={onBack}/>;
   }
   if (mode === "ssh") {

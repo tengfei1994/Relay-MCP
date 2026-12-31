@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkConnection, choicesForServer, linkedEnvironments, readSetup, requiresReview, saveSetup, suggestedTokenEnvironment } from "../frontend/src/lib/server-setup.js";
+import { checkConnection, choicesForServer, linkedEnvironments, readSetup, requiresReview, savedInstanceWarning, saveSetup, suggestedTokenEnvironment } from "../frontend/src/lib/server-setup.js";
 
 const candidate = {
   name: "SM_TEST", rootPath: "D:/test", runtimeKind: "dotnet", exePath: "D:/test/bin", formsPath: "D:/test/forms",
@@ -14,6 +14,11 @@ test("discovery reuses imported settings and flags unverified or incomplete resu
   const saved = { ...candidate, id: 14, serverId: 31, rootPath: "D:/custom" };
   const other = { ...candidate, name: "SM_DEV", databaseProbe: { status: "failed" } };
   assert.deepEqual(choicesForServer([saved], [candidate, { ...candidate, name: "sm_test " }, other]), [saved, other]);
+  assert.match(savedInstanceWarning(saved, [candidate]), /D:\/test.*D:\/custom/);
+  assert.equal(savedInstanceWarning(saved, [{ ...candidate, rootPath: "d:\\CUSTOM\\" }]), "");
+  assert.match(savedInstanceWarning(saved, [{ ...candidate, rootPath: saved.rootPath, databaseName: "NEW" }]), /database/);
+  assert.match(savedInstanceWarning(saved, []), /did not find/);
+  assert.equal(savedInstanceWarning(saved), "");
   assert.equal(requiresReview(other), true);
   assert.equal(requiresReview({ ...candidate, warnings: ["check DB"] }), true);
   assert.equal(requiresReview({ ...candidate, databaseProbe: { status: "verified" } }), false);
@@ -146,6 +151,10 @@ test("server overview and instance import respect ownership, existing settings a
   assert.notEqual(await sshRef(), firstRef);
   db.update(servers).set({ status: "connected" }).where(eq(servers.id, 3)).run();
   assert.equal((await post("/api/servers/3/test", { expectedSetupRef: firstRef })).statusCode, 409);
+  for (const route of ["setup", "push-key"]) {
+    const result = await post("/api/servers/3/" + route, { password: "test-only", expectedSetupRef: firstRef });
+    assert.equal(result.statusCode, 409);
+  }
   assert.equal((await post("/api/servers/3/instances/discover", { expectedSetupRef: firstRef })).statusCode, 409);
   assert.equal((await post("/api/projects/1/servers", { serverId: 3, expectedSetupRef: firstRef, remotePath: "/srv/example" })).statusCode, 409);
 

@@ -42,6 +42,22 @@ export function choicesForServer(saved: InstanceRecord[], discovered: CandidateR
   return [...saved, ...discovered.filter(item => !names.has(item.name.trim().toLowerCase()))];
 }
 
+export function savedInstanceWarning(saved: InstanceRecord, discovered?: CandidateRecord[]) {
+  if (!discovered) return "";
+  const normalize = (value: string) => value.trim().toLowerCase();
+  const path = (value: string) => normalize(value).replaceAll("/", "\\").replace(/\\+$/, "");
+  const matches = discovered.filter(item => normalize(item.name) === normalize(saved.name));
+  if (!matches.length) return "This scan did not find the saved installation. Confirm the saved path before continuing.";
+  const different = matches.find(item => path(item.rootPath) !== path(saved.rootPath));
+  if (different) return "This scan found " + different.name + " at " + different.rootPath +
+    ". The saved path is " + saved.rootPath + ". Using this instance keeps its saved settings.";
+  const changed = matches.find(item => (item.databaseName && normalize(item.databaseName) !== normalize(saved.databaseName ?? "")) ||
+    (item.databaseHost && normalize(item.databaseHost) !== normalize(saved.databaseHost ?? "")));
+  if (changed) return "The detected database differs from the saved connection. Confirm the saved database before continuing.";
+  const uncertain = matches.find(requiresReview);
+  return uncertain ? uncertain.warnings?.join(" ") || "The latest scan could not verify this saved installation." : "";
+}
+
 export function requiresReview(item: CandidateRecord) {
   return !!item.warnings?.length || item.status === "needs-review" || item.status === "unavailable" ||
     (!!item.databaseProbe && item.databaseProbe.status !== "verified");

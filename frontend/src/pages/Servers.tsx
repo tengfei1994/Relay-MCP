@@ -124,7 +124,7 @@ export default function ServersPage() {
   const [serverAttempt, setServerAttempt] = useState(0);
 
   // Terminal modal
-  const [terminal, setTerminal] = useState<{ serverId: number; password: string } | null>(null);
+  const [terminal, setTerminal] = useState<{ serverId: number; password: string; expectedSetupRef: string } | null>(null);
   const [termLines, setTermLines] = useState<TerminalLine[]>([]);
   const [termRunning, setTermRunning] = useState(false);
   const termRef = useRef<HTMLDivElement>(null);
@@ -168,7 +168,7 @@ export default function ServersPage() {
     setTermLines([]);
     setTermRunning(true);
     api
-      .setupServer(terminal.serverId, terminal.password, (type, message) => {
+      .setupServer(terminal.serverId, terminal.password, terminal.expectedSetupRef, (type, message) => {
         setTermLines((l) => [...l, { type, message }]);
       })
       .then(() => {
@@ -205,9 +205,9 @@ export default function ServersPage() {
       addInitialRef.current = JSON.stringify(emptyNewServer);
       setNewServer(emptyNewServer);
 
-      if (pwd) {
+      if (pwd && added.server.setupRef) {
         // Auto-launch terminal setup
-        setTerminal({ serverId: added.server.id, password: pwd });
+        setTerminal({ serverId: added.server.id, password: pwd, expectedSetupRef: added.server.setupRef });
       } else {
         // Show public key for manual copy
         setAddedKey({ id: added.server.id, key: added.publicKey });
@@ -227,6 +227,10 @@ export default function ServersPage() {
 
   const startSetup = () => {
     if (!setupTarget) return;
+    if (!setupTarget.setupRef) {
+      setSetupError("Refresh the server list to verify the SSH destination.");
+      return;
+    }
     const password = setupPassword.trim();
     if (!password) {
       setSetupError("Enter the SSH password to continue.");
@@ -234,7 +238,7 @@ export default function ServersPage() {
     }
     setSetupError("");
     setSetupLoading(true);
-    setTerminal({ serverId: setupTarget.id, password });
+    setTerminal({ serverId: setupTarget.id, password, expectedSetupRef: setupTarget.setupRef });
     setSetupTarget(null);
     setSetupPassword("");
     setSetupLoading(false);
@@ -284,7 +288,7 @@ export default function ServersPage() {
     setSshTests((tests) => ({ ...tests, [id]: { pending: true } }));
     let failure: string | undefined;
     try {
-      const result = await api.testServer(id);
+      const result = await api.testServer(id, servers.find(server => server.id === id)?.setupRef);
       if (!result || typeof result !== "object" || !("ok" in result) || result.ok !== true) {
         failure = result && typeof result === "object" && "error" in result && typeof result.error === "string"
           ? result.error : "SSH test failed.";

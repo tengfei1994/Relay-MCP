@@ -5,7 +5,7 @@ import { api, type RelayServerSummary } from "../api/client";
 import { useAuth } from "../App";
 import { useProjectScope, type Project } from "../context/ProjectScope";
 import { candidatesFrom, errorMessage, instanceFrom, instancesFrom, runtimeLabel, type CandidateRecord, type InstanceRecord } from "../lib/instances";
-import { checkConnection, choicesForServer, linkedEnvironments, readSetup, requiresReview, saveSetup, type SetupTarget } from "../lib/server-setup";
+import { checkConnection, choicesForServer, linkedEnvironments, readSetup, requiresReview, savedInstanceWarning, saveSetup, type SetupTarget } from "../lib/server-setup";
 import { Button, Dialog, Field, Input, Select, StatusPill } from "./ui";
 import { ServerGraphic, SetupProgress } from "./SetupProgress";
 
@@ -67,7 +67,8 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   const scanLock = useRef(false);
   const initialPending = useRef(stage === "choose");
   const choices = choicesForServer(confirmed, discovery ?? []);
-  const review = selected && !saved(selected) && requiresReview(selected);
+  const warnings = new Map(confirmed.map(item => [item.id, savedInstanceWarning(item, discovery)]));
+  const review = selected && (saved(selected) ? warnings.get(selected.id) : requiresReview(selected));
   const occupied = conflicts?.id === selection ? conflicts?.rows.get(environment.trim().toLowerCase()) : undefined;
   const checking = selection !== "new" && (!chosen || conflicts?.id !== selection);
   const duplicate = selection === "new" && available.some(p => p.name === newName.trim());
@@ -103,10 +104,6 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
       setDiscovery(found);
       const options = choicesForServer(existing, found);
       pick(preferred ?? options.find(item => !saved(item) && !requiresReview(item)) ?? options[0]);
-      if (preferred && !found.some(item => item.name.trim().toLowerCase() === preferred.name.trim().toLowerCase() &&
-          item.rootPath.trim().toLowerCase() === preferred.rootPath.trim().toLowerCase())) {
-        setScanError("The saved instance was not found at its previous location. Check the path before using it.");
-      }
     } catch (reason) {
       if (mounted.current) { setScanError(errorMessage(reason)); pick(preferred ?? existing[0]); }
     } finally {
@@ -155,12 +152,12 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   useEffect(() => {
     if (!user || reading || (stage === "choose" && listError) || stage === "done" || result) return;
     saveSetup(user.id, server, {
-      stage: stage === "choose" && !root.trim() && (scanning || selected && !saved(selected)) ? "scan" : stage,
+      stage: stage === "choose" && !root.trim() && (scanning || selected && (!saved(selected) || review)) ? "scan" : stage,
       projectId: selection,
       instanceId: stage === "link" ? instance?.id : selected && saved(selected) ? selected.id : undefined,
       environment,
     });
-  }, [stage, scanning, reading, listError, instance, selected, selection, environment, user, server, result, root]);
+  }, [stage, scanning, reading, listError, instance, selected, selection, environment, user, server, result, root, review]);
 
   useEffect(() => {
     if (stage !== "link" || typeof selection !== "number") return;
@@ -269,16 +266,17 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
         <span><strong>{item.name}</strong> · {item.version || runtimeLabel(item.runtimeKind)}
           <small>{item.rootPath}</small><small>Database · {item.databaseName || "Not detected"}</small>
         </span>
-        <StatusPill status={saved(item) ? "Imported" : requiresReview(item) ? "Review" : item.databaseProbe?.status === "verified" ? "Verified" : "Detected"}
-          tone={saved(item) ? "neutral" : requiresReview(item) ? "warn" : "ok"}/>
+        {(saved(item) ? warnings.get(item.id) : requiresReview(item)) ? <StatusPill status="Review" tone="warn"/> :
+          saved(item) ? <StatusPill status="Imported" tone="neutral"/> :
+          <StatusPill status={item.databaseProbe?.status === "verified" ? "Verified" : "Detected"} tone="ok"/>}
       </label>)}
       {selected && !saved(selected) && <details className="setup-extra"><summary>Discovery details</summary>
         <p>{selected.services?.length ?? 0} services · {selected.buildProfile?.kind || "Builder unknown"} · {selected.databaseHost || "Database host unknown"}</p>
         <p>{selected.databaseConfigSource} {selected.databaseProbe?.status && " · Schema " + selected.databaseProbe.status}</p>
         {selected.confidence != null && <p>{selected.confidence}% confidence</p>}
       </details>}
-      {review && selected && !saved(selected) && <div className="setup-warning"><TriangleAlert size={15}/>
-        <span>{selected.warnings?.join(" ") || "Relay couldn’t verify this installation."}</span>
+      {review && selected && <div className="setup-warning"><TriangleAlert size={15}/>
+        <span>{saved(selected) ? warnings.get(selected.id) : selected.warnings?.join(" ") || "Relay couldn’t verify this installation."}</span>
         <label className="agent-replace"><input type="checkbox" checked={acknowledged} onChange={e => setAcknowledged(e.target.checked)}/>I’ve reviewed the installation and database settings.</label>
       </div>}
       {notice}

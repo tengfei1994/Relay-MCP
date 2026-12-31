@@ -96,7 +96,8 @@ export async function projectServerRoutes(app: FastifyInstance) {
       if (!server) return reply.status(404).send({ error: "Server not found" });
       const connectionMode = body.data.connectionMode ?? server.connectionMode ?? "ssh";
       const expected = body.data.expectedSetupRef;
-      if (!matchesSetup(server, expected) || (expected !== undefined && connectionMode !== server.connectionMode)) {
+      if (!matchesSetup(server, expected) || (expected !== undefined &&
+          (connectionMode !== server.connectionMode || (body.data.limsInstanceId && server.os !== "windows")))) {
         return reply.status(409).send({ error: setupChanged });
       }
       const remotePath = body.data.remotePath?.trim() ?? "";
@@ -139,7 +140,7 @@ export async function projectServerRoutes(app: FastifyInstance) {
       const result = db.transaction(tx => {
         if (expected !== undefined) {
           const current = tx.select().from(servers).where(eq(servers.id, server.id)).get();
-          if (!current || current.userId !== project.userId || !matchesSetup(current, expected)) return "changed";
+          if (!current || current.userId !== project.userId || current.os !== server.os || !matchesSetup(current, expected)) return "changed";
         }
         if (environmentTaken(project.id, body.data.environment)) return;
         return tx.insert(projectServers).values({

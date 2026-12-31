@@ -229,7 +229,7 @@ export async function serverRoutes(app: FastifyInstance) {
         .get();
 
       return reply.status(201).send({
-        server: { ...result, privateKeyPath: undefined },
+        server: { ...result, privateKeyPath: undefined, ...agentStatus(result, Date.now()) },
         publicKey,
         instructions: connectionMode === "ssh"
           ? `Add this public key to ${sshUser}@${host}:~/.ssh/authorized_keys, then call /api/servers/${result.id}/test`
@@ -368,7 +368,7 @@ export async function serverRoutes(app: FastifyInstance) {
     { onRequest: [app.authenticate] },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const { password } = req.body as { password?: string };
+      const { password, expectedSetupRef } = (req.body ?? {}) as { password?: string; expectedSetupRef?: string };
       if (!password) return reply.status(400).send({ error: "Password required for initial key push" });
 
       const server = db
@@ -380,6 +380,7 @@ export async function serverRoutes(app: FastifyInstance) {
       if ((server.connectionMode ?? "ssh") === "agent") {
         return reply.status(400).send({ error: "SSH key setup is not used for Agent connection mode" });
       }
+      if (!matchesSetup(server, expectedSetupRef, false)) return reply.status(409).send({ error: setupChanged });
 
       const ssh = new NodeSSH();
       try {
@@ -412,7 +413,7 @@ export async function serverRoutes(app: FastifyInstance) {
     { onRequest: [app.authenticate] },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const { password } = req.body as { password?: string };
+      const { password, expectedSetupRef } = (req.body ?? {}) as { password?: string; expectedSetupRef?: string };
       if (!password) return reply.status(400).send({ error: "Password required" });
 
       const server = db
@@ -424,6 +425,7 @@ export async function serverRoutes(app: FastifyInstance) {
       if ((server.connectionMode ?? "ssh") === "agent") {
         return reply.status(400).send({ error: "SSH setup is not used for Agent connection mode" });
       }
+      if (!matchesSetup(server, expectedSetupRef, false)) return reply.status(409).send({ error: setupChanged });
 
       reply.raw.writeHead(200, {
         "Content-Type": "text/event-stream",

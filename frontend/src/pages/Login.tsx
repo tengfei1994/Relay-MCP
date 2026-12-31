@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { useAuth } from "../App";
+import { useAuth } from "../context/AuthContext";
 import { ArrowLeft, ArrowRight, BookOpen, FolderOpen, Layers, Loader2 } from "lucide-react";
 
 function errorMessage(error: unknown): string {

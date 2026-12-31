@@ -10,7 +10,7 @@ const errors = new Set();
 const graph = new Map();
 const options = { moduleResolution: ts.ModuleResolutionKind.Bundler, jsx: ts.JsxEmit.ReactJSX };
 
-for (const dir of ["src"]) {
+for (const dir of ["src", "frontend/src"]) {
   for (const file of ts.sys.readDirectory(resolve(root, dir), [".ts", ".tsx"])) {
     if (file.endsWith(".d.ts")) continue;
     const source = ts.createSourceFile(file, ts.sys.readFile(file), ts.ScriptTarget.Latest);
@@ -28,6 +28,9 @@ for (const dir of ["src"]) {
       if (!target || target.resolvedFileName.endsWith(".d.ts")) continue;
       const to = label(target.resolvedFileName);
       edges.add(to);
+      if (to === "frontend/src/App.tsx" && from !== "frontend/src/main.tsx") {
+        errors.add("Import shared state from context, not App: " + from);
+      }
       if (/^src\/(knowledge|shared)\//.test(from) && /^src\/(server|mcp)\//.test(to)) {
         errors.add("Domain imports transport: " + from + " -> " + to);
       }

@@ -1,5 +1,6 @@
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
-import { useState, useEffect, createContext, useContext, lazy } from "react";
+import { useState, useEffect, lazy } from "react";
+import { AuthContext, type AuthCtx } from "./context/AuthContext";
 import { api } from "./api/client";
 import LoginPage from "./pages/Login";
 import LandingPage from "./pages/Landing";
@@ -30,19 +31,9 @@ function LegacyConsoleRoute({ page }: { page: "jobs" | "instances" }) {
   return <Navigate replace to={legacyConsolePath(page, search, hash)} />;
 }
 
-interface AuthCtx {
-  user: { id: number; username: string; isAdmin: boolean; knowledgeEnabled?: boolean } | null;
-  login: (username: string, password: string) => Promise<void>;
-  register: (username: string, password: string) => Promise<"pending" | "active">;
-  logout: () => void;
-}
-
-export const AuthContext = createContext<AuthCtx>({} as AuthCtx);
-export const useAuth = () => useContext(AuthContext);
-
 export default function App() {
   const location = useLocation();
-  const [user, setUser] = useState<{ id: number; username: string; isAdmin: boolean; knowledgeEnabled?: boolean } | null>(null);
+  const [user, setUser] = useState<AuthCtx["user"]>(null);
   const [loading, setLoading] = useState(true);
 
   const [verificationFailed, setVerificationFailed] = useState(false);

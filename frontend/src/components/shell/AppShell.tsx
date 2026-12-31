@@ -1,7 +1,7 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
 import { PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
-import { useAuth } from "../../App";
+import { useAuth } from "../../context/AuthContext";
 import { ProjectScopeProvider } from "../../context/ProjectScope";
 import { RelayHealthProvider } from "../../context/RelayHealth";
 import { ContextRail } from "./ContextRail";

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { addDigest } from "./audit-digest.js";
 
 const WORK_SESSION_TOOLS = new Set([
   "knowledge_work_session_open", "knowledge_work_session_update", "knowledge_work_session_close",
@@ -14,20 +14,6 @@ const ACTIONS = new Set(["understand", "diagnose", "design", "implement", "deplo
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-}
-
-function addDigest(metadata: Record<string, unknown>, key: string, value: unknown): void {
-  if (value === undefined) return;
-  try {
-    const text = typeof value === "string" ? value : JSON.stringify(value);
-    if (text === undefined) return;
-    metadata[`${key}Hash`] = createHash("sha256").update(text, "utf8").digest("hex");
-    metadata[`${key}Length`] = [...text].length;
-    metadata[`${key}Bytes`] = Buffer.byteLength(text, "utf8");
-  } catch {
-    // Malformed in-process values must not make audit throw or echo the value.
-    metadata[`${key}Serializable`] = false;
-  }
 }
 
 /** Metadata for the audit copy only; service validation receives the original. */

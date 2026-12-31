@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { BookOpen, KeyRound, UserPlus } from "lucide-react";
 import { api } from "../api/client";
-import { useAuth } from "../App";
+import { useAuth } from "../context/AuthContext";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
 import { Button, ConfirmDialog, DataTable, Dialog, EmptyState, ErrorState, Field, Input, Select, Skeleton, StatusPill, useToast } from "../components/ui";
 import "./users.css";

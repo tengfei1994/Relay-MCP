@@ -1,3 +1,4 @@
+import { formatBytes } from "../lib/formatBytes";
 import { Fragment, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { History, ArrowLeft, ArrowDownAZ, ArrowDownZA, ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronDown, ListTree, Boxes, FileArchive, FileCode2, FileJson, FileSpreadsheet, LayoutGrid, List, Archive, ChevronRight, Eye, Ellipsis, File, FileImage, FileText, Folder, Plus, Server as ServerIcon, Link2, Unlink, Pencil, Trash2 } from "lucide-react";
@@ -129,14 +130,6 @@ function previewKindFor(path: string): PreviewKind {
   if (IMAGE_EXTENSIONS[extension]) return "image";
   if (extension === "zip") return "archive";
   return "text";
-}
-
-function formatBytes(value?: number): string {
-  if (value === undefined) return "";
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(value / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
 function formatDate(value?: string): string {

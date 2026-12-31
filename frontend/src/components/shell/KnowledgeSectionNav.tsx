@@ -1,4 +1,4 @@
-import { useAuth } from "../../App";
+import { useAuth } from "../../context/AuthContext";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useEffect } from "react";
 import { withKnowledgeScope } from "../../knowledge/integrated-search";

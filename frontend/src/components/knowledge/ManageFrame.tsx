@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Activity, BookOpen, Boxes, ChevronDown, Inbox, Layers3, LockKeyhole, Menu, Plug, ShieldCheck, Workflow } from "lucide-react";
-import { useAuth } from "../../App";
+import { useAuth } from "../../context/AuthContext";
 import { knowledgeRouteScope, managePage, managePages } from "../shell/navigation";
 import { Dialog } from "../ui";
 import { withKnowledgeScope } from "../../knowledge/integrated-search";

@@ -6,6 +6,14 @@ import { RemoteRunner } from "../../shared/remote-runner.js";
 import { z } from "zod";
 import { quotePosix, quotePowerShell } from "../../shared/shell-utils.js";
 
+// Use the same normalization as selectProjectTarget, including for legacy rows.
+function environmentTaken(projectId: number, environment: string, exceptId?: number) {
+  const key = environment.trim().toLowerCase();
+  return db.select({ id: projectServers.id, environment: projectServers.environment })
+    .from(projectServers).where(eq(projectServers.projectId, projectId)).all()
+    .some(link => link.id !== exceptId && link.environment?.trim().toLowerCase() === key);
+}
+
 export async function projectServerRoutes(app: FastifyInstance) {
   // List servers linked to a project
   app.get(
@@ -64,7 +72,7 @@ export async function projectServerRoutes(app: FastifyInstance) {
       const LinkSchema = z.object({
         serverId: z.number().int(),
         remotePath: z.string().optional(),
-        environment: z.string().default("production"),
+        environment: z.string().trim().min(1).default("production"),
         connectionMode: z.enum(["ssh", "agent"]).optional(),
         limsInstanceId: z.number().int().optional().nullable(),
       });
@@ -101,18 +109,7 @@ export async function projectServerRoutes(app: FastifyInstance) {
         if (!instance) return reply.status(400).send({ error: "Selected LIMS instance does not belong to this server" });
       }
 
-      // Check for duplicate environment
-      const existing = db
-        .select()
-        .from(projectServers)
-        .where(
-          and(
-            eq(projectServers.projectId, Number(id)),
-            eq(projectServers.environment, body.data.environment)
-          )
-        )
-        .get();
-      if (existing) {
+      if (environmentTaken(project.id, body.data.environment)) {
         return reply.status(409).send({ error: `Environment '${body.data.environment}' already has a server linked` });
       }
 
@@ -132,18 +129,19 @@ export async function projectServerRoutes(app: FastifyInstance) {
         }
       }
 
-      const result = db
-        .insert(projectServers)
-        .values({
-          projectId: Number(id),
+      // Another request may have linked this environment during the SSH call.
+      const result = db.transaction(tx => {
+        if (environmentTaken(project.id, body.data.environment)) return;
+        return tx.insert(projectServers).values({
+          projectId: project.id,
           serverId: body.data.serverId,
           remotePath,
           environment: body.data.environment,
           connectionMode,
           limsInstanceId: body.data.limsInstanceId ?? null,
-        })
-        .returning()
-        .get();
+        }).returning().get();
+      }, { behavior: "immediate" });
+      if (!result) return reply.status(409).send({ error: `Environment '${body.data.environment}' already has a server linked` });
 
       return reply.status(201).send({ link: result });
     }
@@ -158,7 +156,7 @@ export async function projectServerRoutes(app: FastifyInstance) {
       const userId = req.user.id;
       const LinkSchema = z.object({
         remotePath: z.string().optional(),
-        environment: z.string().min(1).default("production"),
+        environment: z.string().trim().min(1).default("production"),
         connectionMode: z.enum(["ssh", "agent"]).optional(),
         limsInstanceId: z.number().int().optional().nullable(),
       });
@@ -200,11 +198,7 @@ export async function projectServerRoutes(app: FastifyInstance) {
       }
 
       const environment = body.data.environment.trim();
-      const duplicate = db.select().from(projectServers).where(and(
-        eq(projectServers.projectId, project.id),
-        eq(projectServers.environment, environment),
-      )).all().find((link) => link.id !== existing.id);
-      if (duplicate) {
+      if (environmentTaken(project.id, environment, existing.id)) {
         return reply.status(409).send({ error: `Environment '${environment}' already has a server linked` });
       }
 

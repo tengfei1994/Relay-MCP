@@ -3,6 +3,7 @@ import { ChevronDown, Folder, Link2, ScanLine, Plus, RefreshCw, Server as Server
 import { AgentSetupDialog } from "../components/AgentSetupDialog";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../App";
+import { useProjectScope } from "../context/ProjectScope";
 import { api, type ServerLinkSummary } from "../api/client";
 import { readSetup, saveSetup, type SetupTarget } from "../lib/server-setup";
 import "./servers.css";
@@ -102,6 +103,7 @@ const emptyEditForm: EditForm = { name: "", host: "", port: "22", sshUser: "", o
 export default function ServersPage() {
   const toast = useToast();
   const { user } = useAuth();
+  const scope = useProjectScope();
   const [params, setParams] = useSearchParams();
   const [revision, setRevision] = useState(0);
   const [servers, setServers] = useState<Server[]>([]);
@@ -360,7 +362,7 @@ export default function ServersPage() {
             projects.set(link.projectId, environments);
           }
           const pending = agent && (s.setupState === "approved" || s.setupState === "waiting" || s.setupState === "unpaired");
-          const ready = !agent || s.setupState === "online";
+          const ready = agent ? s.setupState === "online" : s.status === "connected";
           const endpoint = agent ? [s.machine !== s.name && s.machine, s.agentId].filter(Boolean).join(" · ")
             : [s.sshUser, "@", s.host, ":", s.port].join("");
           const status = listError ? "Status unavailable" : s.setupState === "approved" ? "Pairing approved" :
@@ -379,7 +381,7 @@ export default function ServersPage() {
               <ChevronDown size={17} aria-hidden="true"/>
             </button>
             {(resume || agent && !ready) && <div className="server-resume">
-              <span>{!ready ? "Check the Windows service or resume pairing" : resume?.stage === "link" ? "Ready to link" :
+              <span>{!ready ? agent ? "Check the Windows service or resume pairing" : "Test SSH to resume" : resume?.stage === "link" ? "Ready to link" :
                 resume?.stage === "scan" ? "Resume discovery" : "Select an instance"}</span>
               {ready && user && <button type="button" className="server-dismiss" onClick={() => { saveSetup(user.id, s); refresh(); }}>Dismiss</button>}
               <Button size="sm" onClick={() => setup(s, resume || { stage: "choose" })}>
@@ -418,7 +420,8 @@ export default function ServersPage() {
                 </Button>
               </div>
               {!s.links.length && <p className="text-sm text-muted">No projects linked.</p>}
-              {Array.from(projects, ([id, links]) => <Link className="server-project" key={id} to={"/projects?project=" + id + "&view=servers"}>
+              {Array.from(projects, ([id, links]) => <Link className="server-project" key={id} to={"/projects?project=" + id + "&view=servers"}
+                onClick={() => { if (!scope.projects.some(project => project.id === id)) scope.refresh(); }}>
                 <span className="server-badge"><Folder size={17}/></span>
                 <span><strong>{links[0].projectName}</strong>
                   {links.map(link => <small key={link.environment}>{link.environment} · {link.instanceName || "Server only"}</small>)}

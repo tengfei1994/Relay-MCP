@@ -356,10 +356,12 @@ pm2 save
 然后按以下顺序配置：
 
 1. 从 **Servers → Add server** 开始。Windows 用户可以在同一窗口完成配对、实例扫描和项目关联。添加 SSH 主机时选择 **Use SSH**。
-2. 已有项目可从 **Projects → Servers → Link server** 选择服务器，或点击 **Add server** 配对新设备。当前项目会自动填入。每个项目的同一环境只能关联一个服务器目标。
+2. 已有项目可从 **Projects → Servers → Link server** 选择服务器，或点击 **Add server** 配对新设备。当前项目会自动填入。同一项目的环境名忽略大小写，每个环境只能关联一个服务器目标。SSH 主机需先通过连接测试。
 3. 在 **Servers** 展开服务器，可管理连接、扫描或编辑实例、查看已关联的项目和环境。
 4. **MCP Access Tokens**：为 Codex 等客户端创建 token，配置操作权限（**Read-write** 读写或 **Read-only** 只读）、Project 范围、Allowed Servers 和可选默认目标。可以不选择 Project；无项目范围的 token 不能调用项目工具或创建项目。只读 token 仅允许在授权范围内执行查询和读取类工具，不能开启项目创建权限。
 5. **Relay Agent Tokens** 仅用于检查或撤销 Agent 凭证。配对时由系统完成签发和绑定，无需单独创建。
+
+新建 MCP Access Token 时，如果所选项目与服务器只匹配一个环境，表单会自动带入该环境。匹配到多个环境时，请核对默认的 `production` 并按需修改。已有 Token 保留原来的设置。
 
 **Activity** 默认打开 **Jobs**，可查看每次任务的状态、耗时和日志。切换到 **Sessions** 可查看工作会话的目标、步骤和验收结果。在 **Projects** 的文件工具栏选择 **Recent files** 可查看最近修改的文件。
 

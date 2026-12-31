@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync } from "fs";
 import { join } from "path";
 import { agentHeartbeatIsFresh, getAgentStore } from "../../shared/agent-store.js";
 import { NodeSSH } from "node-ssh";
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { quotePosix, quotePowerShell } from "../../shared/shell-utils.js";
 import { resolveWorkspacePath } from "../../shared/workspace-path.js";
 import "dotenv/config";
@@ -79,6 +79,10 @@ function agentIdInUse(userId: number, id: string, except?: number) {
 }
 
 function agentStatus(server: typeof servers.$inferSelect, now: number) {
+  if (server.connectionMode === "ssh") {
+    const endpoint = [server.id, server.userId, server.host, server.port, server.sshUser, server.publicKey];
+    return { setupRef: "ssh-" + createHash("sha256").update(JSON.stringify(endpoint)).digest("hex") };
+  }
   if (server.connectionMode !== "agent" || !server.agentId) return {};
   const state = getAgentStore().getAgentState(server.userId, server.agentId);
   const lastSeenAt = state?.lastSeenAt ?? null;

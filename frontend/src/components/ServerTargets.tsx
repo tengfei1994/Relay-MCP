@@ -63,9 +63,10 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   const mounted = useRef(false);
   const lock = useRef(false);
   const scanLock = useRef(false);
+  const initialPending = useRef(stage === "choose");
   const choices = choicesForServer(confirmed, discovery ?? []);
   const review = selected && !saved(selected) && requiresReview(selected);
-  const occupied = conflicts?.id === selection ? conflicts?.rows.get(environment.trim()) : undefined;
+  const occupied = conflicts?.id === selection ? conflicts?.rows.get(environment.trim().toLowerCase()) : undefined;
   const checking = selection !== "new" && (!chosen || conflicts?.id !== selection);
   const duplicate = selection === "new" && available.some(p => p.name === newName.trim());
   const invalid = checking || !environment.trim() || (!agent && !path.trim()) || !!occupied ||
@@ -116,6 +117,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
     try {
       const list = instancesFrom(await api.listInstances(server.id)).filter(item => item.serverId === server.id);
       if (!mounted.current) return;
+      initialPending.current = false;
       setConfirmed(list);
       const previous = list.find(item => item.id === start.instanceId);
       pick(previous ?? list[0]);
@@ -142,14 +144,14 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   }, []);
 
   useEffect(() => {
-    if (!user || reading || stage === "done" || result) return;
+    if (!user || reading || (stage === "choose" && listError) || stage === "done" || result) return;
     saveSetup(user.id, server, {
       stage: stage === "choose" && !root.trim() && (scanning || selected && !saved(selected)) ? "scan" : stage,
-      projectId: typeof selection === "number" ? selection : undefined,
+      projectId: selection,
       instanceId: stage === "link" ? instance?.id : selected && saved(selected) ? selected.id : undefined,
       environment,
     });
-  }, [stage, scanning, reading, instance, selected, selection, environment, user, server, result, root]);
+  }, [stage, scanning, reading, listError, instance, selected, selection, environment, user, server, result, root]);
 
   useEffect(() => {
     if (stage !== "link" || typeof selection !== "number") return;
@@ -240,7 +242,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
         </Button>}
       </div>
       {reading && <p role="status">Loading saved instances…</p>}
-      {listError && <p role="alert">{listError} <Button variant="ghost" onClick={() => void loadInstances(false)}>Retry</Button></p>}
+      {listError && <p role="alert">{listError} <Button variant="ghost" onClick={() => void loadInstances(initialPending.current)}>Retry</Button></p>}
       {scanning && <div className="setup-band"><div role="status"><h3>Scanning {server.name}</h3><p>Looking for SampleManager installations. This scan is read-only.</p></div><ServerGraphic/></div>}
       {scanError && <p className="setup-warning" role="alert">{scanError}</p>}
       {canScan && <details className="setup-extra" open={scanError || discovery?.length === 0 ? true : undefined}>

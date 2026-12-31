@@ -74,7 +74,8 @@ export function ProjectScopeProvider({ children }: { children: ReactNode }) {
 
   const inProjects = location.pathname === "/projects";
   const requestedId = inProjects ? Number(new URLSearchParams(location.search).get("project")) : 0;
-  const projectId = projects.some((project) => project.id === requestedId) ? requestedId : storedId;
+  const serverLink = requestedId > 0 && new URLSearchParams(location.search).get("view") === "servers";
+  const projectId = projects.some((project) => project.id === requestedId) ? requestedId : serverLink ? undefined : storedId;
 
   useEffect(() => {
     if (!inProjects || !projectId || loading) return;
@@ -102,6 +103,7 @@ export function ProjectScopeProvider({ children }: { children: ReactNode }) {
       const query = new URLSearchParams(location.search);
       if (query.has("job")) {
         query.delete("job");
+        query.delete("view");
         navigate({ pathname: location.pathname, search: query.toString() }, { replace: true });
       }
     }

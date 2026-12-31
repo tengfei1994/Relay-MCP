@@ -56,6 +56,7 @@ const BASE = "/api";
 export type AgentSetupState = "unpaired" | "approved" | "waiting" | "online" | "offline";
 export type ServerLinkSummary = { projectId: number; projectName: string; environment: string | null; instanceName: string | null };
 export interface RelayServerSummary {
+  status?: string;
   os?: string;
   host?: string;
   port?: number;

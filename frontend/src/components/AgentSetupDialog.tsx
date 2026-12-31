@@ -64,8 +64,9 @@ export function AgentSetupDialog(props: Props) {
         !choices ? <p role="status">Loading servers…</p> : !choices.length ? <p>No servers yet. Pair a Windows agent to get started.</p> :
         choices.map(item => <button key={item.id} className="setup-choice" onClick={() => setDevice(item)}>
           <Server size={18}/><span><strong>{item.name}</strong><small>{item.connectionMode === "agent"
-            ? [item.machine || item.agentId, stateLabels[item.setupState ?? "unpaired"]].join(" · ") : "SSH · " + item.host}</small></span>
-          <span className="setup-use">{item.connectionMode === "agent" && item.setupState !== "online" ? "Connect" : "Use server"}<ArrowRight size={15}/></span>
+            ? [item.machine || item.agentId, stateLabels[item.setupState ?? "unpaired"]].join(" · ") : ["SSH", item.host, item.status].join(" · ")}</small></span>
+          <span className="setup-use">{item.connectionMode === "ssh" && item.status !== "connected" ? "Test SSH" :
+            item.connectionMode === "agent" && item.setupState !== "online" ? "Connect" : "Use server"}<ArrowRight size={15}/></span>
         </button>)}
     </div>
   </Dialog>;
@@ -132,10 +133,11 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
         setStatusError("");
         if (fresh.setupState === "online" || fresh.setupRef !== expectedSetup.current) setSecret("");
         if (target && (!expectedSetup.current || fresh.setupRef === expectedSetup.current) &&
-            (fresh.connectionMode === "ssh" || fresh.setupState === "online")) {
+            (fresh.connectionMode === "ssh" ? fresh.status === "connected" : fresh.setupState === "online")) {
           setStep("targets");
           return;
         }
+        if (fresh.connectionMode === "ssh") return;
       } catch (reason) {
         if (!controller.signal.aborted) setStatusError(message(reason));
       }
@@ -207,6 +209,34 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
 
   if (step === "targets" && server && target) {
     return <ServerTargets start={target} server={server} project={project} onClose={() => onClose(server)} onBack={onBack}/>;
+  }
+  if (mode === "ssh") {
+    return <Dialog open wide title="SSH connection" className="agent-setup" busy={busy} onClose={() => onClose(server)}>
+      <SetupProgress step={0}/>
+      <div className="agent-setup-stack">
+        {server && <div className="agent-endpoint"><Server size={18}/>
+          <div><strong>{server.name}</strong><span>{server.sshUser}@{server.host}:{server.port}</span></div>
+          <StatusPill status={server.status ?? "pending"}/>
+        </div>}
+        {statusError ? <p role="alert">{statusError}</p> : !server ? <p role="status">Checking SSH status…</p> :
+          interrupted ? <p role="alert">The SSH destination changed. Close setup and select the server again.</p> :
+          <p>Install the public key on the server, then test SSH to continue.</p>}
+        {error && <p role="alert" className="setup-warning">{error}</p>}
+        <div className="agent-setup-actions">
+          {onBack && <Button variant="ghost" disabled={busy} onClick={onBack}>Change server</Button>}
+          {statusError ? <Button onClick={() => setRefresh(n => n + 1)}>Retry</Button> :
+            server && !interrupted && <Button loading={busy} onClick={() => void run(async () => {
+              const current = (await api.getServer(server.id)).server;
+              if (current.connectionMode !== "ssh" || current.setupRef !== server.setupRef || current.userId !== server.userId)
+                throw new Error("The SSH destination changed. Select the server again.");
+              if (!alive.current) return;
+              const result = await api.testServer(server.id);
+              if (!result.ok) throw new Error(result.error || "SSH test failed.");
+              if (alive.current) setRefresh(n => n + 1);
+            })}>Test SSH &amp; continue</Button>}
+        </div>
+      </div>
+    </Dialog>;
   }
   const title = step === "code" ? activeId ? "Pair agent" : "Add server" : step === "review" ? "Confirm pairing" :
     step === "manual" ? "Manual agent setup" : online ? "Agent connected" :

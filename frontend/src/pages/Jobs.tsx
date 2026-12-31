@@ -160,6 +160,7 @@ function ScopedJobs() {
     setSearchParams((current) => {
       const next = new URLSearchParams(current);
       next.delete("job");
+      next.delete("view");
       if (value) next.set(key, value); else next.delete(key);
       return next;
     }, { replace: true });
@@ -167,6 +168,7 @@ function ScopedJobs() {
   function showJob(id?: string) {
     if (!id && location.state?.fromJobList) { navigate(-1); return; }
     const next = new URLSearchParams(searchParams);
+    next.delete("view");
     if (id) next.set("job", id); else next.delete("job");
     setSearchParams(next, { replace: !id || !!selectedId, state: id ? { fromJobList: !selectedId || !!location.state?.fromJobList } : undefined });
   }
@@ -222,6 +224,18 @@ function ScopedJobs() {
     (job.id + " " + job.kind + " " + job.kind.replaceAll("_", " ")).toLowerCase().includes(query.trim().toLowerCase()) &&
     sameJobProject(job, selectedProject),
   ).sort((a, b) => (sort === "oldest" ? 1 : -1) * a.startedAt.localeCompare(b.startedAt));
+  // Keep one keyed row mounted while a running job leaves the filter or latest 100.
+  const rows: { id: string; job?: RelayJob }[] = (visible ?? []).map(job => ({ id: job.id, job }));
+  const position = useRef<{ id: string; index: number }>();
+  const index = rows.findIndex(row => row.id === selectedId);
+  useEffect(() => {
+    if (!selectedId) position.current = undefined;
+    else if (index >= 0) position.current = { id: selectedId, index };
+  }, [selectedId, index]);
+  if (selectedId && (jobs || error) && index < 0) {
+    const slot = position.current?.id === selectedId ? position.current.index : 0;
+    rows.splice(slot, 0, { id: selectedId, job: jobs?.find(job => job.id === selectedId && sameJobProject(job, selectedProject)) });
+  }
   return (
     <section aria-label="Jobs">
       <div className="job-filters">
@@ -235,25 +249,24 @@ function ScopedJobs() {
       <p className="mb-3 text-sm text-muted">Latest 100 executions {selectedProject ? "in this project" : "across projects"}. Filters apply to these results.
         {lastSuccess && <> Last refreshed <time dateTime={lastSuccess}>{formatDate(lastSuccess)}</time>.</>}</p>
       {error && <ErrorState role="alert" className="mb-3" message="Could not refresh jobs" description={jobs ? "Retrying automatically. Previously loaded jobs are still shown." : "Retrying automatically."} onRetry={refresh} />}
-      {selectedId && !visible?.some(job => job.id === selectedId) && (jobs || error) && <JobDetail key={selectedId} jobId={selectedId} onClose={() => showJob()} />}
       {!jobs && !error && <div role="status" aria-label="Loading jobs"><Skeleton className="h-24 w-full" /></div>}
-      {visible && !visible.length && !error && <EmptyState title={status === "all" && !query ? "No jobs found" : "No jobs match these filters"}
+      {visible && !rows.length && !error && <EmptyState title={status === "all" && !query ? "No jobs found" : "No jobs match these filters"}
         description={status === "all" && !query ? "Jobs appear here after an asynchronous operation in an MCP client." : "Try another job ID, tool or status."}
         action={status === "all" && !query ? undefined : <Button variant="ghost" onClick={() => setSearchParams((current) => {
-          const next = new URLSearchParams(current); next.delete("status"); next.delete("q"); return next;
+          const next = new URLSearchParams(current); next.delete("status"); next.delete("q"); next.delete("view"); return next;
         }, { replace: true })}>Clear filters</Button>} />}
-      {visible && visible.length > 0 && (
+      {rows.length > 0 && (
         <ul className="activity-list">
-          {visible.map(job => <li key={job.id} className="activity-entry">
-            <button type="button" className="activity-row" aria-expanded={selectedId === job.id}
+          {rows.map(({ id, job }) => <li key={id} className="activity-entry">
+            {job && <button type="button" className="activity-row" aria-expanded={selectedId === job.id}
               onClick={() => showJob(selectedId === job.id ? undefined : job.id)}>
               <span className="activity-row-mark"><Terminal size={17} aria-hidden="true" /></span>
               <span className="activity-row-copy"><strong>{job.kind.replaceAll("_", " ")}</strong>
                 <span>{[job.project, job.environment, formatDate(job.startedAt)].filter(Boolean).join(" · ")}</span>
               </span>
               <StatusPill status={job.status} /><ChevronDown size={16} aria-hidden="true" />
-            </button>
-            {selectedId === job.id && <JobDetail jobId={job.id} onClose={() => showJob()} />}
+            </button>}
+            {selectedId === id && <JobDetail jobId={id} onClose={() => showJob()} />}
           </li>)}
         </ul>
       )}

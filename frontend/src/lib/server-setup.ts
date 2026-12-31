@@ -1,10 +1,10 @@
-import type { RelayServerSummary } from "../api/client";
+import type { RelayServerSummary, ServerLinkSummary } from "../api/client";
 import type { CandidateRecord, InstanceRecord } from "./instances";
 
 export type SetupTarget = {
   stage: "scan" | "choose" | "link";
   instanceId?: number;
-  projectId?: number;
+  projectId?: number | "new";
   environment?: string;
 };
 type Device = Pick<RelayServerSummary, "id" | "userId" | "setupRef">;
@@ -31,7 +31,7 @@ export function readSetup(actor: number, server: Device): SetupTarget | undefine
         !["scan", "choose", "link"].includes(item.stage)) return;
     return {
       stage: item.stage, instanceId: Number.isSafeInteger(item.instanceId) ? item.instanceId : undefined,
-      projectId: Number.isSafeInteger(item.projectId) ? item.projectId : undefined,
+      projectId: item.projectId === "new" || Number.isSafeInteger(item.projectId) ? item.projectId : undefined,
       environment: typeof item.environment === "string" ? item.environment : undefined,
     };
   } catch { return; }
@@ -52,9 +52,27 @@ export function linkedEnvironments(rows: unknown[]) {
   for (const row of rows) {
     if (!row || typeof row !== "object" || !("environment" in row) || typeof row.environment !== "string") continue;
     const name = "serverName" in row && typeof row.serverName === "string" ? row.serverName : "another server";
-    links.set(row.environment.trim(), name);
+    links.set(row.environment.trim().toLowerCase(), name);
   }
   return links;
+}
+
+export function suggestedTokenEnvironment(
+  servers: { id: number; links?: ServerLinkSummary[] }[],
+  scope: { defaultServerId: string; serverIds: string[]; defaultProjectId: string; projectIds: string[]; allowAllProjects: boolean },
+) {
+  const allowed = scope.defaultServerId ? [scope.defaultServerId] : scope.serverIds;
+  const projects = scope.defaultProjectId ? [scope.defaultProjectId] : scope.allowAllProjects ? [] : scope.projectIds;
+  const environments = new Map<string, string>();
+  for (const server of servers) {
+    if (!allowed.includes(String(server.id))) continue;
+    for (const link of server.links ?? []) {
+      if (projects.length && !projects.includes(String(link.projectId))) continue;
+      const env = link.environment?.trim();
+      if (env) environments.set(env.toLowerCase(), env);
+    }
+  }
+  return environments.size === 1 ? [...environments.values()][0] : "production";
 }
 
 export function checkConnection(previous: RelayServerSummary, fresh: RelayServerSummary) {
@@ -66,5 +84,8 @@ export function checkConnection(previous: RelayServerSummary, fresh: RelayServer
   }
   if (fresh.connectionMode === "agent" && fresh.setupState !== "online") {
     throw new Error("The agent is offline. Check the Windows service, then try again.");
+  }
+  if (fresh.connectionMode === "ssh" && fresh.status !== "connected") {
+    throw new Error("Test SSH in Servers before continuing setup.");
   }
 }

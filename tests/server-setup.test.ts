@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkConnection, choicesForServer, linkedEnvironments, readSetup, requiresReview, saveSetup } from "../frontend/src/lib/server-setup.js";
+import { checkConnection, choicesForServer, linkedEnvironments, readSetup, requiresReview, saveSetup, suggestedTokenEnvironment } from "../frontend/src/lib/server-setup.js";
 
 const candidate = {
   name: "SM_TEST", rootPath: "D:/test", runtimeKind: "dotnet", exePath: "D:/test/bin", formsPath: "D:/test/forms",
@@ -17,7 +17,17 @@ test("discovery reuses imported settings and flags unverified or incomplete resu
   assert.equal(requiresReview(other), true);
   assert.equal(requiresReview({ ...candidate, warnings: ["check DB"] }), true);
   assert.equal(requiresReview({ ...candidate, databaseProbe: { status: "verified" } }), false);
-  assert.deepEqual([...linkedEnvironments([{ environment: "test", serverName: "host" }, null])], [["test", "host"]]);
+  assert.deepEqual([...linkedEnvironments([{ environment: " Test ", serverName: "host" }, null])], [["test", "host"]]);
+});
+
+test("a new token suggests the unique environment of the chosen server and project", () => {
+  const scope = { serverIds: ["7"], projectIds: ["2"], defaultProjectId: "", defaultServerId: "", allowAllProjects: false };
+  const link = { projectId: 2, projectName: "Atlas", instanceName: null, environment: "test" };
+  const servers = [{ id: 7, links: [link, { ...link, projectId: 3, environment: "uat" }] },
+    { id: 8, links: [{ ...link, environment: "production" }] }];
+  assert.equal(suggestedTokenEnvironment(servers, scope), "test");
+  assert.equal(suggestedTokenEnvironment(servers, { ...scope, allowAllProjects: true, defaultProjectId: "3" }), "uat");
+  assert.equal(suggestedTokenEnvironment(servers, { ...scope, allowAllProjects: true }), "production");
 });
 
 test("a changed, replaced or offline agent cannot continue a previous setup", () => {
@@ -26,9 +36,9 @@ test("a changed, replaced or offline agent cannot continue a previous setup", ()
   for (const change of [{ userId: 2 }, { setupRef: "new" }, { id: 12 }, { connectionMode: "ssh" }, { setupState: "offline" as const }]) {
     assert.throws(() => checkConnection(paired, { ...paired, ...change }));
   }
-  const ssh = { id: 4, userId: 1, name: "ssh", connectionMode: "ssh", host: "example.test", port: 22, sshUser: "relay" };
+  const ssh = { id: 4, userId: 1, name: "ssh", connectionMode: "ssh", host: "example.test", port: 22, sshUser: "relay", status: "connected" };
   assert.doesNotThrow(() => checkConnection(ssh, ssh));
-  for (const change of [{ host: "other.test" }, { sshUser: "other" }, { port: 2222 }]) {
+  for (const change of [{ host: "other.test" }, { sshUser: "other" }, { port: 2222 }, { status: "pending" }, { status: "failed" }]) {
     assert.throws(() => checkConnection(ssh, { ...ssh, ...change }));
   }
 });
@@ -49,6 +59,8 @@ test("setup checkpoints remember IDs but neither credentials nor discovery data"
     assert.ok(![...store.values()].join("").includes("secret"));
     assert.equal(readSetup(21, device), undefined);
     assert.equal(readSetup(20, { ...device, setupRef: "replaced" }), undefined);
+    saveSetup(20, device, { ...progress, projectId: "new" });
+    assert.equal(readSetup(20, device)?.projectId, "new");
     saveSetup(20, device);
     assert.equal(readSetup(20, device), undefined);
   } finally {
@@ -97,6 +109,8 @@ test("server overview and instance import respect ownership, existing settings a
   const link = { serverId: 1, limsInstanceId: instance.id, environment: "test" };
   assert.equal((await post("/api/projects/1/servers", link)).statusCode, 201);
   assert.equal((await post("/api/projects/1/servers", link)).statusCode, 409);
+  assert.equal((await post("/api/projects/1/servers", { ...link, environment: " TEST " })).statusCode, 409);
+  assert.equal((await post("/api/projects/1/servers", { ...link, environment: "  " })).statusCode, 400);
   assert.equal((await post("/api/projects/2/servers", link)).statusCode, 404);
   const overview = (await app.inject({ url: "/api/servers?overview=1", headers })).json().servers;
   assert.equal(overview.length, 1);
@@ -108,4 +122,17 @@ test("server overview and instance import respect ownership, existing settings a
   assert.deepEqual(other[0].links, []);
   const plain = (await app.inject({ url: "/api/servers", headers })).json().servers;
   assert.equal(plain[0].links, undefined);
+  const second = await post("/api/projects/1/servers", { ...link, environment: "uat" });
+  const edit = (environment: string) => app.inject({ method: "PUT", url: "/api/projects/1/servers/" + second.json().link.id,
+    headers, payload: { ...link, environment, connectionMode: "agent" } });
+  assert.equal((await edit("TeSt")).statusCode, 409);
+  assert.equal((await edit("UAT")).statusCode, 200);
+  const { eq } = await import("drizzle-orm");
+  db.insert(servers).values({ id: 3, userId: 1, name: "ssh", os: "linux", connectionMode: "ssh",
+    host: "one.test", sshUser: "relay", privateKeyPath: "private", publicKey: "public" }).run();
+  const sshRef = async () => (await app.inject({ url: "/api/servers/3", headers })).json().server.setupRef;
+  const firstRef = await sshRef();
+  assert.ok(firstRef);
+  db.update(servers).set({ host: "two.test" }).where(eq(servers.id, 3)).run();
+  assert.notEqual(await sshRef(), firstRef);
 });

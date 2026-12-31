@@ -1,7 +1,8 @@
 import "./console-controls.css";
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { ChevronDown, Terminal, RefreshCw, TriangleAlert } from "lucide-react";
+import { Terminal, RefreshCw, TriangleAlert } from "lucide-react";
+import { ActivityColumns, ActivityRow } from "../components/ActivityRow";
 import { api, type RelayJob, type RelayJobLog } from "../api/client";
 import { Button, EmptyState, ErrorState, Field, Input, Select, Skeleton, StatusPill } from "../components/ui";
 import { jobTimeline, sameJobProject } from "../lib/job-timeline";
@@ -246,8 +247,10 @@ function ScopedJobs() {
           </Select></Field>
           <Button variant="ghost" onClick={refresh} loading={refreshing}><RefreshCw size={16} aria-hidden="true" />Refresh</Button>
       </div>
-      <p className="mb-3 text-sm text-muted">Latest 100 executions {selectedProject ? "in this project" : "across projects"}. Filters apply to these results.
-        {lastSuccess && <> Last refreshed <time dateTime={lastSuccess}>{formatDate(lastSuccess)}</time>.</>}</p>
+      <p className="job-summary">
+        <span>Latest 100 executions {selectedProject ? "in this project" : "across projects"}. Filters apply to these results.</span>
+        {lastSuccess && <span>Last refreshed <time dateTime={lastSuccess}>{formatDate(lastSuccess)}</time></span>}
+      </p>
       {error && <ErrorState role="alert" className="mb-3" message="Could not refresh jobs" description={jobs ? "Retrying automatically. Previously loaded jobs are still shown." : "Retrying automatically."} onRetry={refresh} />}
       {!jobs && !error && <div role="status" aria-label="Loading jobs"><Skeleton className="h-24 w-full" /></div>}
       {visible && !rows.length && !error && <EmptyState title={status === "all" && !query ? "No jobs found" : "No jobs match these filters"}
@@ -255,21 +258,18 @@ function ScopedJobs() {
         action={status === "all" && !query ? undefined : <Button variant="ghost" onClick={() => setSearchParams((current) => {
           const next = new URLSearchParams(current); next.delete("status"); next.delete("q"); next.delete("view"); return next;
         }, { replace: true })}>Clear filters</Button>} />}
-      {rows.length > 0 && (
+      {rows.length > 0 && <>
+        {rows.some(row => row.job) && <ActivityColumns view="jobs" />}
         <ul className="activity-list">
           {rows.map(({ id, job }) => <li key={id} className="activity-entry">
-            {job && <button type="button" className="activity-row" aria-expanded={selectedId === job.id}
-              onClick={() => showJob(selectedId === job.id ? undefined : job.id)}>
-              <span className="activity-row-mark"><Terminal size={17} aria-hidden="true" /></span>
-              <span className="activity-row-copy"><strong>{job.kind.replaceAll("_", " ")}</strong>
-                <span>{[job.project, job.environment, formatDate(job.startedAt)].filter(Boolean).join(" · ")}</span>
-              </span>
-              <StatusPill status={job.status} /><ChevronDown size={16} aria-hidden="true" />
-            </button>}
+            {job && <ActivityRow icon={<Terminal size={17} />} title={job.kind.replaceAll("_", " ")}
+              context={job.project} environment={job.environment} timestamp={formatDate(job.startedAt)}
+              status={job.status} expanded={selectedId === job.id}
+              onToggle={() => showJob(selectedId === job.id ? undefined : job.id)} />}
             {selectedId === id && <JobDetail jobId={id} listReady={!!jobs} onClose={() => showJob()} />}
           </li>)}
         </ul>
-      )}
+      </>}
     </section>
   );
 }

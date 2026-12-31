@@ -85,14 +85,14 @@ function ShellContent() {
         {matchesPath(location.pathname, "/knowledge") && <KnowledgeSectionNav />}
         <main id="main" tabIndex={-1}>
           {noAdmin || noDocs ? (
-            <section className="app-page-frame app-page-frame-standard space-y-4">
+            <section className="app-page-frame space-y-4">
               <h1 className="text-2xl font-semibold">{noAdmin ? "Administrator access required" : "Product Knowledge is off"}</h1>
               <p className="text-muted">{noAdmin ? "Only Relay administrators can access this management page." : "Ask your Relay administrator to enable Knowledge for your account."}</p>
               <Link className="ui-button ui-button-primary" to={noDocs || !user?.knowledgeEnabled ? "/workspace" : "/knowledge"}>Back to {noDocs || !user?.knowledgeEnabled ? "workspace" : "Knowledge"}</Link>
             </section>
           ) : <>
           {needsHeading && <h1 className="sr-only">{label}</h1>}
-          <Suspense fallback={<p className="p-5 text-muted" role="status">Loading page…</p>}><Outlet /></Suspense>
+          <Suspense fallback={<p className="text-muted" role="status">Loading page…</p>}><Outlet /></Suspense>
           </> }
         </main>
       </div>

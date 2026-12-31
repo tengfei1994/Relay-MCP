@@ -11,7 +11,7 @@ type BadgeTone = "muted" | "mint" | "sun" | "coral" | "gray" | "green" | "amber"
 export function PageShell({ title, description, breadcrumbs, actions, children }: { title: string; description?: string; breadcrumbs?: Breadcrumb[]; actions?: ReactNode; children: ReactNode }) {
   return (
     <div className="min-h-full">
-      <div className="mx-auto max-w-[1280px] px-5 py-8 pb-16 sm:px-8 sm:py-10 sm:pb-24 lg:px-10">
+      <div className="app-page-frame">
         <header className="mb-8 flex flex-wrap items-start justify-between gap-5">
           <div className="min-w-0">
             {breadcrumbs && (

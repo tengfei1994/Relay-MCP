@@ -1,11 +1,12 @@
 import { lazy, useEffect, useMemo, useState } from "react";
-import { Activity as ActivityIcon, CheckCircle2, ChevronDown, CircleDot, ListChecks, MessagesSquare } from "lucide-react";
+import { Activity as ActivityIcon, CheckCircle2, CircleDot, ListChecks, MessagesSquare } from "lucide-react";
+import { ActivityColumns, ActivityRow } from "../components/ActivityRow";
 import { Link, useLocation } from "react-router-dom";
 import { activityView } from "../lib/consoleRoute";
 import { api } from "../api/client";
 import { useProjectScope } from "../context/ProjectScope";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
-import { EmptyState, ErrorState, PageHeader, Skeleton, StatusPill } from "../components/ui";
+import { EmptyState, ErrorState, PageHeader, Skeleton } from "../components/ui";
 import "./activity.css";
 
 type JsonRecord = Record<string, unknown>;
@@ -47,7 +48,6 @@ const formatDate = (value: string) => {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
 };
-const statusTone = (status: string) => status === "completed" ? "completed" : ["abandoned"].includes(status) ? "abandoned" : "active";
 const Jobs = lazy(() => import("./Jobs"));
 
 export default function ActivityPage() {
@@ -118,21 +118,17 @@ function ActivityHistory() {
           </div> : !visibleSessions.length ? <EmptyState
             title={scopedSessions.length ? "No matching sessions" : "No sessions yet"}
             description={scopedSessions.length ? "Choose another filter to see more sessions." : "Work sessions will appear here when a run is opened."}
-          /> : <div className="activity-list">{visibleSessions.map((session) => {
+          /> : <div className="activity-list"><ActivityColumns view="sessions" />{visibleSessions.map((session) => {
             const selected = selectedId === session.id ? session : undefined;
             const intent = record(session.intent);
             const objective = text(intent.objective, "Untitled work session");
             const outcome = text(intent.desiredOutcome, "");
             return <div key={session.id} className="activity-entry">
-              <button type="button" aria-expanded={!!selected} className="activity-row" onClick={() => setSelectedId(selected ? undefined : session.id)}>
-                <span className={"activity-row-mark " + statusTone(session.status)} aria-hidden="true">
-                  {session.status === "completed" ? <CheckCircle2 size={16}/> : session.status === "abandoned" ? <CircleDot size={16}/> : <ActivityIcon size={16}/>}
-                </span>
-                <span className="activity-row-copy"><strong>{objective}</strong>
-                  <span>{[text(intent.phase, "Phase unknown"), session.environment, formatDate(session.updatedAt)].filter(Boolean).join(" · ")}</span>
-                </span>
-                <StatusPill status={session.status}/><ChevronDown size={16} aria-hidden="true"/>
-              </button>
+              <ActivityRow
+                icon={session.status === "completed" ? <CheckCircle2 size={16}/> : session.status === "abandoned" ? <CircleDot size={16}/> : <ActivityIcon size={16}/>}
+                title={objective} context={text(intent.phase, "Phase unknown")} environment={session.environment}
+                timestamp={formatDate(session.updatedAt)} status={session.status} expanded={!!selected}
+                onToggle={() => setSelectedId(selected ? undefined : session.id)} />
               {selected && <aside className="activity-detail" aria-label="Selected session">
                 {outcome && outcome !== objective && <><h3>Desired outcome</h3><p>{outcome}</p></>}
                 {selected.summary && selected.summary !== outcome && selected.summary !== objective &&

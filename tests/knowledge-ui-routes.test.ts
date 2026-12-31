@@ -58,12 +58,12 @@ test("top-level Server and Project pages use the shared adaptive page frame", ()
   const servers = readFileSync(join(root, "pages", "Servers.tsx"), "utf8");
   const projects = readFileSync(join(root, "pages", "Projects.tsx"), "utf8");
   assert.match(frame, /app-page-frame/);
-  assert.match(shell, /app-page-frame-standard/);
-  assert.match(shell, /app-page-frame-wide/);
+  assert.match(shell, /\.app-page-frame\s*\{[^}]*width:\s*100%/);
+  assert.doesNotMatch(frame, /variant/);
   assert.match(shell, /app-project-sidebar/);
   assert.match(servers, /<AppPageFrame>/);
   assert.doesNotMatch(servers, /className="page max-w-3xl"/);
-  assert.match(projects, /<AppPageFrame variant="wide"/);
+  assert.match(projects, /<AppPageFrame\b/);
   assert.match(projects, /app-workspace-panel/);
 });
 

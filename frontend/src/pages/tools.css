@@ -1,4 +1,3 @@
-.catalog-frame { padding-inline: clamp(16px, 2.4vw, 40px); }
 .tools-layout {
   display: grid;
   grid-template-columns: clamp(218px, 17vw, 264px) minmax(0, 1fr);
@@ -87,7 +86,8 @@
   padding: 18px 20px 9px;
 }
 .tools-filter-row, .tools-filter-meta { display: flex; align-items: center; gap: 12px; }
-.tools-filter-row .directory-search { flex: 1; }
+.tools-filter-row .directory-search { flex: 1; max-width: var(--search-width); }
+.tools-filter-row { justify-content: space-between; }
 .tools-access button { padding: 0 14px; }
 .tools-filter-meta {
   color: rgb(var(--muted));
@@ -303,7 +303,7 @@
   .tools-access button { padding-inline: 9px; }
 }
 @container tool-list (max-width: 550px) {
-  .tools-filter-row { display: grid; gap: 9px; }
+  .tools-filter-row { display: grid; justify-content: stretch; gap: 9px; }
   .tools-access button { flex: 1; }
   .tools-filters { padding: 12px; }
   .tools-filter-meta { margin-top: 9px; }

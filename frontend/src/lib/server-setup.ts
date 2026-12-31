@@ -15,23 +15,26 @@ function setupKey(actor: number, id: number) {
   return "relay.setup." + actor + "." + id;
 }
 
+function scanKey(actor: number, server: Device) {
+  // A pending replacement can expire, bringing the previous connection back.
+  return ["relay.scan-review", actor, server.userId, server.id, server.setupRef].join(".");
+}
+
 // Discovery evidence outlives an individual project link. Only a completed scan
 // can narrow a server-wide warning to the saved instances that still differ.
 export function recordScanReview(actor: number, server: Device, pending: number[] | "all") {
-  const key = "relay.scan-review." + actor + "." + server.id;
+  const key = scanKey(actor, server);
   try {
     if (!pending.length) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify({ owner: server.userId, ref: server.setupRef, pending }));
+    else localStorage.setItem(key, JSON.stringify(pending));
   } catch { /* The active dialog still checks its own scan results. */ }
 }
 
 export function scanReview(actor: number, server: Device): number[] | "all" {
   try {
-    const item = JSON.parse(localStorage.getItem("relay.scan-review." + actor + "." + server.id) || "null");
-    if (item?.owner === server.userId && item.ref === server.setupRef) {
-      if (item.pending === "all") return "all";
-      if (Array.isArray(item.pending)) return item.pending.filter(Number.isSafeInteger);
-    }
+    const pending = JSON.parse(localStorage.getItem(scanKey(actor, server)) || "null");
+    if (pending === "all") return "all";
+    if (Array.isArray(pending)) return pending.filter(Number.isSafeInteger);
   } catch { /* Storage may be disabled. */ }
   return [];
 }

@@ -109,6 +109,12 @@ test("setup checkpoints remember IDs but neither credentials nor discovery data"
     assert.equal(readSetup(20, device), undefined);
     assert.deepEqual(scanReview(20, device), [5]);
     assert.deepEqual(scanReview(20, { ...device, setupRef: "replaced" }), []);
+    const pending = { ...device, setupRef: "replacement" };
+    recordScanReview(20, pending, "all");
+    assert.equal(scanReview(20, pending), "all");
+    assert.deepEqual(scanReview(20, device), [5]);
+    recordScanReview(20, pending, []);
+    assert.deepEqual(scanReview(20, device), [5]);
     assert.deepEqual(scanReview(21, device), []);
     recordScanReview(20, device, []);
     assert.deepEqual(scanReview(20, device), []);

@@ -120,7 +120,6 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
       if (!mounted.current) return;
       if (response.serverId !== server.id) throw new Error("The scan returned a different server.");
       const found = candidatesFrom(response);
-      if (user) recordScanReview(user.id, server, existing.filter(item => savedInstanceWarning(item, found)).map(item => item.id));
       setDiscovery(found);
       const options = choicesForServer(existing, found);
       pick(missing ? undefined : preferred ?? options.find(item => !saved(item) && !requiresReview(item)) ?? options[0]);
@@ -173,6 +172,13 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
     const timer = windows && stage === "choose" ? window.setTimeout(() => void loadInstances(true), 0) : undefined;
     return () => { mounted.current = false; window.clearTimeout(timer); };
   }, []);
+
+  useEffect(() => {
+    // A refresh or an import can change the comparison after discovery finishes.
+    if (!user || !discovery || scanning || scanError) return;
+    const unresolved = confirmed.filter(item => savedInstanceWarning(item, discovery));
+    recordScanReview(user.id, server, unresolved.map(item => item.id));
+  }, [confirmed, discovery, scanning, scanError, user, server]);
 
   useEffect(() => {
     if (!user || reading || (stage === "choose" && listError) || stage === "done" || result) return;

@@ -27,6 +27,13 @@ test("discovery reuses imported settings and flags unverified or incomplete resu
   const warning = savedInstanceWarning(db, [{ ...db, databaseHost: "db-b" }]);
   assert.match(warning, /Lab · db-b.*Lab · db-a/);
   assert.equal(savedInstanceWarning(db, [{ ...db, databaseHost: "DB-A" }]), "");
+  assert.ok(savedInstanceWarning(db, [{ ...db, databaseHost: "" }]));
+  for (const key of ["exePath", "formsPath", "formsBinPath", "solutionAssembliesPath", "logfilePath", "dataPath"]) {
+    assert.match(savedInstanceWarning(saved, [{ ...candidate, rootPath: saved.rootPath, [key]: "E:/override" }]), /path/);
+  }
+  assert.equal(savedInstanceWarning(saved, [{ ...saved, exePath: "d:\\TEST\\BIN\\" }]), "");
+  assert.match(savedInstanceWarning(saved, [{ ...saved, buildProfile: { selectedPath: "E:/tool" } }]), /Tool path/);
+  assert.match(savedInstanceWarning(saved, [{ ...saved, services: [{ name: "custom" }] }]), /Services/);
   assert.equal(requiresReview(other), true);
   assert.equal(requiresReview({ ...candidate, warnings: ["check DB"] }), true);
   assert.equal(requiresReview({ ...candidate, databaseProbe: { status: "verified" } }), false);

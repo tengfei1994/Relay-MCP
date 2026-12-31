@@ -5,7 +5,7 @@ import { api, type RelayServerSummary } from "../api/client";
 import { useAuth } from "../App";
 import { useProjectScope, type Project } from "../context/ProjectScope";
 import { candidatesFrom, errorMessage, instanceFrom, instancesFrom, runtimeLabel, type CandidateRecord, type InstanceRecord } from "../lib/instances";
-import { checkConnection, choicesForServer, databaseLabel, linkedEnvironments, readSetup, requiresReview, savedInstanceWarning, saveSetup, type SetupTarget } from "../lib/server-setup";
+import { checkConnection, choicesForServer, databaseLabel, installationSettings, linkedEnvironments, readSetup, requiresReview, savedInstanceWarning, saveSetup, type SetupTarget } from "../lib/server-setup";
 import { Button, Dialog, Field, Input, Select, StatusPill } from "./ui";
 import { ServerGraphic, SetupProgress } from "./SetupProgress";
 
@@ -68,14 +68,18 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   const initialPending = useRef(stage === "choose");
   // On a failed rescan keep the last comparison, but never import stale candidates.
   const choices = choicesForServer(confirmed, scanError ? [] : discovery ?? []);
-  const warnings = new Map(confirmed.map(item => [item.id, savedInstanceWarning(item, discovery) ||
-    (scanError ? "The scan failed. Confirm the saved path and database before continuing." : "")]));
-  const resumed = confirmed.find(item => item.id === (instance?.id ?? start.instanceId));
-  const needsVerification = instance ? instance.revision !== resumed?.revision :
-    start.reviewRequired || start.instanceRevision !== resumed?.revision;
-  if (!discovery && resumed && needsVerification) {
-    warnings.set(resumed.id, "The saved installation needs verification. Scan again or confirm its current path and database.");
-  }
+  const warnings = new Map(confirmed.map(item => {
+    const changed = item.id === (instance?.id ?? start.instanceId) && item.revision !== (instance?.revision ?? start.instanceRevision);
+    const pending = !discovery && (start.reviewRequired || changed);
+    const warning = savedInstanceWarning(item, discovery) ||
+      (pending ? "The saved installation needs verification. Scan again or confirm its current path and database." :
+        scanError ? "The scan failed. Confirm the saved path and database before continuing." : "");
+    return [item.id, warning] as const;
+  }));
+  // A checkpoint has no scan payload. Keep unresolved findings for the whole server
+  // so switching radio choices after a resume cannot discard a warning.
+  const reviewRequired = scanning || !!scanError || (!discovery && !!start.reviewRequired) ||
+    confirmed.some(item => !!warnings.get(item.id) && !requiresReview(item));
   const review = selected && (saved(selected) ? warnings.get(selected.id) : requiresReview(selected));
   const occupied = conflicts?.id === selection ? conflicts?.rows.get(environment.trim().toLowerCase()) : undefined;
   const checking = selection !== "new" && (!chosen || conflicts?.id !== selection);
@@ -161,13 +165,13 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
     if (!user || reading || (stage === "choose" && listError) || stage === "done" || result) return;
     const savedChoice = stage === "link" ? instance : selected && saved(selected) ? selected : undefined;
     saveSetup(user.id, server, {
-      stage: stage === "choose" && !root.trim() && (scanning || selected && (!saved(selected) || review)) ? "scan" : stage,
+      stage: stage === "choose" && !root.trim() && (scanning || discovery && selected && (!saved(selected) || review)) ? "scan" : stage,
       projectId: selection,
       instanceId: savedChoice?.id, instanceRevision: savedChoice?.revision,
-      reviewRequired: stage === "choose" && !!savedChoice && (!!review || scanning),
+      reviewRequired,
       environment,
     });
-  }, [stage, scanning, reading, listError, instance, selected, selection, environment, user, server, result, root, review]);
+  }, [stage, scanning, reading, listError, instance, selected, selection, environment, user, server, result, root, review, reviewRequired, discovery]);
 
   useEffect(() => {
     if (stage !== "link" || typeof selection !== "number") return;
@@ -286,6 +290,14 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
         <p>{selected.services?.length ?? 0} services · {selected.buildProfile?.kind || "Builder unknown"} · {selected.databaseHost || "Database host unknown"}</p>
         <p>{selected.databaseConfigSource} {selected.databaseProbe?.status && " · Schema " + selected.databaseProbe.status}</p>
         {selected.confidence != null && <p>{selected.confidence}% confidence</p>}
+      </details>}
+      {canScan && review && selected && saved(selected) && <details className="setup-extra" key={selected.id}>
+        <summary>Compare installation settings</summary>
+        {[selected, ...discovery?.filter(item => item.name.trim().toLowerCase() === selected.name.trim().toLowerCase()) ?? []].map((item, index) =>
+          <div key={index} className="my-2">
+            <strong>{index === 0 ? "Saved" : "Last scan"} · {item.rootPath}</strong>
+            {Object.entries(installationSettings(item)).map(([label, value]) => value && <p key={label}>{label} · {value}</p>)}
+          </div>)}
       </details>}
       {canScan && review && selected && <div className="setup-warning"><TriangleAlert size={15}/>
         <span>{saved(selected) ? warnings.get(selected.id) : selected.warnings?.join(" ") || "Relay couldn’t verify this installation."}</span>

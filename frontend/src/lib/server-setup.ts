@@ -51,6 +51,25 @@ export function databaseLabel(item: CandidateRecord) {
   return (item.databaseName || "Not detected") + " · " + (item.databaseHost || "Unknown host");
 }
 
+// Include independently editable overrides, even when the installation root matches.
+export function installationSettings(item: CandidateRecord): Record<string, string> {
+  return {
+    "Exe path": item.exePath ?? "",
+    "Forms path": item.formsPath ?? "",
+    "FormsBin path": item.formsBinPath ?? "",
+    "SolutionAssemblies path": item.solutionAssembliesPath ?? "",
+    "Log path": item.logfilePath ?? "",
+    "Data path": item.dataPath ?? "",
+    "Tool path": item.buildProfile?.selectedPath ?? "",
+    Builder: item.buildProfile?.kind || "unknown",
+    Framework: item.buildProfile?.targetFramework ?? "",
+    Runtime: item.runtimeKind,
+    Version: item.version ?? "",
+    Services: item.services?.map(service => service.name).join(", ") ?? "",
+    "Database authentication": item.databaseAuthType || "unknown",
+  };
+}
+
 export function savedInstanceWarning(saved: InstanceRecord, discovered?: CandidateRecord[]) {
   const status = requiresReview(saved) ? saved.status === "unavailable"
     ? "This saved installation is marked unavailable. Check its settings before continuing."
@@ -61,11 +80,18 @@ export function savedInstanceWarning(saved: InstanceRecord, discovered?: Candida
   const matches = discovered.filter(item => normalize(item.name) === normalize(saved.name));
   if (!matches.length) return "This scan did not find the saved installation. Confirm the saved path before continuing.";
   const different = matches.find(item => path(item.rootPath) !== path(saved.rootPath));
-  const changed = matches.find(item => (item.databaseName && normalize(item.databaseName) !== normalize(saved.databaseName ?? "")) ||
-    (item.databaseHost && normalize(item.databaseHost) !== normalize(saved.databaseHost ?? "")));
-  if (different || changed) return [
+  const changed = matches.find(item => normalize(item.databaseName ?? "") !== normalize(saved.databaseName ?? "") ||
+    normalize(item.databaseHost ?? "") !== normalize(saved.databaseHost ?? ""));
+  const settings = installationSettings(saved);
+  const detected = matches.map(installationSettings);
+  const mismatches = Object.keys(settings).filter(label => {
+    const compare = label.endsWith(" path") ? path : normalize;
+    return detected.some(item => compare(item[label]) !== compare(settings[label]));
+  });
+  if (different || changed || mismatches.length) return [
     different && "This scan found " + different.name + " at " + different.rootPath + ". The saved path is " + saved.rootPath + ".",
     changed && "The scan detected " + databaseLabel(changed) + ". The saved database is " + databaseLabel(saved) + ".",
+    mismatches.length > 0 && "Other differences include " + mismatches.join(", ") + ".",
     "Using this instance keeps its saved settings.",
   ].filter(Boolean).join(" ");
   const uncertain = matches.find(requiresReview);

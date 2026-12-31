@@ -22,6 +22,7 @@ type DatabaseProbe = {
 export type InstanceRecord = {
   id: number;
   revision?: string;
+  importedRef?: string;
   serverId: number;
   name: string;
   version?: string;
@@ -45,7 +46,7 @@ export type InstanceRecord = {
   databaseProbe?: DatabaseProbe;
 };
 
-export type CandidateRecord = Omit<InstanceRecord, "id" | "serverId" | "revision">;
+export type CandidateRecord = Omit<InstanceRecord, "id" | "serverId" | "revision" | "importedRef">;
 
 export function runtimeLabel(value: string) {
   if (value === "framework") return ".NET Framework";
@@ -139,7 +140,9 @@ function candidateFrom(value: unknown): CandidateRecord | null {
 export function instanceFrom(value: unknown): InstanceRecord | null {
   if (typeof value !== "object" || value === null || typeof field(value, "id") !== "number" || typeof field(value, "serverId") !== "number") return null;
   const details = candidateFrom(value);
+  const discovery = field(value, "discovery");
   return details ? { ...details, id: field(value, "id") as number, serverId: field(value, "serverId") as number,
+    importedRef: discovery && typeof discovery === "object" ? optionalString(field(discovery, "importedRef")) : undefined,
     revision: optionalString(field(value, "revision")) } : null;
 }
 

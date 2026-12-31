@@ -17,6 +17,7 @@ test("discovery reuses imported settings and flags unverified or incomplete resu
   assert.deepEqual(choicesForServer([saved], [candidate, { ...candidate, name: "sm_test " }, other]), [saved, other]);
   assert.match(savedInstanceWarning(saved, [candidate]), /D:\/test.*D:\/custom/);
   assert.equal(savedInstanceWarning(saved, [{ ...candidate, rootPath: "d:\\CUSTOM\\" }]), "");
+  assert.match(savedInstanceWarning(saved, [saved, candidate]), /saved path/);
   assert.match(savedInstanceWarning(saved, [{ ...candidate, rootPath: saved.rootPath, databaseName: "NEW" }]), /database/);
   assert.match(savedInstanceWarning(saved, []), /did not find/);
   assert.equal(savedInstanceWarning(saved), "");
@@ -204,8 +205,14 @@ test("server overview and instance import respect ownership, existing settings a
   const firstRef = await sshRef();
   assert.ok(firstRef);
   assert.equal((await post("/api/servers/3/instances?createOnly=1", candidate)).statusCode, 409);
+  db.update(servers).set({ os: "windows", status: "connected" }).where(eq(servers.id, 3)).run();
+  const imported = await post("/api/servers/3/instances?createOnly=1", { ...candidate, expectedSetupRef: firstRef });
+  assert.equal(imported.statusCode, 201);
+  assert.equal(instanceFrom(imported.json().instance)?.importedRef, firstRef);
   db.update(servers).set({ host: "two.test" }).where(eq(servers.id, 3)).run();
   assert.notEqual(await sshRef(), firstRef);
+  const list = await app.inject({ url: "/api/servers/3/instances", headers });
+  assert.notEqual(instanceFrom(list.json().instances[0])?.importedRef, await sshRef());
   db.update(servers).set({ status: "connected" }).where(eq(servers.id, 3)).run();
   assert.equal((await post("/api/servers/3/test", { expectedSetupRef: firstRef })).statusCode, 409);
   for (const route of ["setup", "push-key"]) {

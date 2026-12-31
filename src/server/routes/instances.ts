@@ -126,7 +126,7 @@ function mapInstance(row: typeof limsInstances.$inferSelect) {
   };
 }
 
-function valuesForInstance(userId: number, serverId: number, data: z.infer<typeof InstanceInputSchema>) {
+function valuesForInstance(userId: number, serverId: number, data: z.infer<typeof InstanceInputSchema>, importedRef?: string) {
   const now = new Date().toISOString();
   return {
     userId,
@@ -148,6 +148,7 @@ function valuesForInstance(userId: number, serverId: number, data: z.infer<typeo
     servicesJson: JSON.stringify(data.services),
     buildProfileJson: JSON.stringify(data.buildProfile),
     discoveryJson: JSON.stringify({
+      importedRef,
       confidence: data.confidence,
       warnings: data.warnings ?? [],
       databaseProbe: data.databaseProbe,
@@ -208,7 +209,9 @@ export async function instanceRoutes(app: FastifyInstance) {
     if (!server) return reply.status(404).send({ error: "Server not found" });
     if (!matchesSetup(server, body.data.expectedSetupRef)) return reply.status(409).send({ error: setupChanged });
     const name = body.data.name.trim();
-    const values = valuesForInstance(server.userId, server.id, body.data);
+    // This reference was checked against the live connection above. Older imports
+    // without provenance must be confirmed before reusing their saved settings.
+    const values = valuesForInstance(server.userId, server.id, body.data, body.data.expectedSetupRef);
     if ((req.query as { createOnly?: string }).createOnly === "1") {
       if (server.os !== "windows") return reply.status(409).send({ error: "SampleManager import requires a Windows server." });
       const inserted = db.transaction(tx => {
@@ -241,7 +244,7 @@ export async function instanceRoutes(app: FastifyInstance) {
       .where(req.user.isAdmin ? eq(limsInstances.id, Number(id)) : and(eq(limsInstances.id, Number(id)), eq(limsInstances.userId, req.user.id))).get();
     if (!existing) return reply.status(404).send({ error: "Instance not found" });
     const row = db.update(limsInstances)
-      .set(valuesForInstance(existing.userId, existing.serverId, body.data))
+      .set(valuesForInstance(existing.userId, existing.serverId, body.data, JSON.parse(existing.discoveryJson ?? "{}")?.importedRef))
       .where(eq(limsInstances.id, existing.id)).returning().get();
     return reply.send({ instance: mapInstance(row) });
   });

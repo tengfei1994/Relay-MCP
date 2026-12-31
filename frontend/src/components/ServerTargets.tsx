@@ -32,7 +32,8 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   const { user } = useAuth();
   const [priorSetup] = useState(() => user ? readSetup(user.id, server) : undefined);
   const [pendingChecks] = useState(() => user ? scanReview(user.id, server) : []);
-  const pendingReview = (id: number) => start.reviewRequired || pendingChecks === "all" || pendingChecks.includes(id);
+  const pendingReview = (item: InstanceRecord) => item.importedRef !== server.setupRef ||
+    start.reviewRequired || pendingChecks === "all" || pendingChecks.includes(item.id);
   const scope = useProjectScope();
   const windows = server.os === "windows";
   const agent = server.connectionMode === "agent";
@@ -74,7 +75,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   const choices = choicesForServer(confirmed, scanError ? [] : discovery ?? []);
   const warnings = new Map(confirmed.map(item => {
     const changed = item.id === (instance?.id ?? start.instanceId) && item.revision !== (instance?.revision ?? start.instanceRevision);
-    const pending = !discovery && (pendingReview(item.id) || changed);
+    const pending = !discovery && (pendingReview(item) || changed);
     const warning = savedInstanceWarning(item, discovery) ||
       (pending ? "The saved installation needs verification. Scan again or confirm its current path and database." :
         scanError ? "The scan failed. Confirm the saved path and database before continuing." : "");
@@ -149,7 +150,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
       setMissingId(missing ? previousId : undefined);
       pick(missing ? undefined : previous ?? list[0]);
       if (initial && start.stage === "link" && previous && previous.revision === start.instanceRevision &&
-          !pendingReview(previous.id) && !savedInstanceWarning(previous)) {
+          !pendingReview(previous) && !savedInstanceWarning(previous)) {
         setInstance(previous);
         setStage("link");
       } else if (initial && start.stage === "scan") {
@@ -230,6 +231,10 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
       if (!imported || imported.serverId !== server.id) throw new Error("Could not confirm the imported instance. Refresh the list.");
       setConfirmed(items => [...items, imported]);
       pick(imported);
+      // Importing one of several same-name installations can expose a conflict.
+      // Keep it selected with the comparison visible until explicitly confirmed.
+      const matches = discovery?.filter(item => item.name.trim().toLowerCase() === imported.name.trim().toLowerCase());
+      if (savedInstanceWarning(imported, discovery) && (!acknowledged || (matches?.length ?? 0) > 1)) return;
       continueWith(imported);
     });
   }

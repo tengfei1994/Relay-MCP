@@ -1,4 +1,5 @@
 /** Synthetic scope-contract evidence only. No live database, service or model is used. */
+import { knowledgeRouteSources } from "./knowledge-route-sources.js";
 import {createHash,randomBytes} from 'node:crypto';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -32,7 +33,7 @@ const sources:Row[]=[
 ].map(row=>({solution:'Synthetic Solution A',module:'Forms',version:'21.3',projectId:'1',environment:'dev',language:'en',status:'published',verified:true,...row,externalId:'ext-'+row.id,chunkId:'chunk-'+row.id,topicId:['a213','a211'].includes(row.id)?'topic-synthetic-forms':'topic-'+row.id,sourcePath:'synthetic/fixtures/'+row.id+'.md',rawSha256:hash('synthetic raw '+row.id)}));
 const sourceByExternal=new Map(sources.map(row=>[row.externalId,row]));
 const upstreamRequests:Row[]=[],mcpAudits:Row[]=[];
-const sourceFiles=['scripts/knowledge-scope-contract-acceptance.ts','src/knowledge/context-pack.ts','src/knowledge/context-sources.ts','src/knowledge/weknora.ts','src/knowledge/product-backend.ts','src/knowledge/weknora-ingest.ts','src/knowledge/retriever.ts','src/server/routes/knowledge.ts','src/mcp/tools/knowledge.ts','src/mcp/register-tools.ts'];
+const sourceFiles=['scripts/knowledge-scope-contract-acceptance.ts','src/knowledge/context-pack.ts','src/knowledge/context-sources.ts','src/knowledge/weknora.ts','src/knowledge/product-backend.ts','src/knowledge/weknora-ingest.ts','src/knowledge/retriever.ts',...knowledgeRouteSources,'src/mcp/tools/knowledge.ts','src/mcp/register-tools.ts'];
 const report:Row={schemaVersion:1,status:'running',syntheticSolutionMetadata:true,startedAt:new Date().toISOString(),scenarios:[],counts,sourceHashes:Object.fromEntries(sourceFiles.map(path=>[path,hash(readFileSync(path,'utf8'))])),limits:['Synthetic upstream responses and Solution labels; not real WeKnora ingestion, ranking, model success or semantic quality.','Actual HTTP routes, full MCP registration and SDK transport; synthetic auth hook rather than deployed JWT verification.','Only fresh temporary databases and dynamic loopback ports; no live config or migration changes.','Current facts in the existing domain are project-scoped; this fixture does not invent per-environment Fact metadata.']};
 const listen=(server:Server)=>new Promise<string>((yes,no)=>{server.once('error',no);server.listen(0,'127.0.0.1',()=>{const url=`http://127.0.0.1:${(server.address() as AddressInfo).port}`;allowedOrigins.add(url);yes(url);});});
 const close=(server:Server)=>new Promise<void>(yes=>{server.closeAllConnections();server.close(()=>yes());});

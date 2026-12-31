@@ -1,5 +1,6 @@
 /** Real loopback HTTP with injected provider responses and synthetic credentials.
  * Never imports application composition roots or opens an existing service DB. */
+import { knowledgeRouteSources } from "./knowledge-route-sources.js";
 import {createServer} from 'node:http';
 import type {AddressInfo} from 'node:net';
 import {createHash,randomBytes} from 'node:crypto';
@@ -24,7 +25,7 @@ const calls:any[]=[],responses:string[]=[];let logs='',mode='ok',rateRemaining=0
 const holds=new Map<string,{promise:Promise<void>;release:()=>void}>();
 function hold(key:string){let release!:()=>void;const promise=new Promise<void>(r=>release=r);holds.set(key,{promise,release});return ()=>{release();holds.delete(key);};}
 async function waitFor(condition:()=>boolean,label:string){const deadline=Date.now()+5000;while(!condition()){if(Date.now()>deadline)throw new Error('wait_'+label);await delay(5);}}
-const report:any={schemaVersion:1,status:'running',injectedFaults:true,sourceMode:'isolated current-source process using real HTTP sockets',scope:'Synthetic credentials and loopback responder; not real cloud rejection or account-side token revocation',externalCloudCalls:0,credentials:{synthetic:true},startedAt:new Date().toISOString(),checks:[],counts:count,sourceHashes:Object.fromEntries(['scripts/knowledge-provider-transport-acceptance.ts','src/knowledge/provider-setup.ts','src/knowledge/provider-credential-store.ts','src/knowledge/provider-registry.ts','src/knowledge/provider-runtime.ts','src/knowledge/provider-probe.ts','src/knowledge/engine-model-gateway.ts','src/server/routes/knowledge.ts','src/server/request-log.ts'].map(p=>[p,hash(readFileSync(p))]))};
+const report:any={schemaVersion:1,status:'running',injectedFaults:true,sourceMode:'isolated current-source process using real HTTP sockets',scope:'Synthetic credentials and loopback responder; not real cloud rejection or account-side token revocation',externalCloudCalls:0,credentials:{synthetic:true},startedAt:new Date().toISOString(),checks:[],counts:count,sourceHashes:Object.fromEntries(['scripts/knowledge-provider-transport-acceptance.ts','src/knowledge/provider-setup.ts','src/knowledge/provider-credential-store.ts','src/knowledge/provider-registry.ts','src/knowledge/provider-runtime.ts','src/knowledge/provider-probe.ts','src/knowledge/engine-model-gateway.ts',...knowledgeRouteSources,'src/server/request-log.ts'].map(p=>[p,hash(readFileSync(p))]))};
 const save=()=>writeFileSync(join(root,'report.json'),JSON.stringify(report,null,2)+'\n',{mode:0o600});
 async function step(name:string,work:()=>Promise<any>){const entry:any={name,status:'running'};report.checks.push(entry);save();console.log('[provider51] '+name+': running');const start=Date.now();try{entry.evidence=await work();entry.status='passed';}catch(e){entry.status='failed';throw e;}finally{entry.durationMs=Date.now()-start;save();console.log('[provider51] '+name+': '+entry.status);}}
 const provider=createServer(async(req,res)=>{

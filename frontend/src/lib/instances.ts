@@ -40,13 +40,12 @@ export type InstanceRecord = {
   databaseConfigSource?: string;
   services?: ServiceRecord[];
   buildProfile?: BuildProfile;
-};
-
-export type CandidateRecord = Omit<InstanceRecord, "id" | "serverId"> & {
   confidence?: number;
   warnings?: string[];
   databaseProbe?: DatabaseProbe;
 };
+
+export type CandidateRecord = Omit<InstanceRecord, "id" | "serverId" | "revision">;
 
 export function runtimeLabel(value: string) {
   if (value === "framework") return ".NET Framework";
@@ -107,8 +106,12 @@ function databaseProbeFrom(value: unknown): DatabaseProbe | undefined {
 function candidateFrom(value: unknown): CandidateRecord | null {
   if (typeof value !== "object" || value === null || typeof field(value, "name") !== "string" || typeof field(value, "runtimeKind") !== "string" || typeof field(value, "rootPath") !== "string") return null;
   const services = field(value, "services");
-  const warnings = field(value, "warnings");
-  const confidence = field(value, "confidence");
+  // The server stores probe evidence under discovery on saved instances.
+  const discovery = field(value, "discovery");
+  const evidence = (key: string) => field(value, key) ??
+    (typeof discovery === "object" && discovery !== null ? field(discovery, key) : undefined);
+  const warnings = evidence("warnings");
+  const confidence = evidence("confidence");
   return {
     name: field(value, "name") as string,
     version: optionalString(field(value, "version")),
@@ -129,7 +132,7 @@ function candidateFrom(value: unknown): CandidateRecord | null {
     buildProfile: buildProfileFrom(field(value, "buildProfile")),
     confidence: typeof confidence === "number" ? confidence : undefined,
     warnings: Array.isArray(warnings) ? warnings.filter((warning): warning is string => typeof warning === "string") : undefined,
-    databaseProbe: databaseProbeFrom(field(value, "databaseProbe")),
+    databaseProbe: databaseProbeFrom(evidence("databaseProbe")),
   };
 }
 

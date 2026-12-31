@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { instanceFrom } from "../frontend/src/lib/instances.js";
 import { checkConnection, choicesForServer, linkedEnvironments, readSetup, requiresReview, savedInstanceWarning, saveSetup, setupEntry, suggestedTokenEnvironment } from "../frontend/src/lib/server-setup.js";
 
 const candidate = {
@@ -19,6 +20,11 @@ test("discovery reuses imported settings and flags unverified or incomplete resu
   assert.match(savedInstanceWarning(saved, [{ ...candidate, rootPath: saved.rootPath, databaseName: "NEW" }]), /database/);
   assert.match(savedInstanceWarning(saved, []), /did not find/);
   assert.equal(savedInstanceWarning(saved), "");
+  const unverifiable = instanceFrom({ ...saved, status: "ready", discovery: { databaseProbe: { status: "failed" } } });
+  assert.ok(unverifiable && savedInstanceWarning(unverifiable));
+  const flagged = instanceFrom({ ...saved, discovery: { warnings: ["Check DB"], confidence: 75 } });
+  assert.ok(flagged && savedInstanceWarning(flagged).includes("Check DB"));
+  assert.equal(flagged.confidence, 75);
   for (const status of ["needs-review", "unavailable"]) {
     assert.ok(savedInstanceWarning({ ...saved, status }));
     assert.ok(savedInstanceWarning({ ...saved, status }, [saved]));

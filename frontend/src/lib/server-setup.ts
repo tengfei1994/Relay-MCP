@@ -84,9 +84,9 @@ export function installationSettings(item: CandidateRecord): Record<string, stri
 }
 
 export function savedInstanceWarning(saved: InstanceRecord, discovered?: CandidateRecord[]) {
-  const status = requiresReview(saved) ? saved.status === "unavailable"
+  const status = saved.warnings?.join(" ") || (requiresReview(saved) ? saved.status === "unavailable"
     ? "This saved installation is marked unavailable. Check its settings before continuing."
-    : "This saved installation needs review. Check its path and database before continuing." : "";
+    : "This saved installation needs review. Check its path and database before continuing." : "");
   if (!discovered) return status;
   const normalize = (value: string) => value.trim().toLowerCase();
   const path = (value: string) => normalize(value).replaceAll("/", "\\").replace(/\\+$/, "");

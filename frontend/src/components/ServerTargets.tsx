@@ -51,6 +51,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   const [confirmed, setConfirmed] = useState<InstanceRecord[]>([]);
   const [discovery, setDiscovery] = useState<CandidateRecord[]>();
   const [selected, setSelected] = useState<Choice>();
+  const [missingId, setMissingId] = useState<number>();
   const [acknowledged, setAcknowledged] = useState(false);
   const [root, setRoot] = useState("");
   const [reading, setReading] = useState(stage === "choose");
@@ -89,6 +90,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
     (selection === "new" && (!canCreate || duplicate || !/^[a-zA-Z0-9_-]{1,100}$/.test(newName.trim())));
 
   function pick(item?: Choice) {
+    if (item) setMissingId(undefined);
     setSelected(item);
     setAcknowledged(false);
     setError("");
@@ -102,7 +104,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
     onBack?.();
   }
 
-  async function scan(existing: InstanceRecord[], preferred?: InstanceRecord, missing = false) {
+  async function scan(existing: InstanceRecord[], preferred?: InstanceRecord, missing = !!missingId) {
     if (scanLock.current || lock.current) return;
     scanLock.current = true;
     setScanning(true);
@@ -138,17 +140,18 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
       if (!mounted.current) return;
       initialPending.current = false;
       setConfirmed(list);
-      const previousId = initial ? start.instanceId : instance?.id ?? start.instanceId;
+      const previousId = initial ? start.instanceId : missingId ?? instance?.id ?? start.instanceId;
       const previous = list.find(item => item.id === previousId);
-      pick(previous ?? list[0]);
+      const missing = !!previousId && !previous;
+      setMissingId(missing ? previousId : undefined);
+      pick(missing ? undefined : previous ?? list[0]);
       if (initial && start.stage === "link" && previous && previous.revision === start.instanceRevision &&
           !start.reviewRequired && !savedInstanceWarning(previous)) {
         setInstance(previous);
         setStage("link");
       } else if (initial && start.stage === "scan") {
-        void scan(list, previous, !!previousId && !previous);
-      } else if (previousId && !previous) {
-        pick(undefined);
+        void scan(list, previous, missing);
+      } else if (missing) {
         setError(missingInstance);
       }
     } catch (reason) {
@@ -173,11 +176,11 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
     saveSetup(user.id, server, {
       stage: stage === "choose" && !root.trim() && (scanning || discovery && selected && (!saved(selected) || review)) ? "scan" : stage,
       projectId: selection,
-      instanceId: savedChoice?.id, instanceRevision: savedChoice?.revision,
+      instanceId: savedChoice?.id ?? missingId, instanceRevision: savedChoice?.revision,
       reviewRequired,
       environment,
     });
-  }, [stage, scanning, reading, listError, instance, selected, selection, environment, user, server, result, root, review, reviewRequired, discovery]);
+  }, [stage, scanning, reading, listError, instance, selected, missingId, selection, environment, user, server, result, root, review, reviewRequired, discovery]);
 
   useEffect(() => {
     if (stage !== "link" || typeof selection !== "number") return;
@@ -201,6 +204,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
 
   function continueWith(item?: InstanceRecord) {
     setError("");
+    setMissingId(undefined);
     setInstance(item);
     setStage("link");
   }

@@ -883,3 +883,20 @@ test("a missing child chunk never turns an index page into a leaf and localized 
   readingSection(entry)[0]+=" (fr)";
   assert.deepEqual(readingSection(entry),["Actions"]);
 });
+
+test("repeated outline writes and reverse input order preserve the numeric latest edition", t => {
+  const {store,add,chapter}=fixture(t);
+  add("edition");
+  const write=outlineWriter(store.db);
+  const newest={...chapter,book:"21.10 Docs/User/DS_HTML5",order:7};
+  assert.equal(write("edition",newest),1);
+  assert.equal(write("edition",newest),0);
+  const editions=[
+    {version:"21.3",entry:chapter},
+    {version:"21.10",entry:newest},
+    {version:"21.10",entry:{...newest,order:11}},
+  ];
+  for (const rows of [editions,[...editions].reverse()]) {
+    assert.deepEqual(sharedSection(rows,s=>s.entry),newest);
+  }
+});

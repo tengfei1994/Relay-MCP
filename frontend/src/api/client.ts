@@ -408,8 +408,8 @@ export const api = {
   // Project-Server links
   listProjectServers: (projectId: number) =>
     request<{ servers: unknown[] }>("GET", `/projects/${projectId}/servers`),
-  linkServer: (projectId: number, serverId: number, remotePath: string, environment: string, connectionMode: "ssh" | "agent", limsInstanceId: number | undefined, expectedSetupRef: string) =>
-    request<{ link: unknown }>("POST", `/projects/${projectId}/servers`, { serverId, remotePath, environment, connectionMode, limsInstanceId, expectedSetupRef }),
+  linkServer: (projectId: number, serverId: number, remotePath: string, environment: string, connectionMode: "ssh" | "agent", limsInstanceId: number | undefined, expectedSetupRef: string, expectedInstanceRevision?: string) =>
+    request<{ link: unknown }>("POST", `/projects/${projectId}/servers`, { serverId, remotePath, environment, connectionMode, limsInstanceId, expectedSetupRef, expectedInstanceRevision }),
   updateProjectServer: (projectId: number, linkId: number, data: { remotePath?: string; environment?: string; connectionMode?: "ssh" | "agent"; limsInstanceId?: number | null }) =>
     request<{ link: unknown }>("PUT", `/projects/${projectId}/servers/${linkId}`, data),
   unlinkServer: (projectId: number, linkId: number) =>

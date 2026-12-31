@@ -4,6 +4,8 @@ import type { CandidateRecord, InstanceRecord } from "./instances";
 export type SetupTarget = {
   stage: "scan" | "choose" | "link";
   instanceId?: number;
+  instanceRevision?: string;
+  reviewRequired?: boolean;
   projectId?: number | "new";
   environment?: string;
 };
@@ -20,6 +22,7 @@ export function saveSetup(actor: number, server: Device, target?: SetupTarget) {
     else localStorage.setItem(setupKey(actor, server.id), JSON.stringify({
       owner: server.userId, ref: server.setupRef, stage: target.stage,
       projectId: target.projectId, instanceId: target.instanceId, environment: target.environment,
+      instanceRevision: target.instanceRevision, reviewRequired: target.reviewRequired || undefined,
     }));
   } catch { /* Storage may be disabled. The current dialog still works. */ }
 }
@@ -31,6 +34,8 @@ export function readSetup(actor: number, server: Device): SetupTarget | undefine
         !["scan", "choose", "link"].includes(item.stage)) return;
     return {
       stage: item.stage, instanceId: Number.isSafeInteger(item.instanceId) ? item.instanceId : undefined,
+      ...(typeof item.instanceRevision === "string" ? { instanceRevision: item.instanceRevision } : {}),
+      ...(item.reviewRequired === true ? { reviewRequired: true } : {}),
       projectId: item.projectId === "new" || Number.isSafeInteger(item.projectId) ? item.projectId : undefined,
       environment: typeof item.environment === "string" ? item.environment : undefined,
     };

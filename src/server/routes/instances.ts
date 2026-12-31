@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { discoverSampleManagerInstances } from "../../shared/samplemanager-discovery.js";
@@ -91,9 +92,14 @@ const InstanceInputSchema = z.object({
   status: z.enum(["ready", "needs-review", "unavailable"]).optional(),
 });
 
+export function instanceRevision(row: typeof limsInstances.$inferSelect) {
+  return createHash("sha256").update(JSON.stringify(row, Object.keys(row).sort())).digest("hex");
+}
+
 function mapInstance(row: typeof limsInstances.$inferSelect) {
   return {
     id: row.id,
+    revision: instanceRevision(row),
     userId: row.userId,
     serverId: row.serverId,
     name: row.name,
@@ -204,6 +210,7 @@ export async function instanceRoutes(app: FastifyInstance) {
     const name = body.data.name.trim();
     const values = valuesForInstance(server.userId, server.id, body.data);
     if ((req.query as { createOnly?: string }).createOnly === "1") {
+      if (server.os !== "windows") return reply.status(409).send({ error: "SampleManager import requires a Windows server." });
       const inserted = db.transaction(tx => {
         const names = tx.select({ name: limsInstances.name }).from(limsInstances)
           .where(eq(limsInstances.serverId, server.id)).all();

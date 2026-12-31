@@ -70,6 +70,9 @@ test("setup checkpoints remember IDs but neither credentials nor discovery data"
     assert.equal(readSetup(20, { ...device, setupRef: "replaced" }), undefined);
     saveSetup(20, device, { ...progress, projectId: "new" });
     assert.equal(readSetup(20, device)?.projectId, "new");
+    const flagged = { ...progress, stage: "choose" as const, reviewRequired: true, instanceRevision: "version" };
+    saveSetup(20, device, flagged);
+    assert.deepEqual(readSetup(20, device), flagged);
     saveSetup(20, device);
     assert.equal(readSetup(20, device), undefined);
   } finally {
@@ -141,12 +144,23 @@ test("server overview and instance import respect ownership, existing settings a
   assert.equal((await edit("TeSt")).statusCode, 409);
   assert.equal((await edit("x".repeat(51))).statusCode, 400);
   assert.equal((await edit("UAT")).statusCode, 200);
+  assert.ok(instance.revision);
+  const update = await app.inject({ method: "PUT", url: "/api/instances/" + instance.id, headers,
+    payload: { ...candidate, rootPath: "D:/changed" } });
+  assert.equal(update.statusCode, 200);
+  const revised = update.json().instance;
+  assert.notEqual(revised.revision, instance.revision);
+  const bind = (expectedInstanceRevision: string) => post("/api/projects/1/servers",
+    { ...link, environment: "revised", expectedInstanceRevision });
+  assert.equal((await bind(instance.revision)).statusCode, 409);
+  assert.equal((await bind(revised.revision)).statusCode, 201);
   const { eq } = await import("drizzle-orm");
   db.insert(servers).values({ id: 3, userId: 1, name: "ssh", os: "linux", connectionMode: "ssh",
     host: "one.test", sshUser: "relay", privateKeyPath: "private", publicKey: "public" }).run();
   const sshRef = async () => (await app.inject({ url: "/api/servers/3", headers })).json().server.setupRef;
   const firstRef = await sshRef();
   assert.ok(firstRef);
+  assert.equal((await post("/api/servers/3/instances?createOnly=1", candidate)).statusCode, 409);
   db.update(servers).set({ host: "two.test" }).where(eq(servers.id, 3)).run();
   assert.notEqual(await sshRef(), firstRef);
   db.update(servers).set({ status: "connected" }).where(eq(servers.id, 3)).run();

@@ -68,6 +68,12 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   const initialPending = useRef(stage === "choose");
   const choices = choicesForServer(confirmed, discovery ?? []);
   const warnings = new Map(confirmed.map(item => [item.id, savedInstanceWarning(item, discovery)]));
+  const resumed = confirmed.find(item => item.id === (instance?.id ?? start.instanceId));
+  const needsVerification = instance ? instance.revision !== resumed?.revision :
+    start.reviewRequired || start.instanceRevision !== resumed?.revision;
+  if (!discovery && resumed && needsVerification) {
+    warnings.set(resumed.id, "The saved installation needs verification. Scan again or confirm its current path and database.");
+  }
   const review = selected && (saved(selected) ? warnings.get(selected.id) : requiresReview(selected));
   const occupied = conflicts?.id === selection ? conflicts?.rows.get(environment.trim().toLowerCase()) : undefined;
   const checking = selection !== "new" && (!chosen || conflicts?.id !== selection);
@@ -122,12 +128,13 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
       if (!mounted.current) return;
       initialPending.current = false;
       setConfirmed(list);
-      const previous = list.find(item => item.id === start.instanceId);
+      const previousId = initial ? start.instanceId : instance?.id ?? start.instanceId;
+      const previous = list.find(item => item.id === previousId);
       pick(previous ?? list[0]);
-      if (initial && start.stage === "link" && previous) {
+      if (initial && start.stage === "link" && previous && previous.revision === start.instanceRevision && !start.reviewRequired) {
         setInstance(previous);
         setStage("link");
-      } else if (initial && start.instanceId && !previous) {
+      } else if (previousId && !previous) {
         pick(undefined);
         setError("The selected instance is no longer available. Choose another instance or skip this step.");
       } else if (initial && start.stage === "scan") {
@@ -151,10 +158,12 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
 
   useEffect(() => {
     if (!user || reading || (stage === "choose" && listError) || stage === "done" || result) return;
+    const savedChoice = stage === "link" ? instance : selected && saved(selected) ? selected : undefined;
     saveSetup(user.id, server, {
       stage: stage === "choose" && !root.trim() && (scanning || selected && (!saved(selected) || review)) ? "scan" : stage,
       projectId: selection,
-      instanceId: stage === "link" ? instance?.id : selected && saved(selected) ? selected.id : undefined,
+      instanceId: savedChoice?.id, instanceRevision: savedChoice?.revision,
+      reviewRequired: stage === "choose" && !!savedChoice && (!!review || scanning),
       environment,
     });
   }, [stage, scanning, reading, listError, instance, selected, selection, environment, user, server, result, root, review]);
@@ -205,6 +214,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
     void run(async () => {
       const expectedSetupRef = await verify(server);
       if (!mounted.current) return;
+      if (instance && !instance.revision) throw new Error("Refresh the instance list to verify the selected installation.");
       let target = chosen;
       if (selection === "new" && canCreate) {
         const { project: fresh } = await api.createProject(newName.trim());
@@ -218,7 +228,8 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
       }
       if (!target || target.userId !== server.userId) throw new Error("Select a project owned by this server’s account.");
       try {
-        await api.linkServer(target.id, server.id, path.trim(), environment.trim(), agent ? "agent" : "ssh", instance?.id, expectedSetupRef);
+        await api.linkServer(target.id, server.id, path.trim(), environment.trim(), agent ? "agent" : "ssh",
+          instance?.id, expectedSetupRef, instance?.revision);
       } catch (reason) {
         if (mounted.current) setAttempt(n => n + 1);
         throw reason;
@@ -325,7 +336,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
       {notice}
       <div className="agent-setup-actions">{later}
         {windows ? <Button type="button" variant="ghost" disabled={busy} onClick={() => {
-          setError(""); setStage("choose"); if (!confirmed.length && !discovery && !reading) void loadInstances(false);
+          setError(""); setStage("choose"); if ((error || !confirmed.length && !discovery) && !reading) void loadInstances(false);
         }}><ArrowLeft size={15}/>Instances</Button> : onBack && <Button type="button" variant="ghost" disabled={busy} onClick={changeServer}>Change server</Button>}
         <Button type="submit" loading={busy} disabled={invalid || scope.loading || !!scope.error}><Link2 size={15}/>{selection === "new" ? "Create & link" : "Link project"}</Button>
       </div>

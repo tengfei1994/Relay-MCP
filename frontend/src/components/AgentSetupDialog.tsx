@@ -198,7 +198,8 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
       const next: SetupTarget = {
         // A replacement connection needs fresh confirmation before using a saved instance.
         stage: scan ? "scan" : resume?.instanceId ? "choose" : "link",
-        instanceId: resume?.instanceId, projectId: project?.id ?? resume?.projectId, environment: resume?.environment,
+        instanceId: resume?.instanceId, instanceRevision: resume?.instanceRevision, reviewRequired: resume?.reviewRequired,
+        projectId: project?.id ?? resume?.projectId, environment: resume?.environment,
       };
       setTarget(next);
       if (user) saveSetup(user.id, { ...result.server, setupRef: result.setupRef }, next);

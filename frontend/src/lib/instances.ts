@@ -21,6 +21,7 @@ type DatabaseProbe = {
 
 export type InstanceRecord = {
   id: number;
+  revision?: string;
   serverId: number;
   name: string;
   version?: string;
@@ -135,7 +136,8 @@ function candidateFrom(value: unknown): CandidateRecord | null {
 export function instanceFrom(value: unknown): InstanceRecord | null {
   if (typeof value !== "object" || value === null || typeof field(value, "id") !== "number" || typeof field(value, "serverId") !== "number") return null;
   const details = candidateFrom(value);
-  return details ? { ...details, id: field(value, "id") as number, serverId: field(value, "serverId") as number } : null;
+  return details ? { ...details, id: field(value, "id") as number, serverId: field(value, "serverId") as number,
+    revision: optionalString(field(value, "revision")) } : null;
 }
 
 export function instancesFrom(value: unknown): InstanceRecord[] {

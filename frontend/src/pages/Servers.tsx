@@ -293,10 +293,10 @@ export default function ServersPage() {
         failure = result && typeof result === "object" && "error" in result && typeof result.error === "string"
           ? result.error : "SSH test failed.";
       }
-      setServers((items) => items.map((item) => item.id === id ? { ...item, status: failure ? "failed" : "connected" } : item));
     } catch (reason) { failure = messageFrom(reason); }
     finally {
       testLocks.current.delete(id);
+      setServerAttempt(attempt => attempt + 1);
       setSshTests((tests) => ({ ...tests, [id]: { pending: false, at: new Date().toISOString(), error: failure } }));
     }
   };
@@ -416,7 +416,7 @@ export default function ServersPage() {
                   <Button size="sm" variant="ghost" disabled={!ready} onClick={() => setup(s, { stage: "scan" })}><ScanLine size={16}/>Scan instances</Button>
                 </div>
                 <ServerInstances key={revision} serverId={s.id} onChange={refresh}
-                  onLink={instance => setup(s, { stage: "link", instanceId: instance.id })}/>
+                  onLink={instance => setup(s, { stage: "link", instanceId: instance.id, instanceRevision: instance.revision })}/>
               </>}
               <div className="setup-between"><h3>Linked projects</h3>
                 <Button variant="ghost" size="sm" onClick={() => setup(s, { stage: s.instanceCount ? "link" : "choose" })}>

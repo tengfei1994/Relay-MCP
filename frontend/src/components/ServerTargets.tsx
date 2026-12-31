@@ -285,6 +285,14 @@ export function ServerTargets({ server, start, project, writeSetup, onClose, onB
       if (!imported || imported.serverId !== server.id) throw new Error("Could not confirm the imported instance. Refresh the list.");
       setConfirmed(items => [...items, imported]);
       pick(imported);
+      if (user && scanSnapshot(user.id, server) !== knownScan.current) {
+        // The newer scan may have finished before this import was visible to it.
+        const pending = scanReview(user.id, server);
+        rememberScan(pending === "all" ? pending : [...new Set([...pending, imported.id])]);
+        setDiscovery(undefined);
+        setError("Another scan ran during import. Verify this installation before linking.");
+        return;
+      }
       if (savedInstanceWarning(imported, discovery) && !acknowledged) return;
       continueWith(imported);
     });

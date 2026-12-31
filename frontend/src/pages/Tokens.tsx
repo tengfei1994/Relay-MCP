@@ -218,7 +218,7 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
     }
   };
   const suggested = suggestedTokenEnvironment(formServers, form);
-  const environment = form.environment?.trim() || suggested;
+  const environment = (form.environment ?? suggested).trim();
   const hasProjectScope = form.allowAllProjects || form.projectIds.length > 0;
   const tokenDirty = showCreate && JSON.stringify(form) !== tokenInitialRef.current;
 
@@ -271,6 +271,7 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
           <Field label="Environment" hint={!suggested ? "The linked name exceeds 50 characters. Shorten it in Projects or enter a different environment." : undefined}>
             <Input value={form.environment ?? suggested} placeholder={suggested} onChange={(event) => setForm((current) => ({ ...current, environment: event.target.value }))} />
           </Field>
+          {!environment && form.environment !== null && <p role="alert" className="text-sm text-coral">Enter an environment.</p>}
           {environment.length > 50 && <p role="alert" className="text-sm text-coral">Use at most 50 characters for the environment.</p>}
           <label className={`flex min-h-10 items-center gap-2 text-sm sm:col-span-2 ${form.permission === "read_only" ? "text-muted" : "text-fg"}`}><input type="checkbox" disabled={form.permission === "read_only" || (!form.allowAllProjects && form.projectIds.length === 0)} checked={form.permission === "read_write" && form.canCreateProjects && (form.allowAllProjects || form.projectIds.length > 0)} onChange={(event) => setForm((current) => ({ ...current, canCreateProjects: event.target.checked }))} /> Allow this client to create projects and project directories{form.permission === "read_only" ? " (requires read-write permission)" : ""}</label>
           <section className="rounded-field border border-line bg-[var(--bg-0)] p-3 text-sm sm:col-span-2" aria-label="Permission summary">

@@ -54,10 +54,25 @@ export function saveSetup(actor: number, server: Device, target?: SetupTarget) {
     if (!target) localStorage.removeItem(setupKey(actor, server.id));
     else localStorage.setItem(setupKey(actor, server.id), JSON.stringify({
       owner: server.userId, ref: server.setupRef, stage: target.stage,
+      generation: crypto.getRandomValues(new Uint32Array(4)).join("-"),
       projectId: target.projectId, instanceId: target.instanceId, environment: target.environment,
       instanceRevision: target.instanceRevision, reviewRequired: target.reviewRequired || undefined,
     }));
   } catch { /* Storage may be disabled. The current dialog still works. */ }
+}
+
+// An older dialog must not replace or delete progress another tab has taken over.
+export function setupWriter(actor: number, server: Device) {
+  const snapshot = () => {
+    try { return localStorage.getItem(setupKey(actor, server.id)); }
+    catch { return null; }
+  };
+  let owned = snapshot();
+  return (target?: SetupTarget) => {
+    if (snapshot() !== owned) return;
+    saveSetup(actor, server, target);
+    owned = snapshot();
+  };
 }
 
 export function readSetup(actor: number, server: Device): SetupTarget | undefined {

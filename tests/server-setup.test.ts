@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { instanceFrom } from "../frontend/src/lib/instances.js";
-import { checkConnection, choicesForServer, linkedEnvironments, readSetup, recordScanReview, requiresReview, savedInstanceWarning, saveSetup, scanReview, scanSnapshot, setupEntry, suggestedTokenEnvironment } from "../frontend/src/lib/server-setup.js";
+import { checkConnection, choicesForServer, linkedEnvironments, readSetup, recordScanReview, requiresReview, savedInstanceWarning, saveSetup, scanReview, scanSnapshot, setupEntry, setupWriter, suggestedTokenEnvironment } from "../frontend/src/lib/server-setup.js";
 
 const candidate = {
   name: "SM_TEST", rootPath: "D:/test", runtimeKind: "dotnet", exePath: "D:/test/bin", formsPath: "D:/test/forms",
@@ -124,6 +124,15 @@ test("setup checkpoints remember IDs but neither credentials nor discovery data"
     assert.notEqual(scanSnapshot(20, device), clean);
     recordScanReview(20, device, null);
     assert.equal(scanSnapshot(20, device), null);
+    const firstTab = setupWriter(20, device);
+    firstTab(progress);
+    const otherTab = setupWriter(20, device);
+    otherTab({ ...progress, projectId: 9 });
+    firstTab(progress);
+    firstTab();
+    assert.equal(readSetup(20, device)?.projectId, 9);
+    otherTab();
+    assert.equal(readSetup(20, device), undefined);
   } finally {
     if (original) Object.defineProperty(globalThis, "localStorage", original);
     else Reflect.deleteProperty(globalThis, "localStorage");

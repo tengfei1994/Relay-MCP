@@ -5,7 +5,7 @@ import { api, type RelayServerSummary } from "../api/client";
 import { useAuth } from "../App";
 import { useProjectScope, type Project } from "../context/ProjectScope";
 import { candidatesFrom, errorMessage, instanceFrom, instancesFrom, runtimeLabel, type CandidateRecord, type InstanceRecord } from "../lib/instances";
-import { checkConnection, choicesForServer, databaseLabel, installationSettings, linkedEnvironments, readSetup, recordScanReview, requiresReview, savedInstanceWarning, saveSetup, scanReview, scanSnapshot, type SetupTarget } from "../lib/server-setup";
+import { checkConnection, choicesForServer, databaseLabel, installationSettings, linkedEnvironments, readSetup, recordScanReview, requiresReview, savedInstanceWarning, scanReview, scanSnapshot, setupWriter, type SetupTarget } from "../lib/server-setup";
 import { Button, Dialog, Field, Input, Select, StatusPill } from "./ui";
 import { ServerGraphic, SetupProgress } from "./SetupProgress";
 
@@ -31,6 +31,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   const navigate = useNavigate();
   const { user } = useAuth();
   const [priorSetup] = useState(() => user ? readSetup(user.id, server) : undefined);
+  const [writeSetup] = useState(() => user ? setupWriter(user.id, server) : undefined);
   const [pendingChecks, setPendingChecks] = useState(() => user ? scanReview(user.id, server) : []);
   const knownScan = useRef(user ? scanSnapshot(user.id, server) : null);
   const pendingReview = (item: InstanceRecord) => item.importedRef !== server.setupRef ||
@@ -102,7 +103,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
 
   function changeServer() {
     // Restore the previous project selection, keeping any new findings for this server.
-    if (user) saveSetup(user.id, server, reviewRequired
+    writeSetup?.(reviewRequired
       ? { stage: "choose", ...priorSetup, reviewRequired: true }
       : priorSetup);
     onBack?.();
@@ -141,9 +142,18 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
       if (!mounted.current) return;
       if (response.serverId !== server.id) throw new Error("The scan returned a different server.");
       const found = candidatesFrom(response);
+      // Compare with the current saved list, including imports made during discovery.
+      const current = instancesFrom(await api.listInstances(server.id)).filter(item => item.serverId === server.id);
+      if (!mounted.current) return;
+      const latest = preferred && current.find(item => item.id === preferred.id);
+      if (preferred && !latest) {
+        missing = true;
+        setMissingId(preferred.id);
+      }
+      setConfirmed(current);
       setDiscovery(found);
-      const options = choicesForServer(existing, found);
-      pick(missing ? undefined : preferred ?? options.find(item => !saved(item) && !requiresReview(item)) ?? options[0]);
+      const options = choicesForServer(current, found);
+      pick(missing ? undefined : latest ?? options.find(item => !saved(item) && !requiresReview(item)) ?? options[0]);
     } catch (reason) {
       if (mounted.current) { setScanError(errorMessage(reason)); pick(missing ? undefined : preferred ?? existing[0]); }
     } finally {
@@ -188,7 +198,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   useEffect(() => {
     mounted.current = true;
     // Finish later is available before the first instance request completes.
-    if (user && initialPending.current) saveSetup(user.id, server, { ...start, projectId: project?.id ?? start.projectId });
+    if (initialPending.current) writeSetup?.({ ...start, projectId: project?.id ?? start.projectId });
     // Schedule once, including under React StrictMode. A status refresh must never start another scan.
     const timer = windows && stage === "choose" ? window.setTimeout(() => void loadInstances(true), 0) : undefined;
     return () => { mounted.current = false; window.clearTimeout(timer); };
@@ -204,7 +214,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   useEffect(() => {
     if (!user || reading || (stage === "choose" && listError) || stage === "done" || result) return;
     const savedChoice = stage === "link" ? instance : selected && saved(selected) ? selected : undefined;
-    saveSetup(user.id, server, {
+    writeSetup?.({
       stage: stage === "choose" && !root.trim() && (scanning || discovery && selected && (!saved(selected) || review)) ? "scan" : stage,
       projectId: selection,
       instanceId: savedChoice?.id ?? missingId, instanceRevision: savedChoice?.revision,
@@ -292,7 +302,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
         if (mounted.current) setAttempt(n => n + 1);
         throw reason;
       }
-      if (user) saveSetup(user.id, server);
+      writeSetup?.();
       if (mounted.current) { setResult(target); setStage("done"); }
     });
   }

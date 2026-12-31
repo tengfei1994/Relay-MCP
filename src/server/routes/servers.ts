@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { eq, and, ne, sql, gt, desc } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { agentPairings, agentTokens, servers } from "../db/schema.js";
+import { agentPairings, agentTokens, limsInstances, projects, projectServers, servers } from "../db/schema.js";
 import { z } from "zod";
 import { execFile } from "child_process";
 import { promisify } from "util";
@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync } from "fs";
 import { join } from "path";
 import { agentHeartbeatIsFresh, getAgentStore } from "../../shared/agent-store.js";
 import { NodeSSH } from "node-ssh";
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { quotePosix, quotePowerShell } from "../../shared/shell-utils.js";
 import { resolveWorkspacePath } from "../../shared/workspace-path.js";
 import "dotenv/config";
@@ -79,19 +79,76 @@ function agentIdInUse(userId: number, id: string, except?: number) {
 }
 
 function agentStatus(server: typeof servers.$inferSelect, now: number) {
+  if ((server.connectionMode ?? "ssh") === "ssh") {
+    const endpoint = [server.id, server.userId, server.host, server.port ?? 22, server.sshUser, server.publicKey];
+    return { connectionMode: "ssh", port: server.port ?? 22,
+      setupRef: "ssh-" + createHash("sha256").update(JSON.stringify(endpoint)).digest("hex") };
+  }
   if (server.connectionMode !== "agent" || !server.agentId) return {};
   const state = getAgentStore().getAgentState(server.userId, server.agentId);
   const lastSeenAt = state?.lastSeenAt ?? null;
   const heartbeat = !lastSeenAt ? "never_seen" : agentHeartbeatIsFresh(lastSeenAt, now) ? "online" : "offline";
   const pairing = db.select({ expiresAt: agentPairings.expiresAt, ref: agentPairings.setupRef }).from(agentPairings)
     .where(and(eq(agentPairings.serverId, server.id), gt(agentPairings.expiresAt, now))).get();
-  const keys = db.select({ pending: agentTokens.setupPending, ref: agentTokens.setupRef }).from(agentTokens)
+  const keys = db.select({ id: agentTokens.id, pending: agentTokens.setupPending, ref: agentTokens.setupRef }).from(agentTokens)
     .where(and(eq(agentTokens.serverId, server.id), eq(agentTokens.agentId, server.agentId), eq(agentTokens.active, true)))
     .orderBy(desc(agentTokens.id)).all();
   const setupState = pairing ? "approved" : keys.some(key => key.pending) ? "waiting" :
     !keys.length ? "unpaired" : heartbeat === "never_seen" ? "waiting" : heartbeat;
+  // Pending replacements keep their approval reference until their first heartbeat
+  // retires older keys. An active set with multiple credentials has its own identity.
+  const setupRef = pairing?.ref ?? keys.find(key => key.pending)?.ref ?? (keys.length === 1 ? keys[0].ref : null) ?? (keys.length
+    ? "legacy-" + createHash("sha256").update(JSON.stringify([server.id, server.agentId, keys.map(key => key.id)])).digest("hex")
+    : undefined);
   return { heartbeat, lastSeenAt, machine: state?.machine, setupState, pairingExpiresAt: pairing?.expiresAt,
-    hasCredentials: keys.length > 0, setupRef: pairing?.ref ?? keys.find(key => key.ref)?.ref };
+    hasCredentials: keys.length > 0, setupRef };
+}
+
+export const setupChanged = "Server connection changed or is offline. Reopen setup to confirm the target.";
+
+// SSH operations outlive the initial lookup. Never apply their result to a replacement host.
+function recordSshResult(server: typeof servers.$inferSelect, result: { status?: "connected" | "failed"; os?: string }) {
+  return db.update(servers).set(result).where(and(
+    eq(servers.id, server.id), eq(servers.userId, server.userId),
+    sql`coalesce(${servers.connectionMode}, 'ssh') = 'ssh'`,
+    eq(servers.host, server.host), sql`coalesce(${servers.port}, 22) = ${server.port ?? 22}`,
+    eq(servers.sshUser, server.sshUser), eq(servers.publicKey, server.publicKey),
+    eq(servers.privateKeyPath, server.privateKeyPath),
+  )).run().changes === 1;
+}
+
+// Older API clients do not provide this precondition. The setup wizard always does.
+export function matchesSetup(server: typeof servers.$inferSelect, expected: string | undefined, requireReady = true) {
+  if (expected === undefined) return true;
+  const state = agentStatus(server, Date.now());
+  if (!expected || state.setupRef !== expected) return false;
+  if (!requireReady) return true;
+  return (server.connectionMode ?? "ssh") === "ssh" ? server.status === "connected" : state.setupState === "online";
+}
+
+// Load the console summary in two batched queries, independent of the server count.
+function serverOverview(ownerId: number | undefined) {
+  const scope = ownerId === undefined ? undefined : eq(servers.userId, ownerId);
+  const counts = db.select({ id: servers.id, count: sql<number>`count(*)` })
+    .from(servers).innerJoin(limsInstances, and(eq(limsInstances.serverId, servers.id), eq(limsInstances.userId, servers.userId)))
+    .where(scope).groupBy(servers.id).all();
+  const rows = db.select({
+    serverId: servers.id, projectId: projects.id, projectName: projects.name,
+    environment: projectServers.environment, instanceName: limsInstances.name,
+  }).from(servers)
+    .innerJoin(projectServers, eq(servers.id, projectServers.serverId))
+    .innerJoin(projects, and(eq(projects.id, projectServers.projectId), eq(projects.userId, servers.userId)))
+    .leftJoin(limsInstances, and(eq(limsInstances.id, projectServers.limsInstanceId),
+      eq(limsInstances.serverId, servers.id), eq(limsInstances.userId, servers.userId)))
+    .where(scope).all();
+  const links = new Map<number, typeof rows>();
+  for (const row of rows) {
+    const group = links.get(row.serverId) ?? [];
+    group.push(row);
+    links.set(row.serverId, group);
+  }
+  const instances = new Map(counts.map(row => [row.id, row.count]));
+  return (id: number) => ({ instanceCount: instances.get(id) ?? 0, links: links.get(id) ?? [] });
 }
 
 export async function serverRoutes(app: FastifyInstance) {
@@ -107,9 +164,11 @@ export async function serverRoutes(app: FastifyInstance) {
         .all();
       // Don't expose private key path
       const now = Date.now();
+      const overview = (req.query as { overview?: string }).overview === "1"
+        ? serverOverview(req.user.isAdmin ? undefined : req.user.id) : undefined;
       const sanitized = result.map(row => {
         const { privateKeyPath: _path, ...server } = row;
-        return { ...server, ...agentStatus(row, now) };
+        return { ...server, ...agentStatus(row, now), ...overview?.(row.id) };
       });
       return reply.header("Cache-Control", "no-store").send({ servers: sanitized });
     }
@@ -172,7 +231,7 @@ export async function serverRoutes(app: FastifyInstance) {
         .get();
 
       return reply.status(201).send({
-        server: { ...result, privateKeyPath: undefined },
+        server: { ...result, privateKeyPath: undefined, ...agentStatus(result, Date.now()) },
         publicKey,
         instructions: connectionMode === "ssh"
           ? `Add this public key to ${sshUser}@${host}:~/.ssh/authorized_keys, then call /api/servers/${result.id}/test`
@@ -272,6 +331,10 @@ export async function serverRoutes(app: FastifyInstance) {
         .where(req.user.isAdmin ? eq(servers.id, Number(id)) : and(eq(servers.id, Number(id)), eq(servers.userId, req.user.id)))
         .get();
       if (!server) return reply.status(404).send({ error: "Not found" });
+      const body = z.object({ expectedSetupRef: z.string().optional() }).safeParse(req.body ?? {});
+      if (!body.success || !matchesSetup(server, body.data.expectedSetupRef, false)) {
+        return reply.status(409).send({ error: setupChanged });
+      }
       if ((server.connectionMode ?? "ssh") === "agent") {
         return reply.send({ ok: true, output: "Agent server saved. Use Relay Agent Client heartbeat to verify runtime connectivity." });
       }
@@ -289,17 +352,13 @@ export async function serverRoutes(app: FastifyInstance) {
         const detectedOs = await detectTargetOs(ssh);
         ssh.dispose();
 
-        db.update(servers)
-          .set({ status: "connected", os: detectedOs })
-          .where(eq(servers.id, server.id))
-          .run();
+        if (!recordSshResult(server, { status: "connected", os: detectedOs })) {
+          return reply.status(409).send({ error: setupChanged });
+        }
 
         return reply.send({ ok: true, output: result.stdout });
       } catch (err: any) {
-        db.update(servers)
-          .set({ status: "failed" })
-          .where(eq(servers.id, server.id))
-          .run();
+        if (!recordSshResult(server, { status: "failed" })) return reply.status(409).send({ error: setupChanged });
         return reply.status(502).send({ ok: false, error: err.message });
       }
     }
@@ -311,7 +370,7 @@ export async function serverRoutes(app: FastifyInstance) {
     { onRequest: [app.authenticate] },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const { password } = req.body as { password?: string };
+      const { password, expectedSetupRef } = (req.body ?? {}) as { password?: string; expectedSetupRef?: string };
       if (!password) return reply.status(400).send({ error: "Password required for initial key push" });
 
       const server = db
@@ -323,6 +382,7 @@ export async function serverRoutes(app: FastifyInstance) {
       if ((server.connectionMode ?? "ssh") === "agent") {
         return reply.status(400).send({ error: "SSH key setup is not used for Agent connection mode" });
       }
+      if (!matchesSetup(server, expectedSetupRef, false)) return reply.status(409).send({ error: setupChanged });
 
       const ssh = new NodeSSH();
       try {
@@ -340,7 +400,7 @@ export async function serverRoutes(app: FastifyInstance) {
         if (!result.stdout.includes("KEY_ADDED")) {
           throw new Error(result.stderr || "Failed to install public key");
         }
-        db.update(servers).set({ os: detectedOs }).where(eq(servers.id, server.id)).run();
+        if (!recordSshResult(server, { os: detectedOs })) return reply.status(409).send({ error: setupChanged });
 
         return reply.send({ ok: true, message: "Public key added. Run /test to verify." });
       } catch (err: any) {
@@ -355,7 +415,7 @@ export async function serverRoutes(app: FastifyInstance) {
     { onRequest: [app.authenticate] },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const { password } = req.body as { password?: string };
+      const { password, expectedSetupRef } = (req.body ?? {}) as { password?: string; expectedSetupRef?: string };
       if (!password) return reply.status(400).send({ error: "Password required" });
 
       const server = db
@@ -367,6 +427,7 @@ export async function serverRoutes(app: FastifyInstance) {
       if ((server.connectionMode ?? "ssh") === "agent") {
         return reply.status(400).send({ error: "SSH setup is not used for Agent connection mode" });
       }
+      if (!matchesSetup(server, expectedSetupRef, false)) return reply.status(409).send({ error: setupChanged });
 
       reply.raw.writeHead(200, {
         "Content-Type": "text/event-stream",
@@ -419,14 +480,15 @@ export async function serverRoutes(app: FastifyInstance) {
         ssh2.dispose();
 
         if (r2.stdout.includes("SSH_OK")) {
-          db.update(servers).set({ status: "connected", os: detectedOs }).where(eq(servers.id, server.id)).run();
-          send("success", "Setup complete — server is now connected!");
+          if (recordSshResult(server, { status: "connected", os: detectedOs })) {
+            send("success", "Setup complete — server is now connected!");
+          } else send("error", setupChanged);
         } else {
           throw new Error("Key auth test failed");
         }
       } catch (err: any) {
-        db.update(servers).set({ status: "failed" }).where(eq(servers.id, server.id)).run();
-        send("error", `Setup failed: ${err.message}`);
+        const applied = recordSshResult(server, { status: "failed" });
+        send("error", applied ? `Setup failed: ${err.message}` : setupChanged);
       }
 
       reply.raw.end();

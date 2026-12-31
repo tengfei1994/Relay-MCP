@@ -84,10 +84,12 @@ test("Knowledge frame keeps the shared content rail", () => {
   assert.doesNotMatch(shellCss, /shell-footer/);
 });
 
-test("Workspace Activity and Jobs have distinct console entries", () => {
+test("Activity and Servers each have one entry and preserve legacy links", () => {
   const app = read("App.tsx");
   assert.match(app, /<Route path="activity" element=\{<ActivityPage \/>\} \/>/);
-  assert.match(app, /<Route path="jobs" element=\{<JobsPage \/>\} \/>/);
+  assert.match(app, /<LegacyConsoleRoute page="jobs"/);
+  assert.match(app, /<LegacyConsoleRoute page="instances"/);
   assert.deepEqual(primaryNavigation.filter((item) => item.label === "Activity").map((item) => item.path), ["/activity"]);
-  assert.deepEqual(primaryNavigation.filter((item) => item.label === "Jobs").map((item) => item.path), ["/jobs"]);
+  assert.deepEqual(primaryNavigation.filter(item => item.label === "Servers").map(item => item.path), ["/servers"]);
+  assert.ok(!primaryNavigation.some(item => item.path === "/jobs" || item.path === "/instances"));
 });

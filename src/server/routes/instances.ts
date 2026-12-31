@@ -1,10 +1,12 @@
 import type { FastifyInstance } from "fastify";
+import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { discoverSampleManagerInstances } from "../../shared/samplemanager-discovery.js";
 import { db } from "../db/index.js";
 import { limsInstances, servers } from "../db/schema.js";
 import { createManagedServerRunner } from "../remote-runner-factory.js";
+import { matchesSetup, setupChanged } from "./servers.js";
 
 const nullableText = z.string().nullish().transform((value) => value ?? "");
 const arrayOf = <T extends z.ZodTypeAny>(item: T) =>
@@ -90,9 +92,14 @@ const InstanceInputSchema = z.object({
   status: z.enum(["ready", "needs-review", "unavailable"]).optional(),
 });
 
+export function instanceRevision(row: typeof limsInstances.$inferSelect) {
+  return createHash("sha256").update(JSON.stringify(row, Object.keys(row).sort())).digest("hex");
+}
+
 function mapInstance(row: typeof limsInstances.$inferSelect) {
   return {
     id: row.id,
+    revision: instanceRevision(row),
     userId: row.userId,
     serverId: row.serverId,
     name: row.name,
@@ -119,7 +126,7 @@ function mapInstance(row: typeof limsInstances.$inferSelect) {
   };
 }
 
-function valuesForInstance(userId: number, serverId: number, data: z.infer<typeof InstanceInputSchema>) {
+function valuesForInstance(userId: number, serverId: number, data: z.infer<typeof InstanceInputSchema>, importedRef?: string) {
   const now = new Date().toISOString();
   return {
     userId,
@@ -141,6 +148,7 @@ function valuesForInstance(userId: number, serverId: number, data: z.infer<typeo
     servicesJson: JSON.stringify(data.services),
     buildProfileJson: JSON.stringify(data.buildProfile),
     discoveryJson: JSON.stringify({
+      importedRef,
       confidence: data.confidence,
       warnings: data.warnings ?? [],
       databaseProbe: data.databaseProbe,
@@ -164,11 +172,12 @@ export async function instanceRoutes(app: FastifyInstance) {
 
   app.post("/api/servers/:serverId/instances/discover", { onRequest: [app.authenticate] }, async (req, reply) => {
     const { serverId } = req.params as { serverId: string };
-    const body = z.object({ rootHints: z.array(z.string()).max(20).optional() }).safeParse(req.body ?? {});
+    const body = z.object({ rootHints: z.array(z.string()).max(20).optional(), expectedSetupRef: z.string().optional() }).safeParse(req.body ?? {});
     if (!body.success) return reply.status(400).send({ error: "Invalid discovery options" });
     const server = db.select().from(servers)
       .where(req.user.isAdmin ? eq(servers.id, Number(serverId)) : and(eq(servers.id, Number(serverId)), eq(servers.userId, req.user.id))).get();
     if (!server) return reply.status(404).send({ error: "Server not found" });
+    if (!matchesSetup(server, body.data.expectedSetupRef)) return reply.status(409).send({ error: setupChanged });
     if (server.os !== "windows") return reply.status(400).send({ error: "SampleManager discovery requires a Windows server" });
     try {
       const runner = createManagedServerRunner(server);
@@ -188,7 +197,7 @@ export async function instanceRoutes(app: FastifyInstance) {
 
   app.post("/api/servers/:serverId/instances", { onRequest: [app.authenticate] }, async (req, reply) => {
     const { serverId } = req.params as { serverId: string };
-    const body = InstanceInputSchema.safeParse(req.body);
+    const body = InstanceInputSchema.extend({ expectedSetupRef: z.string().optional() }).safeParse(req.body);
     if (!body.success) {
       const summary = body.error.issues
         .map((issue) => `${issue.path.join(".") || "instance"}: ${issue.message}`)
@@ -198,9 +207,24 @@ export async function instanceRoutes(app: FastifyInstance) {
     const server = db.select().from(servers)
       .where(req.user.isAdmin ? eq(servers.id, Number(serverId)) : and(eq(servers.id, Number(serverId)), eq(servers.userId, req.user.id))).get();
     if (!server) return reply.status(404).send({ error: "Server not found" });
+    if (!matchesSetup(server, body.data.expectedSetupRef)) return reply.status(409).send({ error: setupChanged });
+    const name = body.data.name.trim();
+    // This reference was checked against the live connection above. Older imports
+    // without provenance must be confirmed before reusing their saved settings.
+    const values = valuesForInstance(server.userId, server.id, body.data, body.data.expectedSetupRef);
+    if ((req.query as { createOnly?: string }).createOnly === "1") {
+      if (server.os !== "windows") return reply.status(409).send({ error: "SampleManager import requires a Windows server." });
+      const inserted = db.transaction(tx => {
+        const names = tx.select({ name: limsInstances.name }).from(limsInstances)
+          .where(eq(limsInstances.serverId, server.id)).all();
+        if (names.some(row => row.name.trim().toLowerCase() === name.toLowerCase())) return;
+        return tx.insert(limsInstances).values(values).returning().get();
+      }, { behavior: "immediate" });
+      if (inserted) return reply.status(201).send({ instance: mapInstance(inserted) });
+      return reply.status(409).send({ error: "This instance has already been imported. Refresh the list to use it." });
+    }
     const existing = db.select().from(limsInstances)
-      .where(and(eq(limsInstances.serverId, server.id), eq(limsInstances.name, body.data.name.trim()))).get();
-    const values = valuesForInstance(server.userId, server.id, body.data);
+      .where(and(eq(limsInstances.serverId, server.id), eq(limsInstances.name, name))).get();
     const row = existing
       ? db.update(limsInstances).set(values).where(eq(limsInstances.id, existing.id)).returning().get()
       : db.insert(limsInstances).values(values).returning().get();
@@ -219,8 +243,12 @@ export async function instanceRoutes(app: FastifyInstance) {
     const existing = db.select().from(limsInstances)
       .where(req.user.isAdmin ? eq(limsInstances.id, Number(id)) : and(eq(limsInstances.id, Number(id)), eq(limsInstances.userId, req.user.id))).get();
     if (!existing) return reply.status(404).send({ error: "Instance not found" });
+    // Manual edits cannot attest that a previous discovery verified the new settings.
     const row = db.update(limsInstances)
-      .set(valuesForInstance(existing.userId, existing.serverId, body.data))
+      .set(valuesForInstance(existing.userId, existing.serverId, {
+        ...body.data, confidence: undefined, warnings: undefined, databaseProbe: undefined,
+        status: body.data.status === "unavailable" ? "unavailable" : "needs-review",
+      }))
       .where(eq(limsInstances.id, existing.id)).returning().get();
     return reply.send({ instance: mapInstance(row) });
   });

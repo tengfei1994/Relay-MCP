@@ -61,23 +61,31 @@ Existing configured agents can keep their current credentials.
    Run it as administrator. In **Connection**, enter the trusted Relay base
    URL, such as `https://relay.example.com`, and select **Get pairing code**.
 2. Keep the client open. In your signed-in Relay console, select
-   **Agents & servers → Pair agent** or **Projects → Link server → Pair agent**.
-   Enter the eight-character code within ten minutes. Anyone who pairs the
-   machine can run jobs under the service identity, so keep the code private.
+   **Servers → Add server** or **Projects → Servers → Link server → Add server**.
+   Enter the eight-character code within ten minutes and select **Review server**.
+   Anyone who pairs the machine can run jobs under the service identity,
+   so keep the code private.
 3. Verify the computer name. Choose a new server or a matching existing
-   record. Select **Approve & connect**. The client collects its credential
+   record. Select **Approve & scan**. To skip discovery, clear the scan
+   checkbox and select **Approve & connect**. The client collects its credential
    once, protects it using Windows DPAPI, and installs or starts the service.
    A running service reads the new configuration on its next polling cycle.
-4. Wait for the first heartbeat. Select **Link to project** to set the
-   environment, or **Continue to project** if you started from a project.
+4. After the first heartbeat, Relay starts the optional read-only scan.
+   Check the detected paths and database before selecting **Import & continue**.
+   Choose **Use instance** for an existing instance or **Skip instance** to
+   link only the server.
+5. Select or create a project. If you started from a project, Relay selects
+   it for you. Confirm the environment (the default is `test`) and optional
+   remote path, then select **Link project** or **Create & link**.
 
-**Finish later** preserves the server. **Continue setup** checks for a heartbeat.
+Select **Finish later** to pause. In the same browser and account, open
+**Servers → Continue setup** to resume. Relay checks the connection again.
 If the code expired, get another one on Windows and pair the same record.
 For credential rotation, use **Manage connection → Replace credentials**.
 This cancels any pending setup. Previously working keys retire only after
 the replacement sends its first valid heartbeat.
 
-For older clients, select **Manual setup** under **Pair agent**. Relay shows
+For older clients, select **Servers → Add server → Manual setup**. Relay shows
 the base URL, Agent ID and token once. Transfer them securely to the client's
 manual connection settings, save, install the service and start it.
 Downloaded connection details contain the secret in plain text.

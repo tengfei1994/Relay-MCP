@@ -70,9 +70,8 @@ export default function WorkspaceOverview() {
         {health === "offline" ? "Relay could not be reached. Check your connection." : "Relay reported an issue. Some operations may fail."} Status is checked automatically.
       </p>}
       <nav className="workspace-home-links" aria-label="Workspace actions">
-        <Link to="/jobs">View jobs <ArrowRight size={15} aria-hidden="true" /></Link>
         <Link to="/activity">View activity <ArrowRight size={15} aria-hidden="true" /></Link>
-        <Link to="/servers">Manage agents &amp; servers <ArrowRight size={15} aria-hidden="true" /></Link>
+        <Link to="/servers">Manage servers <ArrowRight size={15} aria-hidden="true" /></Link>
         <Link to={user?.isAdmin ? "/admin?view=tokens" : "/tokens"}>Manage tokens <ArrowRight size={15} aria-hidden="true" /></Link>
       </nav>
       <section className="workspace-home-files" aria-labelledby="workspace-files-title">

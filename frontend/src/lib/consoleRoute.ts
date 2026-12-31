@@ -8,12 +8,15 @@ export function returnPath(from: unknown, fallback: string) {
   return url.pathname + url.search + url.hash;
 }
 
-// Older Activity links opened Jobs directly, including links with only list filters.
-export function legacyActivityJobs(search: string): string | undefined {
+export function activityView(search: string) {
   const params = new URLSearchParams(search);
   const view = params.get("view");
-  const filtered = !view && ["q", "status", "sort"].some(key => params.has(key));
-  if (view !== "jobs" && !params.has("job") && !filtered) return undefined;
-  params.delete("view");
-  return params.size ? "/jobs?" + params.toString() : "/jobs";
+  return !params.has("job") && (view === "history" || view === "sessions") ? "sessions" : "jobs";
+}
+
+export function legacyConsolePath(path: "jobs" | "instances", search: string, hash: string) {
+  const query = new URLSearchParams(search);
+  if (path === "jobs") query.delete("view");
+  else query.set("expand", query.get("serverId") || "windows");
+  return (path === "jobs" ? "/activity" : "/servers") + (query.size ? "?" + query : "") + hash;
 }

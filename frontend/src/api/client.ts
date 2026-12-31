@@ -54,7 +54,15 @@ export interface RelayJobLog {
 const BASE = "/api";
 
 export type AgentSetupState = "unpaired" | "approved" | "waiting" | "online" | "offline";
+export type ServerLinkSummary = { projectId: number; projectName: string; environment: string | null; instanceName: string | null };
 export interface RelayServerSummary {
+  status?: string;
+  os?: string;
+  host?: string;
+  port?: number;
+  sshUser?: string;
+  instanceCount?: number;
+  links?: ServerLinkSummary[];
   id: number;
   userId: number;
   name: string;
@@ -400,16 +408,16 @@ export const api = {
   // Project-Server links
   listProjectServers: (projectId: number) =>
     request<{ servers: unknown[] }>("GET", `/projects/${projectId}/servers`),
-  linkServer: (projectId: number, serverId: number, remotePath: string, environment = "production", connectionMode?: "ssh" | "agent", limsInstanceId?: number) =>
-    request<{ link: unknown }>("POST", `/projects/${projectId}/servers`, { serverId, remotePath, environment, connectionMode, limsInstanceId }),
+  linkServer: (projectId: number, serverId: number, remotePath: string, environment: string, connectionMode: "ssh" | "agent", limsInstanceId: number | undefined, expectedSetupRef: string, expectedInstanceRevision?: string) =>
+    request<{ link: unknown }>("POST", `/projects/${projectId}/servers`, { serverId, remotePath, environment, connectionMode, limsInstanceId, expectedSetupRef, expectedInstanceRevision }),
   updateProjectServer: (projectId: number, linkId: number, data: { remotePath?: string; environment?: string; connectionMode?: "ssh" | "agent"; limsInstanceId?: number | null }) =>
     request<{ link: unknown }>("PUT", `/projects/${projectId}/servers/${linkId}`, data),
   unlinkServer: (projectId: number, linkId: number) =>
     request<{ ok: boolean }>("DELETE", `/projects/${projectId}/servers/${linkId}`),
 
   // Servers
-  listServers: () =>
-    request<{ servers: RelayServerSummary[] }>("GET", "/servers"),
+  listServers: (overview = false) =>
+    request<{ servers: RelayServerSummary[] }>("GET", overview ? "/servers?overview=1" : "/servers"),
   getServer: (id: number, signal?: AbortSignal) =>
     request<{ server: RelayServerSummary }>("GET", "/servers/" + id, undefined, undefined, { signal }),
   reviewAgent: (code: string) =>
@@ -424,24 +432,24 @@ export const api = {
     ),
   updateServer: (id: number, data: { name?: string; host?: string; port?: number; sshUser?: string; os?: "linux" | "windows"; connectionMode?: "ssh" | "agent"; agentId?: string }) =>
     request<{ server: unknown; publicKey?: string }>("PUT", `/servers/${id}`, data),
-  testServer: (id: number) =>
+  testServer: (id: number, expectedSetupRef?: string) =>
     request<{ ok: boolean; output?: string; error?: string }>(
-      "POST", `/servers/${id}/test`
+      "POST", `/servers/${id}/test`, expectedSetupRef ? { expectedSetupRef } : undefined
     ),
-  pushKey: (id: number, password: string) =>
+  pushKey: (id: number, password: string, expectedSetupRef: string) =>
     request<{ ok: boolean; message?: string }>(
-      "POST", `/servers/${id}/push-key`, { password }
+      "POST", `/servers/${id}/push-key`, { password, expectedSetupRef }
     ),
   deleteServer: (id: number) =>
     request<{ ok: boolean }>("DELETE", `/servers/${id}`),
   listInstances: (serverId: number) =>
     request<{ instances: unknown[] }>("GET", `/servers/${serverId}/instances`),
-  discoverInstances: (serverId: number, rootHints: string[] = []) =>
+  discoverInstances: (serverId: number, rootHints: string[], expectedSetupRef: string) =>
     request<{ serverId: number; scannedAt: string; readOnly: boolean; instances: unknown[] }>(
-      "POST", `/servers/${serverId}/instances/discover`, { rootHints }
+      "POST", `/servers/${serverId}/instances/discover`, { rootHints, expectedSetupRef }
     ),
-  saveInstance: (serverId: number, instance: Record<string, unknown>) =>
-    request<{ instance: unknown }>("POST", `/servers/${serverId}/instances`, instance),
+  saveInstance: (serverId: number, instance: Record<string, unknown>, createOnly = false) =>
+    request<{ instance: unknown }>("POST", `/servers/${serverId}/instances${createOnly ? "?createOnly=1" : ""}`, instance),
   updateInstance: (id: number, instance: Record<string, unknown>) =>
     request<{ instance: unknown }>("PUT", `/instances/${id}`, instance),
   deleteInstance: (id: number) =>
@@ -449,6 +457,7 @@ export const api = {
   setupServer: async (
     id: number,
     password: string,
+    expectedSetupRef: string,
     onMessage: (type: "log" | "success" | "error", message: string) => void
   ): Promise<void> => {
     const token = getToken();
@@ -458,7 +467,7 @@ export const api = {
         "Content-Type": "application/json",
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, expectedSetupRef }),
     });
     if (!res.ok || !res.body) {
       const err = await res.json().catch(() => ({ error: res.statusText }));

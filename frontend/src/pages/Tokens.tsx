@@ -2,13 +2,14 @@ import "./console-controls.css";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Download, Pencil, Plus, Trash2 } from "lucide-react";
-import { api } from "../api/client";
+import { api, type ServerLinkSummary } from "../api/client";
+import { suggestedTokenEnvironment } from "../lib/server-setup";
 import { AgentSetupDialog } from "../components/AgentSetupDialog";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
 import { Badge, Button, ConfirmDialog, CopyButton, Dialog, EmptyState, Field, Input, PageHeader, Select, StatusPill, useToast } from "../components/ui";
 type TokenPermission = "read_only" | "read_write";
 type Project = { id: number; userId?: number; name: string };
-type Server = { id: number; userId?: number; name: string; host?: string; agentId?: string; sshUser?: string; port?: number; connectionMode?: string };
+type Server = { id: number; userId?: number; name: string; host?: string; agentId?: string; sshUser?: string; port?: number; connectionMode?: string; links?: ServerLinkSummary[] };
 type ProjectScope = { projectId: number; projectName?: string };
 type ServerScope = { serverId: number; serverName?: string };
 type ApiToken = {
@@ -39,7 +40,7 @@ type TokenForm = {
   projectIds: string[];
   serverIds: string[];
   defaultServerId: string;
-  environment: string;
+  environment: string | null;
   allowAllProjects: boolean;
   canCreateProjects: boolean;
   permission: TokenPermission;
@@ -62,7 +63,7 @@ function downloadTokenConfig(name: string, content: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-const emptyForm: TokenForm = { name: "", defaultProjectId: "", projectServerId: "", projectIds: [], serverIds: [], defaultServerId: "", environment: "production", allowAllProjects: false, canCreateProjects: false, permission: "read_write" };
+const emptyForm: TokenForm = { name: "", defaultProjectId: "", projectServerId: "", projectIds: [], serverIds: [], defaultServerId: "", environment: null, allowAllProjects: false, canCreateProjects: false, permission: "read_write" };
 function messageOf(reason: unknown) { return reason instanceof Error ? reason.message : "The request could not be completed."; }
 
 export default function TokensPage({ embedded: embeddedProp = false }: { embedded?: boolean }) {
@@ -98,7 +99,7 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
   const clientConfig = '[Environment]::SetEnvironmentVariable("RELAY_MCP_TOKEN", "' + createdToken + '", "User")';
 
   const load = async () => {
-    const [tokenResult, agentTokenResult, projectResult, serverResult] = await Promise.all([api.listTokens(), api.listAgentTokens(), api.listProjects(), api.listServers()]);
+    const [tokenResult, agentTokenResult, projectResult, serverResult] = await Promise.all([api.listTokens(), api.listAgentTokens(), api.listProjects(), api.listServers(true)]);
     setTokens(tokenResult.tokens as ApiToken[]);
     setAgentTokens(agentTokenResult.tokens as AgentToken[]);
     setProjects(projectResult.projects as Project[]);
@@ -140,6 +141,7 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
   const createToken = async (event: React.FormEvent) => {
     event.preventDefault();
     if (tokenSubmitLock.current) return;
+    if (!environment || environment.length > 50) { setError("Enter an environment of 1 to 50 characters."); return; }
     tokenSubmitLock.current = true;
     setError("");
     setCreatedToken("");
@@ -215,7 +217,8 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
       throw new Error(messageOf(reason));
     }
   };
-  const environment = form.environment.trim() || "production";
+  const suggested = suggestedTokenEnvironment(formServers, form);
+  const environment = (form.environment ?? suggested).trim();
   const hasProjectScope = form.allowAllProjects || form.projectIds.length > 0;
   const tokenDirty = showCreate && JSON.stringify(form) !== tokenInitialRef.current;
 
@@ -237,7 +240,7 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
       )}
 
       {agentOnly && (
-      <section><div className="tokens-list-head"><strong>Relay Agent Tokens</strong><span>{agentTokens.length} results</span></div><div className="tokens-list divide-y divide-line">{agentTokens.map((token) => <div key={token.id} className="flex flex-wrap items-start justify-between gap-4 px-4 py-4 sm:px-5"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><p className="font-medium text-fg">{token.name}</p><StatusPill status={!token.active ? "Revoked" : token.setupPending ? "Awaiting heartbeat" : "active"} /></div><p className="mt-1 text-[13px] text-muted">Owner: {token.username ?? "Unknown"}, agent: {token.agentId ?? "-"}, server: {token.serverName ?? "-"}</p><p className="mt-1 text-[12px] text-muted">Created: {token.createdAt ?? "-"}, last used: {token.lastUsedAt ?? "-"}</p></div><div className="tokens-row-actions"><Button onClick={() => setRevokeTarget(token)} variant="ghost" aria-label={`${token.active ? "Revoke" : "Remove"} ${token.name}`}>{token.active ? "Revoke" : "Remove"}</Button></div></div>)}{agentTokens.length === 0 && <EmptyState title="No Relay Agent Tokens yet" description="Pair a Windows agent in Agents & servers to issue a credential." />}</div></section>
+      <section><div className="tokens-list-head"><strong>Relay Agent Tokens</strong><span>{agentTokens.length} results</span></div><div className="tokens-list divide-y divide-line">{agentTokens.map((token) => <div key={token.id} className="flex flex-wrap items-start justify-between gap-4 px-4 py-4 sm:px-5"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><p className="font-medium text-fg">{token.name}</p><StatusPill status={!token.active ? "Revoked" : token.setupPending ? "Awaiting heartbeat" : "active"} /></div><p className="mt-1 text-[13px] text-muted">Owner: {token.username ?? "Unknown"}, agent: {token.agentId ?? "-"}, server: {token.serverName ?? "-"}</p><p className="mt-1 text-[12px] text-muted">Created: {token.createdAt ?? "-"}, last used: {token.lastUsedAt ?? "-"}</p></div><div className="tokens-row-actions"><Button onClick={() => setRevokeTarget(token)} variant="ghost" aria-label={`${token.active ? "Revoke" : "Remove"} ${token.name}`}>{token.active ? "Revoke" : "Remove"}</Button></div></div>)}{agentTokens.length === 0 && <EmptyState title="No Relay Agent Tokens yet" description="Use Add server on the Servers page to pair a Windows agent." />}</div></section>
       )}
       </>}
 
@@ -265,7 +268,11 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
           <p className="text-sm text-muted sm:col-span-2">{!hasProjectScope && "With no projects selected, this token cannot access project tools or project Memory. "}Product Knowledge and general Memory follow your current user permission and need no project or server.</p>
           <Field label="Allowed servers" className="sm:col-span-2"><Input aria-label="Search allowed servers" type="search" placeholder="Search servers" value={serverFilter} onChange={(event) => setServerFilter(event.target.value)} /><div className="mt-2 space-y-1 rounded-[10px] border border-line p-2">{formServers.filter((server) => [server.name, server.agentId, server.host].join(" ").toLowerCase().includes(serverFilter.trim().toLowerCase())).map((server) => <label key={server.id} className="flex min-h-8 items-center gap-2 text-sm text-muted"><input type="checkbox" checked={form.serverIds.includes(String(server.id))} onChange={() => toggleServer(String(server.id))} />{server.name}, {(server.connectionMode ?? "ssh") === "agent" ? `agent: ${server.agentId ?? "-"}` : `${server.sshUser}@${server.host}:${server.port}`}</label>)}{formServers.length === 0 && <p className="text-sm text-muted">No servers yet</p>}</div></Field>
           <Field label="Default server"><Select value={form.defaultServerId} onChange={(event) => setForm((current) => ({ ...current, defaultServerId: event.target.value }))} disabled={form.serverIds.length === 0}><option value="">No default server</option>{formServers.filter((server) => form.serverIds.includes(String(server.id))).map((server) => <option key={server.id} value={server.id}>{server.name}, {(server.connectionMode ?? "ssh") === "agent" ? server.agentId : server.host}</option>)}</Select></Field>
-          <Field label="Environment"><Input value={form.environment} onChange={(event) => setForm((current) => ({ ...current, environment: event.target.value }))} /></Field>
+          <Field label="Environment" hint={!suggested ? "The linked name exceeds 50 characters. Shorten it in Projects or enter a different environment." : undefined}>
+            <Input value={form.environment ?? suggested} placeholder={suggested} onChange={(event) => setForm((current) => ({ ...current, environment: event.target.value }))} />
+          </Field>
+          {!environment && form.environment !== null && <p role="alert" className="text-sm text-coral">Enter an environment.</p>}
+          {environment.length > 50 && <p role="alert" className="text-sm text-coral">Use at most 50 characters for the environment.</p>}
           <label className={`flex min-h-10 items-center gap-2 text-sm sm:col-span-2 ${form.permission === "read_only" ? "text-muted" : "text-fg"}`}><input type="checkbox" disabled={form.permission === "read_only" || (!form.allowAllProjects && form.projectIds.length === 0)} checked={form.permission === "read_write" && form.canCreateProjects && (form.allowAllProjects || form.projectIds.length > 0)} onChange={(event) => setForm((current) => ({ ...current, canCreateProjects: event.target.checked }))} /> Allow this client to create projects and project directories{form.permission === "read_only" ? " (requires read-write permission)" : ""}</label>
           <section className="rounded-field border border-line bg-[var(--bg-0)] p-3 text-sm sm:col-span-2" aria-label="Permission summary">
             <h3 className="font-medium">Permission summary</h3>
@@ -282,7 +289,7 @@ export default function TokensPage({ embedded: embeddedProp = false }: { embedde
                 form.projectIds.length === 1 ? formProjects.find(p => String(p.id) === form.projectIds[0])?.name ?? "1 project" :
                 form.projectIds.length + " projects"} · {form.serverIds.length} {form.serverIds.length === 1 ? "server" : "servers"}</span>
             </div>
-            <div className="flex justify-end gap-2"><Button type="button" variant="ghost" disabled={saving} onClick={closeTokenForm}>Cancel</Button><Button type="submit" variant="primary" loading={saving}>{editingTokenId ? "Save permissions" : "Generate token"}</Button></div>
+            <div className="flex justify-end gap-2"><Button type="button" variant="ghost" disabled={saving} onClick={closeTokenForm}>Cancel</Button><Button type="submit" variant="primary" loading={saving} disabled={!environment || environment.length > 50}>{editingTokenId ? "Save permissions" : "Generate token"}</Button></div>
           </div>
         </form>
       </Dialog>

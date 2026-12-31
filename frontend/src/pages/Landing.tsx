@@ -55,7 +55,7 @@ function FlowPreview({ accountId }: { accountId?: number }) {
         <div><dt>Output</dt><dd>{detail.output}</dd></div>
       </dl>
       {recent && recent.accountId === accountId && (
-        <Link className="landing-recent-job" to={"/jobs?job=" + encodeURIComponent(recent.job.id)}>
+        <Link className="landing-recent-job" to={"/activity?job=" + encodeURIComponent(recent.job.id)}>
           <span>Latest job: {recent.job.kind.replaceAll("_", " ")}</span>
           <StatusPill status={recent.job.status} />
           <ArrowRight size={15} aria-hidden="true" />

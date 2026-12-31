@@ -1,4 +1,4 @@
-import { Activity, BookOpen, Folder, Home, KeyRound, ListChecks, Layers, Server, ShieldCheck, Wrench, type LucideIcon } from "lucide-react";
+import { Activity, BookOpen, Folder, Home, KeyRound, Server, ShieldCheck, Wrench, type LucideIcon } from "lucide-react";
 
 /**
  * Match path segments rather than raw prefixes so `/knowledge/memory` does
@@ -37,10 +37,8 @@ export interface PrimaryNavItem {
 export const primaryNavigation: readonly PrimaryNavItem[] = [
   { label: "Workspace", path: "/workspace", icon: Home },
   { label: "Projects", path: "/projects", icon: Folder },
-  { label: "Jobs", path: "/jobs", icon: ListChecks },
   { label: "Activity", path: "/activity", icon: Activity },
-  { label: "Agents & servers", path: "/servers", icon: Server },
-  { label: "Instances", path: "/instances", icon: Layers },
+  { label: "Servers", path: "/servers", icon: Server },
   { label: "Tools", path: "/tools", icon: Wrench },
   { label: "Knowledge", path: "/knowledge", icon: BookOpen },
   { label: "Tokens", path: "/tokens", icon: KeyRound, userOnly: true },

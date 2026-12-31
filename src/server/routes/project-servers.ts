@@ -5,6 +5,16 @@ import { limsInstances, projects, servers, projectServers } from "../db/schema.j
 import { RemoteRunner } from "../../shared/remote-runner.js";
 import { z } from "zod";
 import { quotePosix, quotePowerShell } from "../../shared/shell-utils.js";
+import { matchesSetup, setupChanged } from "./servers.js";
+import { instanceRevision } from "./instances.js";
+
+// Use the same normalization as selectProjectTarget, including for legacy rows.
+function environmentTaken(projectId: number, environment: string, exceptId?: number) {
+  const key = environment.trim().toLowerCase();
+  return db.select({ id: projectServers.id, environment: projectServers.environment })
+    .from(projectServers).where(eq(projectServers.projectId, projectId)).all()
+    .some(link => link.id !== exceptId && link.environment?.trim().toLowerCase() === key);
+}
 
 export async function projectServerRoutes(app: FastifyInstance) {
   // List servers linked to a project
@@ -63,8 +73,10 @@ export async function projectServerRoutes(app: FastifyInstance) {
 
       const LinkSchema = z.object({
         serverId: z.number().int(),
+        expectedSetupRef: z.string().optional(),
+        expectedInstanceRevision: z.string().optional(),
         remotePath: z.string().optional(),
-        environment: z.string().default("production"),
+        environment: z.string().trim().min(1).max(50).default("production"),
         connectionMode: z.enum(["ssh", "agent"]).optional(),
         limsInstanceId: z.number().int().optional().nullable(),
       });
@@ -85,6 +97,11 @@ export async function projectServerRoutes(app: FastifyInstance) {
         .get();
       if (!server) return reply.status(404).send({ error: "Server not found" });
       const connectionMode = body.data.connectionMode ?? server.connectionMode ?? "ssh";
+      const expected = body.data.expectedSetupRef;
+      if (!matchesSetup(server, expected) || (expected !== undefined &&
+          (connectionMode !== (server.connectionMode ?? "ssh") || (body.data.limsInstanceId && server.os !== "windows")))) {
+        return reply.status(409).send({ error: setupChanged });
+      }
       const remotePath = body.data.remotePath?.trim() ?? "";
       if (connectionMode === "ssh" && !remotePath) {
         return reply.status(400).send({ error: "Remote path is required for SSH links" });
@@ -92,27 +109,23 @@ export async function projectServerRoutes(app: FastifyInstance) {
       if (connectionMode === "agent" && !server.agentId) {
         return reply.status(400).send({ error: "Selected server does not have an Agent ID" });
       }
-      if (body.data.limsInstanceId) {
-        const instance = db.select().from(limsInstances).where(and(
-          eq(limsInstances.id, body.data.limsInstanceId),
+      const instanceId = body.data.limsInstanceId;
+      const expectedRevision = body.data.expectedInstanceRevision;
+      const instanceChanged = "Instance settings changed. Return to Instances to review the current settings.";
+      const selectedInstance = (id: number) => db.select().from(limsInstances).where(and(
+          eq(limsInstances.id, id),
           eq(limsInstances.serverId, server.id),
           eq(limsInstances.userId, project.userId),
         )).get();
+      if (instanceId) {
+        const instance = selectedInstance(instanceId);
         if (!instance) return reply.status(400).send({ error: "Selected LIMS instance does not belong to this server" });
+        if ((expected !== undefined || expectedRevision !== undefined) && instanceRevision(instance) !== expectedRevision) {
+          return reply.status(409).send({ error: instanceChanged });
+        }
       }
 
-      // Check for duplicate environment
-      const existing = db
-        .select()
-        .from(projectServers)
-        .where(
-          and(
-            eq(projectServers.projectId, Number(id)),
-            eq(projectServers.environment, body.data.environment)
-          )
-        )
-        .get();
-      if (existing) {
+      if (environmentTaken(project.id, body.data.environment)) {
         return reply.status(409).send({ error: `Environment '${body.data.environment}' already has a server linked` });
       }
 
@@ -132,18 +145,29 @@ export async function projectServerRoutes(app: FastifyInstance) {
         }
       }
 
-      const result = db
-        .insert(projectServers)
-        .values({
-          projectId: Number(id),
+      // Another request may have linked this environment during the SSH call.
+      const result = db.transaction(tx => {
+        if (expected !== undefined) {
+          const current = tx.select().from(servers).where(eq(servers.id, server.id)).get();
+          if (!current || current.userId !== project.userId || current.os !== server.os || !matchesSetup(current, expected)) return "changed";
+        }
+        if (instanceId && expectedRevision) {
+          const instance = selectedInstance(instanceId);
+          if (!instance || instanceRevision(instance) !== expectedRevision) return "instance-changed";
+        }
+        if (environmentTaken(project.id, body.data.environment)) return;
+        return tx.insert(projectServers).values({
+          projectId: project.id,
           serverId: body.data.serverId,
           remotePath,
           environment: body.data.environment,
           connectionMode,
           limsInstanceId: body.data.limsInstanceId ?? null,
-        })
-        .returning()
-        .get();
+        }).returning().get();
+      }, { behavior: "immediate" });
+      if (result === "changed") return reply.status(409).send({ error: setupChanged });
+      if (result === "instance-changed") return reply.status(409).send({ error: instanceChanged });
+      if (!result) return reply.status(409).send({ error: `Environment '${body.data.environment}' already has a server linked` });
 
       return reply.status(201).send({ link: result });
     }
@@ -158,7 +182,7 @@ export async function projectServerRoutes(app: FastifyInstance) {
       const userId = req.user.id;
       const LinkSchema = z.object({
         remotePath: z.string().optional(),
-        environment: z.string().min(1).default("production"),
+        environment: z.string().trim().min(1).max(50).default("production"),
         connectionMode: z.enum(["ssh", "agent"]).optional(),
         limsInstanceId: z.number().int().optional().nullable(),
       });
@@ -200,11 +224,7 @@ export async function projectServerRoutes(app: FastifyInstance) {
       }
 
       const environment = body.data.environment.trim();
-      const duplicate = db.select().from(projectServers).where(and(
-        eq(projectServers.projectId, project.id),
-        eq(projectServers.environment, environment),
-      )).all().find((link) => link.id !== existing.id);
-      if (duplicate) {
+      if (environmentTaken(project.id, environment, existing.id)) {
         return reply.status(409).send({ error: `Environment '${environment}' already has a server linked` });
       }
 

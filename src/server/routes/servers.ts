@@ -104,6 +104,17 @@ function agentStatus(server: typeof servers.$inferSelect, now: number) {
 
 export const setupChanged = "Server connection changed or is offline. Reopen setup to confirm the target.";
 
+// SSH operations outlive the initial lookup. Never apply their result to a replacement host.
+function recordSshResult(server: typeof servers.$inferSelect, result: { status?: "connected" | "failed"; os?: string }) {
+  return db.update(servers).set(result).where(and(
+    eq(servers.id, server.id), eq(servers.userId, server.userId),
+    sql`coalesce(${servers.connectionMode}, 'ssh') = 'ssh'`,
+    eq(servers.host, server.host), sql`coalesce(${servers.port}, 22) = ${server.port ?? 22}`,
+    eq(servers.sshUser, server.sshUser), eq(servers.publicKey, server.publicKey),
+    eq(servers.privateKeyPath, server.privateKeyPath),
+  )).run().changes === 1;
+}
+
 // Older API clients do not provide this precondition. The setup wizard always does.
 export function matchesSetup(server: typeof servers.$inferSelect, expected: string | undefined, requireReady = true) {
   if (expected === undefined) return true;
@@ -327,10 +338,6 @@ export async function serverRoutes(app: FastifyInstance) {
       }
 
       const ssh = new NodeSSH();
-      const sameEndpoint = () => {
-        const current = db.select().from(servers).where(eq(servers.id, server.id)).get();
-        return current && matchesSetup(current, agentStatus(server, Date.now()).setupRef, false);
-      };
       try {
         await ssh.connect({
           host: server.host,
@@ -343,19 +350,13 @@ export async function serverRoutes(app: FastifyInstance) {
         const detectedOs = await detectTargetOs(ssh);
         ssh.dispose();
 
-        if (!sameEndpoint()) return reply.status(409).send({ error: setupChanged });
-        db.update(servers)
-          .set({ status: "connected", os: detectedOs })
-          .where(eq(servers.id, server.id))
-          .run();
+        if (!recordSshResult(server, { status: "connected", os: detectedOs })) {
+          return reply.status(409).send({ error: setupChanged });
+        }
 
         return reply.send({ ok: true, output: result.stdout });
       } catch (err: any) {
-        if (!sameEndpoint()) return reply.status(409).send({ error: setupChanged });
-        db.update(servers)
-          .set({ status: "failed" })
-          .where(eq(servers.id, server.id))
-          .run();
+        if (!recordSshResult(server, { status: "failed" })) return reply.status(409).send({ error: setupChanged });
         return reply.status(502).send({ ok: false, error: err.message });
       }
     }
@@ -396,7 +397,7 @@ export async function serverRoutes(app: FastifyInstance) {
         if (!result.stdout.includes("KEY_ADDED")) {
           throw new Error(result.stderr || "Failed to install public key");
         }
-        db.update(servers).set({ os: detectedOs }).where(eq(servers.id, server.id)).run();
+        if (!recordSshResult(server, { os: detectedOs })) return reply.status(409).send({ error: setupChanged });
 
         return reply.send({ ok: true, message: "Public key added. Run /test to verify." });
       } catch (err: any) {
@@ -475,14 +476,15 @@ export async function serverRoutes(app: FastifyInstance) {
         ssh2.dispose();
 
         if (r2.stdout.includes("SSH_OK")) {
-          db.update(servers).set({ status: "connected", os: detectedOs }).where(eq(servers.id, server.id)).run();
-          send("success", "Setup complete — server is now connected!");
+          if (recordSshResult(server, { status: "connected", os: detectedOs })) {
+            send("success", "Setup complete — server is now connected!");
+          } else send("error", setupChanged);
         } else {
           throw new Error("Key auth test failed");
         }
       } catch (err: any) {
-        db.update(servers).set({ status: "failed" }).where(eq(servers.id, server.id)).run();
-        send("error", `Setup failed: ${err.message}`);
+        const applied = recordSshResult(server, { status: "failed" });
+        send("error", applied ? `Setup failed: ${err.message}` : setupChanged);
       }
 
       reply.raw.end();

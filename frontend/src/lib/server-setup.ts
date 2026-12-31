@@ -72,7 +72,10 @@ export function suggestedTokenEnvironment(
       if (env) environments.set(env.toLowerCase(), env);
     }
   }
-  return environments.size === 1 ? [...environments.values()][0] : "production";
+  if (environments.size !== 1) return "production";
+  const only = [...environments.values()][0];
+  // Legacy links may exceed the token API limit. Never truncate or retarget them.
+  return only.length <= 50 ? only : "";
 }
 
 export function checkConnection(previous: RelayServerSummary, fresh: RelayServerSummary) {

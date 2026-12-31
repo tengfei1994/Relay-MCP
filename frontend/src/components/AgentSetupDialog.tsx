@@ -194,7 +194,10 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
         : await api.setupManualAgent(input);
       if (!alive.current) return;
       expectedSetup.current = result.setupRef;
-      const next: SetupTarget = { stage: scan ? "scan" : "link", projectId: project?.id };
+      const resume = result.server.id === activeId ? target : undefined;
+      const next: SetupTarget = {
+        stage: scan ? "scan" : "link", projectId: project?.id ?? resume?.projectId, environment: resume?.environment,
+      };
       setTarget(next);
       if (user) saveSetup(user.id, { ...result.server, setupRef: result.setupRef }, next);
       setServer({ ...result.server, setupRef: result.setupRef, connectionMode: "agent", setupState: review ? "approved" : "waiting",

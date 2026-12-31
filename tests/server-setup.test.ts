@@ -28,6 +28,8 @@ test("a new token suggests the unique environment of the chosen server and proje
   assert.equal(suggestedTokenEnvironment(servers, scope), "test");
   assert.equal(suggestedTokenEnvironment(servers, { ...scope, allowAllProjects: true, defaultProjectId: "3" }), "uat");
   assert.equal(suggestedTokenEnvironment(servers, { ...scope, allowAllProjects: true }), "production");
+  const legacy = [{ id: 7, links: [{ ...link, environment: "x".repeat(51) }] }];
+  assert.equal(suggestedTokenEnvironment(legacy, scope), "");
 });
 
 test("a changed, replaced or offline agent cannot continue a previous setup", () => {
@@ -114,6 +116,7 @@ test("server overview and instance import respect ownership, existing settings a
   assert.equal((await post("/api/projects/1/servers", link)).statusCode, 409);
   assert.equal((await post("/api/projects/1/servers", { ...link, environment: " TEST " })).statusCode, 409);
   assert.equal((await post("/api/projects/1/servers", { ...link, environment: "  " })).statusCode, 400);
+  assert.equal((await post("/api/projects/1/servers", { ...link, environment: "x".repeat(51) })).statusCode, 400);
   assert.equal((await post("/api/projects/2/servers", link)).statusCode, 404);
   const overview = (await app.inject({ url: "/api/servers?overview=1", headers })).json().servers;
   assert.equal(overview.length, 1);
@@ -129,6 +132,7 @@ test("server overview and instance import respect ownership, existing settings a
   const edit = (environment: string) => app.inject({ method: "PUT", url: "/api/projects/1/servers/" + second.json().link.id,
     headers, payload: { ...link, environment, connectionMode: "agent" } });
   assert.equal((await edit("TeSt")).statusCode, 409);
+  assert.equal((await edit("x".repeat(51))).statusCode, 400);
   assert.equal((await edit("UAT")).statusCode, 200);
   const { eq } = await import("drizzle-orm");
   db.insert(servers).values({ id: 3, userId: 1, name: "ssh", os: "linux", connectionMode: "ssh",
@@ -142,4 +146,27 @@ test("server overview and instance import respect ownership, existing settings a
   assert.equal((await post("/api/servers/3/test", { expectedSetupRef: firstRef })).statusCode, 409);
   assert.equal((await post("/api/servers/3/instances/discover", { expectedSetupRef: firstRef })).statusCode, 409);
   assert.equal((await post("/api/projects/1/servers", { serverId: 3, expectedSetupRef: firstRef, remotePath: "/srv/example" })).statusCode, 409);
+
+  // Simulate an edit in another tab while the original SSH handshake is in progress.
+  const { NodeSSH } = await import("node-ssh");
+  let replacement = "";
+  let fail = false;
+  t.mock.method(NodeSSH.prototype, "connect", async () => {
+    if (replacement) {
+      db.update(servers).set({ host: replacement, status: "pending" }).where(eq(servers.id, 3)).run();
+      replacement = "";
+    }
+    if (fail) throw new Error("Connection failed");
+  });
+  t.mock.method(NodeSSH.prototype, "execCommand", async () => ({ code: 0, stdout: "KEY_ADDED SSH_OK", stderr: "" }));
+  for (const failure of [false, true]) {
+    replacement = failure ? "four.test" : "three.test";
+    fail = failure;
+    const setup = await post("/api/servers/3/setup", { password: "test-only" });
+    assert.match(setup.body, /Server connection changed/);
+    assert.equal(db.select().from(servers).where(eq(servers.id, 3)).get()?.status, "pending");
+  }
+  fail = false;
+  assert.match((await post("/api/servers/3/setup", { password: "test-only" })).body, /Setup complete/);
+  assert.equal(db.select().from(servers).where(eq(servers.id, 3)).get()?.status, "connected");
 });

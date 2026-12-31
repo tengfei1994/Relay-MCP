@@ -651,6 +651,7 @@ export default function ProjectsPage() {
     const projectId = selected.id;
     setLinkError("");
     if (!linkForm.environment.trim()) { setLinkError("Enter an environment."); return; }
+    if (linkForm.environment.trim().length > 50) { setLinkError("Use at most 50 characters for the environment."); return; }
     if (linkedServers.some(row => row.id !== editingLinkId && row.environment?.trim().toLowerCase() === linkForm.environment.trim().toLowerCase())) {
       setLinkError("This environment already has a server. Choose another environment."); return;
     }

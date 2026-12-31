@@ -71,7 +71,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
   const occupied = conflicts?.id === selection ? conflicts?.rows.get(environment.trim().toLowerCase()) : undefined;
   const checking = selection !== "new" && (!chosen || conflicts?.id !== selection);
   const duplicate = selection === "new" && available.some(p => p.name === newName.trim());
-  const invalid = checking || !environment.trim() || (!agent && !path.trim()) || !!occupied ||
+  const invalid = checking || !environment.trim() || environment.trim().length > 50 || (!agent && !path.trim()) || !!occupied ||
     (selection === "new" && (!canCreate || duplicate || !/^[a-zA-Z0-9_-]{1,100}$/.test(newName.trim())));
 
   function pick(item?: Choice) {
@@ -312,6 +312,7 @@ export function ServerTargets({ server, start, project, onClose, onBack }: Props
       {!scope.loading && !available.length && !canCreate && <p role="status">The server owner needs a project before you can link this server.</p>}
       {conflictError && chosen && <div role="alert">{conflictError} <Button type="button" variant="ghost" onClick={() => setAttempt(n => n + 1)}>Retry</Button></div>}
       {occupied && <p role="alert" className="setup-warning">{environment.trim()} already uses {occupied}. Choose another environment.</p>}
+      {environment.trim().length > 50 && <p role="alert" className="setup-warning">Use at most 50 characters for the environment.</p>}
       {agent ? <details className="setup-extra"><summary>Remote path (optional)</summary>
         <Field label="Windows folder"><Input value={path} disabled={busy} onChange={e => setPath(e.target.value)}/></Field>
       </details> : <Field label="Remote path" required hint="Relay will create this folder over SSH if it does not exist.">

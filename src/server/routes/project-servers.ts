@@ -74,7 +74,7 @@ export async function projectServerRoutes(app: FastifyInstance) {
         serverId: z.number().int(),
         expectedSetupRef: z.string().optional(),
         remotePath: z.string().optional(),
-        environment: z.string().trim().min(1).default("production"),
+        environment: z.string().trim().min(1).max(50).default("production"),
         connectionMode: z.enum(["ssh", "agent"]).optional(),
         limsInstanceId: z.number().int().optional().nullable(),
       });
@@ -167,7 +167,7 @@ export async function projectServerRoutes(app: FastifyInstance) {
       const userId = req.user.id;
       const LinkSchema = z.object({
         remotePath: z.string().optional(),
-        environment: z.string().trim().min(1).default("production"),
+        environment: z.string().trim().min(1).max(50).default("production"),
         connectionMode: z.enum(["ssh", "agent"]).optional(),
         limsInstanceId: z.number().int().optional().nullable(),
       });

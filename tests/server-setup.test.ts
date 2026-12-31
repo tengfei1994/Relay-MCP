@@ -124,6 +124,7 @@ test("setup checkpoints remember IDs but neither credentials nor discovery data"
     assert.notEqual(scanSnapshot(20, device), clean);
     recordScanReview(20, device, null);
     assert.equal(scanSnapshot(20, device), null);
+    const waiting = setupWriter(20, device);
     const firstTab = setupWriter(20, device);
     firstTab(progress);
     const otherTab = setupWriter(20, device);
@@ -132,6 +133,7 @@ test("setup checkpoints remember IDs but neither credentials nor discovery data"
     firstTab();
     assert.equal(readSetup(20, device)?.projectId, 9);
     otherTab();
+    waiting(progress);
     assert.equal(readSetup(20, device), undefined);
   } finally {
     if (original) Object.defineProperty(globalThis, "localStorage", original);
@@ -238,6 +240,11 @@ test("server overview and instance import respect ownership, existing settings a
   assert.notEqual(await sshRef(), firstRef);
   const list = await app.inject({ url: "/api/servers/3/instances", headers });
   assert.notEqual(instanceFrom(list.json().instances[0])?.importedRef, await sshRef());
+  const manualEdit = await app.inject({ method: "PUT", url: "/api/instances/" + imported.json().instance.id,
+    headers, payload: { ...candidate, databaseHost: "another-db", databaseProbe: { status: "verified" } } });
+  assert.equal(manualEdit.statusCode, 200);
+  assert.equal(instanceFrom(manualEdit.json().instance)?.importedRef, undefined);
+  assert.equal(instanceFrom(manualEdit.json().instance)?.databaseProbe, undefined);
   db.update(servers).set({ status: "connected" }).where(eq(servers.id, 3)).run();
   assert.equal((await post("/api/servers/3/test", { expectedSetupRef: firstRef })).statusCode, 409);
   for (const route of ["setup", "push-key"]) {

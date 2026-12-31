@@ -5,7 +5,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../App";
 import { useProjectScope } from "../context/ProjectScope";
 import { api, type ServerLinkSummary } from "../api/client";
-import { readSetup, recordScanReview, saveSetup, setupEntry, type SetupTarget } from "../lib/server-setup";
+import { readSetup, recordScanReview, saveSetup, setupEntry, setupWriter, type SetupTarget } from "../lib/server-setup";
 import "./servers.css";
 import { ServerInstances } from "./Instances";
 import { Button, ConfirmDialog, CopyButton, Dialog, Field, Input, PageHeader, Select, Skeleton, StatusPill, useToast } from "../components/ui";
@@ -109,7 +109,8 @@ export default function ServersPage() {
   const [servers, setServers] = useState<Server[]>([]);
   const [confirm, setConfirm] = useState<ConfirmState>(null);
   const [showAdd, setShowAdd] = useState(false);
-  const [pairing, setPairing] = useState<{ serverId?: number; mode?: string; expectedRef?: string; start?: SetupTarget } | null>(null);
+  const [pairing, setPairing] = useState<{ serverId?: number; mode?: string; expectedRef?: string; start?: SetupTarget;
+    writeSetup?: ReturnType<typeof setupWriter> } | null>(null);
   const [newServer, setNewServer] = useState<ServerForm>(emptyNewServer);
   const [savingAdd, setSavingAdd] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
@@ -334,6 +335,7 @@ export default function ServersPage() {
   }
   function setup(server: Server, start?: SetupTarget) {
     setPairing({ serverId: server.id, expectedRef: server.setupRef, mode: server.connectionMode,
+      writeSetup: user ? setupWriter(user.id, server) : undefined,
       start: start && setupEntry(user?.id, server, start) });
   }
   const addDirty = showAdd && JSON.stringify(newServer) !== addInitialRef.current;
@@ -363,6 +365,7 @@ export default function ServersPage() {
           const agent = s.connectionMode === "agent";
           const open = expanded === s.id;
           const resume = user && readSetup(user.id, s);
+          const dismiss = user && resume && setupWriter(user.id, s);
           const projects = new Map<number, ServerLinkSummary[]>();
           for (const link of s.links) {
             const environments = projects.get(link.projectId) ?? [];
@@ -391,8 +394,12 @@ export default function ServersPage() {
             {(resume || agent && !ready) && <div className="server-resume">
               <span>{!ready ? agent ? "Check the Windows service or resume pairing" : "Test SSH to resume" : resume?.stage === "link" ? "Ready to link" :
                 resume?.stage === "scan" ? "Resume discovery" : "Select an instance"}</span>
-              {ready && user && <button type="button" className="server-dismiss" onClick={() => { saveSetup(user.id, s); refresh(); }}>Dismiss</button>}
-              <Button size="sm" onClick={() => setup(s, resume || { stage: "choose" })}>
+              {ready && dismiss && <button type="button" className="server-dismiss" onClick={() => { dismiss(); refresh(); }}>Dismiss</button>}
+              <Button size="sm" onClick={() => {
+                const latest = user && readSetup(user.id, s);
+                if (resume && !latest) { refresh(); return; }
+                setup(s, latest || { stage: "choose" });
+              }}>
                 {s.setupState === "offline" ? "Reconnect" : "Continue setup"}
               </Button>
             </div>}

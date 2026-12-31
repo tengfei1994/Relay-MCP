@@ -17,6 +17,7 @@ type Props = {
   serverId?: number;
   project?: Project;
   start?: SetupTarget;
+  writeSetup?: ReturnType<typeof setupWriter>;
   expectedRef?: string;
   mode?: string;
   onBack?: () => void;
@@ -73,12 +74,13 @@ export function AgentSetupDialog(props: Props) {
   </Dialog>;
   const fromList = device && device !== "new" ? device : undefined;
   return <Connection {...props} serverId={fromList?.id ?? props.serverId}
+    writeSetup={fromList && user ? setupWriter(user.id, fromList) : props.writeSetup}
     expectedRef={fromList?.setupRef ?? props.expectedRef} mode={fromList?.connectionMode ?? props.mode}
     start={fromList ? setupEntry(user?.id, fromList, { stage: "choose", projectId: project?.id }) : props.start}
     onBack={device ? () => setDevice(undefined) : undefined} />;
 }
 
-function Connection({ serverId, project, onClose, start, expectedRef, mode, onBack, onSsh }: Props) {
+function Connection({ serverId, project, onClose, start, writeSetup, expectedRef, mode, onBack, onSsh }: Props) {
   const { user } = useAuth();
   const [target, setTarget] = useState(start);
   const [wantScan, setScan] = useState(true);
@@ -99,7 +101,7 @@ function Connection({ serverId, project, onClose, start, expectedRef, mode, onBa
   const lock = useRef(false);
   const expectedSetup = useRef<string | undefined>(expectedRef);
   // Carry the same checkpoint owner from the first status response through linking.
-  const writer = useRef<ReturnType<typeof setupWriter>>();
+  const writer = useRef(writeSetup);
   const alive = useRef(true);
   const activeId = server?.id ?? serverId;
   const selected = servers.find(row => String(row.id) === targetId);

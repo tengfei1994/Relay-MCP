@@ -243,8 +243,12 @@ export async function instanceRoutes(app: FastifyInstance) {
     const existing = db.select().from(limsInstances)
       .where(req.user.isAdmin ? eq(limsInstances.id, Number(id)) : and(eq(limsInstances.id, Number(id)), eq(limsInstances.userId, req.user.id))).get();
     if (!existing) return reply.status(404).send({ error: "Instance not found" });
+    // Manual edits cannot attest that a previous discovery verified the new settings.
     const row = db.update(limsInstances)
-      .set(valuesForInstance(existing.userId, existing.serverId, body.data, JSON.parse(existing.discoveryJson ?? "{}")?.importedRef))
+      .set(valuesForInstance(existing.userId, existing.serverId, {
+        ...body.data, confidence: undefined,
+        databaseProbe: body.data.databaseProbe?.status === "verified" ? undefined : body.data.databaseProbe,
+      }))
       .where(eq(limsInstances.id, existing.id)).returning().get();
     return reply.send({ instance: mapInstance(row) });
   });

@@ -51,10 +51,16 @@ export function scanReview(actor: number, server: Device): number[] | "all" {
 // Never persist a pairing code, token, remote path or discovery payload.
 export function saveSetup(actor: number, server: Device, target?: SetupTarget) {
   try {
-    if (!target) localStorage.removeItem(setupKey(actor, server.id));
-    else localStorage.setItem(setupKey(actor, server.id), JSON.stringify({
+    const generation = crypto.getRandomValues(new Uint32Array(4)).join("-");
+    const key = setupKey(actor, server.id);
+    if (!target) {
+      // Retain only a version after completion, so an older writer that started
+      // with no checkpoint cannot mistake the cleared state for its original one.
+      localStorage.setItem("cleared." + key, generation);
+      localStorage.removeItem(key);
+    } else localStorage.setItem(key, JSON.stringify({
       owner: server.userId, ref: server.setupRef, stage: target.stage,
-      generation: crypto.getRandomValues(new Uint32Array(4)).join("-"),
+      generation,
       projectId: target.projectId, instanceId: target.instanceId, environment: target.environment,
       instanceRevision: target.instanceRevision, reviewRequired: target.reviewRequired || undefined,
     }));
@@ -63,8 +69,9 @@ export function saveSetup(actor: number, server: Device, target?: SetupTarget) {
 
 // An older dialog must not replace or delete progress another tab has taken over.
 export function setupWriter(actor: number, server: Device) {
+  const key = setupKey(actor, server.id);
   const snapshot = () => {
-    try { return localStorage.getItem(setupKey(actor, server.id)); }
+    try { return localStorage.getItem(key) ?? localStorage.getItem("cleared." + key); }
     catch { return null; }
   };
   let owned = snapshot();

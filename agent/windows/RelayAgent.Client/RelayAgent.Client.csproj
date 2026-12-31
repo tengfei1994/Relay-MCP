@@ -42,6 +42,7 @@
     <Compile Include="MainWindow.xaml.cs">
       <DependentUpon>MainWindow.xaml</DependentUpon>
     </Compile>
+    <Compile Include="ConnectionSettings.cs" />
     <Compile Include="AutoUpdater.cs" />
     <Compile Include="AgentPairingClient.cs" />
     <Compile Include="MainWindow.Pairing.cs" />

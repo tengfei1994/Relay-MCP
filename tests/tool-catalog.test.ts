@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "fs";
+import { readFileSync, readdirSync } from "fs";
 import { TOOL_CATALOG } from "../src/shared/tool-catalog.ts";
 import { getToolAccess } from "../src/shared/mcp-permissions.ts";
 import { SAMPLEMANAGER_ENTITY_CATALOG } from "../src/shared/samplemanager-capabilities.ts";
@@ -40,6 +40,8 @@ const registrarSource = () => [
   "../src/mcp/tools/jobs.ts",
   "../src/mcp/tools/playwright.ts",
   "../src/mcp/tools/samplemanager.ts",
+  ...readdirSync(new URL("../src/mcp/tools/samplemanager/", import.meta.url))
+    .filter(name => name.endsWith(".ts")).sort().map(name => "../src/mcp/tools/samplemanager/" + name),
   "../src/mcp/tools/knowledge.ts",
   "../src/mcp/tools/diagnostics.ts",
   "../src/mcp/tools/deployment.ts",

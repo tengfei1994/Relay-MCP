@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { instanceFrom } from "../frontend/src/lib/instances.js";
-import { checkConnection, choicesForServer, linkedEnvironments, readSetup, recordScanReview, requiresReview, savedInstanceWarning, saveSetup, scanReview, scanSnapshot, setupEntry, setupWriter, suggestedTokenEnvironment } from "../frontend/src/lib/server-setup.js";
+import { pairingTarget, reduceSelection, cancelSetup, checkConnection, choicesForServer, linkedEnvironments, readSetup, recordScanReview, requiresReview, savedInstanceWarning, saveSetup, scanReview, scanSnapshot, setupEntry, setupWriter, suggestedTokenEnvironment } from "../frontend/src/lib/server-setup.js";
 
 const candidate = {
   name: "SM_TEST", rootPath: "D:/test", runtimeKind: "dotnet", exePath: "D:/test/bin", formsPath: "D:/test/forms",
@@ -289,4 +289,31 @@ test("server overview and instance import respect ownership, existing settings a
   fail = false;
   assert.match((await post("/api/servers/3/setup", { password: "test-only" })).body, /Setup complete/);
   assert.equal(db.select().from(servers).where(eq(servers.id, 3)).get()?.status, "connected");
+});
+
+test("switching instances discards consent and a missing saved ID survives a scan without a choice", () => {
+  const picked = reduceSelection({ chooseAgain: false, acknowledged: true, missingId: 9 }, { type: "pick", item: candidate });
+  assert.equal(picked.acknowledged, false);
+  assert.equal(picked.missingId, undefined);
+  assert.equal(picked.chooseAgain, true);
+  const consent = reduceSelection(picked, { type: "acknowledge", checked: true });
+  const missing = reduceSelection(consent, { type: "missing", id: 12 });
+  const empty = reduceSelection(missing, { type: "pick" });
+  assert.equal(empty.missingId, 12);
+  assert.equal(empty.acknowledged, false);
+  const saved = reduceSelection(empty, { type: "pick", item: { ...candidate, id: 5, serverId: 2 } });
+  assert.equal(saved.chooseAgain, false);
+  assert.equal(saved.missingId, undefined);
+});
+
+test("reconnecting rechecks a saved instance and retains only the requirement for an unsaved path", () => {
+  const prior = { stage: "link" as const, projectId: 4, instanceId: 8, pathRequired: true, path: "private" };
+  const next = pairingTarget(prior, false, true, 9);
+  assert.equal(next.stage, "choose");
+  assert.equal(next.projectId, 9);
+  assert.equal(next.pathRequired, true);
+  assert.equal("path" in next, false);
+  assert.equal(pairingTarget(next, true, false).stage, "scan");
+  assert.deepEqual(cancelSetup(next, true), { ...next, reviewRequired: true });
+  assert.equal(cancelSetup(undefined, false), undefined);
 });

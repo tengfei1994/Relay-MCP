@@ -1,3 +1,4 @@
+import { relayEventKey, EventKeyConflictError, type RelayDomainEvent, type RelayDomainEventInput } from "../shared/relay-events.js";
 import Database from "better-sqlite3";
 import { dirname } from "path";
 import { mkdirSync } from "fs";
@@ -235,38 +236,7 @@ const DEFAULT_CONSUMER_HEARTBEAT_MS = parseBoundedNumber(
   90 * 24 * 60 * 60 * 1000,
 );
 
-export const RELAY_DOMAIN_EVENT_TYPES = [
-  "job.started",
-  "job.retry",
-  "job.finished",
-  "job.failed",
-  "job.unknown",
-  "job.cancelled",
-  "job.interrupted",
-  "deployment.started",
-  "deployment.finished",
-  "deployment.failed",
-  "deployment.unknown",
-  "deployment.rolled_back",
-  "deployment.interrupted",
-  "deployment.needs_review",
-  "deployment.pending_validation",
-] as const;
-
-export interface RelayDomainEvent {
-  id: string;
-  type: typeof RELAY_DOMAIN_EVENT_TYPES[number];
-  occurredAt: string;
-  projectId?: string;
-  projectNameSnapshot?: string;
-  jobId?: string;
-  deploymentId?: string;
-  payload: Record<string, unknown>;
-  eventKey: string;
-  actorId?: number;
-}
-
-export type RelayDomainEventInput = Omit<RelayDomainEvent, "eventKey"> & { eventKey?: string };
+export { RELAY_DOMAIN_EVENT_TYPES, EventKeyConflictError, type RelayDomainEvent, type RelayDomainEventInput } from "../shared/relay-events.js";
 
 export interface KnowledgeStoreOptions {
   dbPath: string;
@@ -284,13 +254,6 @@ export interface KnowledgeStoreOptions {
 
 export interface KnowledgeOutboxEvent extends RelayDomainEvent { attempts: number; availableAt: string; claimToken: string; }
 
-export class EventKeyConflictError extends Error {
-  readonly code = "event_key_conflict";
-  constructor(readonly eventKey: string, readonly existingId: string) {
-    super(`Event key '${eventKey}' conflicts with existing event '${existingId}'`);
-    this.name = "EventKeyConflictError";
-  }
-}
 
 /**
  * Isolated Knowledge Plane persistence. It deliberately does not open or alter app.db.
@@ -637,11 +600,7 @@ export class KnowledgeStore {
   append(event: RelayDomainEventInput): void {
     const now = this.now().toISOString();
     const write = this.db.transaction(() => {
-      const eventKey = typeof event.eventKey === "string" && event.eventKey.trim()
-        ? event.eventKey.trim()
-        : event.jobId ? `job:${event.jobId}:${event.type.slice("job.".length)}`
-          : event.deploymentId ? `deployment:${event.deploymentId}:${event.type.slice("deployment.".length)}`
-            : undefined;
+      const eventKey = relayEventKey(event);
       if (!eventKey) throw new Error("Knowledge events require eventKey or jobId/deploymentId for deterministic idempotency");
       const sameId = this.db.prepare("SELECT id,type,project_id,project_name_snapshot,job_id,deployment_id,actor_id,event_key,occurred_at,payload_json FROM relay_domain_events WHERE id = ?").get(event.id) as Record<string, unknown> | undefined;
       if (sameId) {

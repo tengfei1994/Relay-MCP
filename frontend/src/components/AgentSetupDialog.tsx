@@ -3,7 +3,7 @@ import { ArrowRight, Download, Laptop, Plus, RefreshCw, Server, ShieldCheck } fr
 import { api, type AgentSetupState, type RelayServerSummary } from "../api/client";
 import type { Project } from "../context/ProjectScope";
 import { useAuth } from "../context/AuthContext";
-import { recordScanReview, setupEntry, setupWriter, type SetupTarget } from "../lib/server-setup";
+import { pairingTarget, recordScanReview, setupEntry, setupWriter, type SetupTarget } from "../lib/server-setup";
 import { ServerGraphic, SetupProgress } from "./SetupProgress";
 import { ServerTargets } from "./ServerTargets";
 import { Button, CopyButton, Dialog, Field, Input, Select, StatusPill } from "./ui";
@@ -203,15 +203,7 @@ function Connection({ serverId, project, onClose, start, writeSetup, expectedRef
         : await api.setupManualAgent(input);
       if (!alive.current) return;
       expectedSetup.current = result.setupRef;
-      const resume = result.server.id === activeId ? target : undefined;
-      const next: SetupTarget = {
-        // A replacement connection needs fresh confirmation before using a saved instance.
-        stage: scan ? "scan" : resume?.instanceId ? "choose" : "link",
-        instanceId: resume?.instanceId, instanceRevision: resume?.instanceRevision,
-        chooseAgain: resume?.chooseAgain, pathRequired: resume?.pathRequired,
-        reviewRequired: !!selected || resume?.reviewRequired,
-        projectId: project?.id ?? resume?.projectId, environment: resume?.environment,
-      };
+      const next = pairingTarget(result.server.id === activeId ? target : undefined, scan, !!selected, project?.id);
       setTarget(next);
       if (user) {
         const approved = { ...result.server, setupRef: result.setupRef };

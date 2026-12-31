@@ -4,7 +4,7 @@ import { buildWikiDirectoryPaths } from "./wiki-directory.js";
 import { apiTopic, apiTopicPath, guidePath, referencePath } from "./wiki-api-topic.js";
 import { readingPaths, wikiSourceContext } from "./wiki-topics.js";
 import { WikiReadConflict, wikiReadEpoch } from "./wiki-access.js";
-import { latestEdition, outlineVolume, readingSection, sharedSection } from "./wiki-outline-plans.js";
+import { latestEdition, outlineVolume, readingSection, sharedSection } from "./wiki-outline-sections.js";
 import { wikiCatalog, WIKI_SOURCE_MEMBER_SQL, type ArticleSource } from "./wiki-plans.js";
 import type { SourceOutline } from "./wiki-source-outline.js";
 

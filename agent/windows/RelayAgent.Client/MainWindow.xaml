@@ -1270,7 +1270,7 @@
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Text="Client update" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4"/>
                                     <TextBlock x:Name="UpdateStatusText"
-                                               Text="Current version v1.1.0"
+                                               Text="Current version"
                                                Foreground="{StaticResource MutedBrush}"
                                                TextWrapping="Wrap"
                                                LineHeight="22"/>

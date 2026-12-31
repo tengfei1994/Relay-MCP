@@ -2,7 +2,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, read
 import { join } from "path";
 import { validateStateId } from "./state-id.js";
 import { classifyRemoteError, RemoteCommandTimeoutError } from "./remote-runner.js";
-import { emitRelayEvent, type RelayEventSink } from "../knowledge/event-sink.js";
+import { emitRelayEvent, type RelayEventSink } from "./event-sink.js";
 import { sanitizeAuditArguments } from "./audit-sanitizer.js";
 import { extractExecutionSummaryStreams } from "./output.js";
 import "dotenv/config";

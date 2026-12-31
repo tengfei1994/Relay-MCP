@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -23,6 +23,8 @@ const registrarFiles = [
   "src/mcp/tools/jobs.ts",
   "src/mcp/tools/playwright.ts",
   "src/mcp/tools/samplemanager.ts",
+  ...readdirSync(new URL("../src/mcp/tools/samplemanager/", import.meta.url))
+    .filter(name => name.endsWith(".ts")).sort().map(name => "src/mcp/tools/samplemanager/" + name),
   "src/mcp/tools/knowledge.ts",
   "src/mcp/tools/diagnostics.ts",
   "src/mcp/tools/deployment.ts",

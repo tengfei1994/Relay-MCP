@@ -1,5 +1,7 @@
 # Relay Agent Windows Client
 
+The current source version is v1.1.1. The assembly and updater use the version in `RelayAgent.Client/AssemblyInfo.cs`.
+
 This folder contains a small Windows Agent package:
 
 - `RelayAgent.Client.exe`: one-file WPF UI and Windows Service host.

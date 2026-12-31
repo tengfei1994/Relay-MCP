@@ -39,6 +39,9 @@ for (const dir of ["src", "frontend/src"]) {
       if (!target || target.resolvedFileName.endsWith(".d.ts")) continue;
       const to = label(target.resolvedFileName);
       edges.add(to);
+      if (from.startsWith("src/shared/") && to.startsWith("src/knowledge/")) {
+        errors.add("Shared code imports Knowledge: " + from + " -> " + to);
+      }
       if (to === "frontend/src/App.tsx" && from !== "frontend/src/main.tsx") {
         errors.add("Import shared state from context, not App: " + from);
       }

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { validateStateId } from "./state-id.js";
-import { emitRelayEvent, type RelayEventSink } from "../knowledge/event-sink.js";
+import { emitRelayEvent, type RelayEventSink } from "./event-sink.js";
 import { classifyRemoteError } from "./remote-runner.js";
 import "dotenv/config";
 

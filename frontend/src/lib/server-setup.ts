@@ -225,3 +225,47 @@ export function checkConnection(previous: RelayServerSummary, fresh: RelayServer
     throw new Error("Test SSH in Servers before continuing setup.");
   }
 }
+
+export function pairingTarget(resume: SetupTarget | undefined, scan: boolean, replacing: boolean, projectId?: number): SetupTarget {
+  // A replacement connection needs fresh confirmation before using a saved instance.
+  return {
+    stage: scan ? "scan" : resume?.instanceId ? "choose" : "link",
+    instanceId: resume?.instanceId, instanceRevision: resume?.instanceRevision,
+    chooseAgain: resume?.chooseAgain, pathRequired: resume?.pathRequired,
+    reviewRequired: replacing || resume?.reviewRequired,
+    projectId: projectId ?? resume?.projectId, environment: resume?.environment,
+  };
+}
+
+type Choice = InstanceRecord | CandidateRecord;
+type Selection = {
+  selected?: Choice;
+  missingId?: number;
+  chooseAgain: boolean;
+  acknowledged: boolean;
+};
+type SelectionAction =
+  | { type: "pick"; item?: Choice }
+  | { type: "missing"; id?: number }
+  | { type: "acknowledge"; checked: boolean }
+  | { type: "continue" };
+
+export function reduceSelection(state: Selection, action: SelectionAction): Selection {
+  switch (action.type) {
+    case "pick":
+      // An unsaved discovery cannot be identified across scans.
+      return action.item
+        ? { selected: action.item, chooseAgain: !("id" in action.item), acknowledged: false }
+        : { ...state, selected: undefined, acknowledged: false };
+    case "missing":
+      return { ...state, missingId: action.id };
+    case "acknowledge":
+      return { ...state, acknowledged: action.checked };
+    case "continue":
+      return { ...state, missingId: undefined, chooseAgain: false };
+  }
+}
+
+export function cancelSetup(prior: SetupTarget | undefined, reviewRequired: boolean): SetupTarget | undefined {
+  return reviewRequired ? { stage: "choose", ...prior, reviewRequired: true } : prior;
+}

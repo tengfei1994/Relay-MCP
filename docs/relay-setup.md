@@ -30,6 +30,8 @@ chmod 600 .env
 node --env-file=.env scripts/knowledge-engine.mjs install --bundle /absolute/path/to/bundle
 ```
 
+如果 Web 服务的 `PORT` 不是默认的 `3000`，请在上面的安装命令末尾加上 `--gateway-url http://127.0.0.1:<port>/internal/knowledge-engine/v1`，将 `<port>` 替换为实际 Web 端口。安装器的 `--port` 仅设置引擎自身的端口。
+
 构建并启动 Relay。
 
 ```bash

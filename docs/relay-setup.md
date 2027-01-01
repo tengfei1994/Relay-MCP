@@ -6,7 +6,7 @@
 
 ## 快速部署
 
-准备一台 Linux 主机，安装 Node.js（推荐 22 LTS）、npm 和 PM2。
+准备一台 Linux 主机，安装 Node.js（推荐 22 LTS）、npm、PM2、Git 和 curl。启用托管知识引擎时还需安装 Python 3。
 
 ```bash
 git clone https://github.com/tengfei1994/Relay-MCP.git ~/Relay-MCP
@@ -40,14 +40,20 @@ mkdir -p logs
 pm2 start ecosystem.config.cjs
 ```
 
-检查服务是否就绪。若修改了 `PORT` 或 `MCP_PORT`，请替换以下默认端口。
+启用托管知识引擎时，先等待引擎就绪。仅在设置了 `KNOWLEDGE_ENGINE_ENABLED=false` 时跳过此命令。
+
+```bash
+node --env-file=.env scripts/knowledge-engine.mjs wait
+```
+
+再检查 Web 和 MCP 是否就绪。若修改了 `PORT` 或 `MCP_PORT`，请替换以下默认端口。
 
 ```bash
 curl -fsS http://127.0.0.1:3000/api/health &&
 curl -fsS http://127.0.0.1:3001/mcp/health/ready
 ```
 
-两项检查都成功后再执行 `pm2 save`。若就绪检查返回 HTTP 503，请等待初始化完成或检查服务日志，暂缓开放访问。
+所有已启用服务的检查都成功后再执行 `pm2 save`。若就绪检查返回 HTTP 503，请等待初始化完成或检查服务日志，暂缓开放访问。
 
 ## 更新已有部署
 
@@ -67,7 +73,7 @@ curl -fsS http://127.0.0.1:3001/mcp/health/ready
 )
 ```
 
-重新运行[快速部署](#快速部署)中的健康检查。确认两个服务均可用后，再执行 `pm2 save` 并恢复接收任务。
+重新运行[快速部署](#快速部署)中的健康检查。确认 Web、MCP 及已启用的托管知识引擎均就绪后，再执行 `pm2 save` 并恢复接收任务。
 
 ## 初始配置
 

@@ -18,14 +18,53 @@
 
 </div>
 
-## 可以用它做什么
+## Relay MCP 是什么
 
-| 场景 | 可以这样问 AI 助手 |
+Relay MCP 让 Codex、Claude、Cursor 等 AI 编程助手访问团队已有的服务器和知识库。你在自己的网络中部署 Relay，在 Web 控制台管理连接和权限。助手通过[模型上下文协议（MCP）](https://modelcontextprotocol.io/)调用工具，无需持有目标机的 SSH 私钥或 Windows Agent 凭证。
+
+一个项目可以有多个环境。例如，`MyProject` 的 `test` 指向测试机，`production` 指向生产机。每个环境都可以绑定远程目录和 SampleManager 实例。给助手签发只允许访问测试机的只读令牌后，它可以读取测试日志，但无法重启测试服务，也无法访问生产机。
+
+## 核心功能
+
+| 你要完成的工作 | Relay 提供的能力 |
 | --- | --- |
-| 排查故障 | “查看 MyProject 测试环境最近一小时的错误日志，按出现次数归类。” |
-| 远程部署 | “把这次构建的文件上传到测试机，校验文件哈希，再汇报部署结果。” |
-| SampleManager LIMS | “检查目标实例的表结构，列出与预期定义不一致的字段。” |
-| 知识检索 | “查找这个功能在 21.1 和 21.3 版手册中的差异，附上原文出处。” |
+| 排查故障 | 查看远程文件、服务状态和日志，按时间范围或部署记录定位异常。 |
+| 传输文件与部署 | 在本地、项目工作区和目标机之间传输文件，校验 SHA-256，跟踪长任务的进度与结果。 |
+| 开发 SampleManager LIMS | 识别同一台服务器上的不同实例，检查表结构和工作流，编译 .NET 项目，备份并部署程序集。 |
+| 验证 Web 应用 | 通过 Windows Agent 运行 Playwright 测试套件，查看运行状态并取回测试产物。 |
+| 查阅资料与交接项目 | 检索带出处的产品文档，通过 Wiki 比较版本差异，让新会话查到团队已确认的项目决策。 |
+
+## 一次远程调用如何完成
+
+> 帮我查看 MyProject 的 test 环境中 `app.log` 的最后 100 行，归纳重复出现的错误。只读，不重启服务。
+
+```mermaid
+flowchart TD
+    C["AI 助手"] <-->|"Streamable HTTP · /mcp"| R["Relay MCP · 校验权限与选择目标"]
+    R <-->|"SSH / SFTP"| S["SSH 目标机"]
+    R <-->|"提交任务 · 读取结果"| Q["Agent 任务队列"]
+    A["Windows Agent"] -->|"主动轮询 · 回传结果"| W["Relay Web API"]
+    W <-->|"领取任务 · 写入结果"| Q
+```
+
+1. **确认目标。** 助手用 `project_server_links_list` 查看 `test` 关联的服务器和远程目录。确认日志文件的完整路径后，再调用 `fetch_logs`，传入项目、环境、`logPath` 和 `lines: 100`。
+2. **校验权限。** Relay 对每次请求验证令牌，记录工具名和脱敏后的参数，并检查操作和目标是否在授权范围内。只读令牌可以调用 `fetch_logs`，不能执行任意 Shell 命令。
+3. **读取日志。** 对 SSH 主机，Relay 直接连接目标机。对无法开放入站端口的 Windows 主机，Relay 将任务放入队列，由目标机上的 Agent 主动向 Web API 领取任务并回传结果。
+4. **返回结果。** Relay 返回日志片段，并用 `truncated` 标明输出是否被截断。助手据此汇总错误，必要时缩小查询范围，继续排查。
+
+**长任务如何跟踪？** 以[异步编译并部署 SampleManager 程序集](src/mcp/tools/samplemanager/build.ts)为例。使用读写令牌启动任务后，助手可以用 `jobId` 查询执行进度，用 `deploymentId` 查看部署阶段、文件哈希和备份记录。即使客户端等待超时，也可以先查状态，避免重复部署。
+
+## 实现路径
+
+Relay 的服务端使用 Node.js 和 TypeScript。[React 控制台](frontend/src/App.tsx)通过 [Fastify Web API](src/server/index.ts) 管理项目、服务器和令牌。AI 助手通过独立的 Express 服务调用 MCP 工具。上面的日志查询涉及三个环节。
+
+| 环节 | 实现入口 |
+| --- | --- |
+| 接收请求 | [MCP 入口](src/mcp/index.ts) 处理 HTTP 请求、令牌校验和审计。[工具目录](src/shared/tool-catalog.ts) 标注各工具的读写权限。 |
+| 解析目标 | [日志工具](src/mcp/tools/deployment-logs.ts) 解析行数和时间范围，调用 [`getRunner`](src/mcp/register-tools.ts) 根据项目关联选择执行方式。 |
+| 远程执行 | [SSH 执行器](src/shared/remote-runner.ts) 直连主机。[Agent 执行器](src/shared/agent-remote-runner.ts) 提交任务，[Web API](src/server/routes/agents.ts) 和 [Windows 服务](agent/windows/RelayAgent.Service/RelayAgentService.cs) 负责领取与回传。 |
+
+知识检索走另一条路径。[知识工具](src/mcp/tools/knowledge.ts) 按授权范围查询[产品文档](src/knowledge/product-search-v2.ts)和[项目记忆](src/knowledge/memory-v2.ts)，无需在目标服务器上执行命令。
 
 ## 第一次接入
 

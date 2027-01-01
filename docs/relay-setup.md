@@ -38,15 +38,16 @@ node --env-file=.env scripts/knowledge-engine.mjs install --bundle /absolute/pat
 npm run build
 mkdir -p logs
 pm2 start ecosystem.config.cjs
-pm2 save
 ```
 
-默认 Web 端口是 `3000`，MCP 端口是 `3001`。
+检查服务是否就绪。若修改了 `PORT` 或 `MCP_PORT`，请替换以下默认端口。
 
 ```bash
-curl http://127.0.0.1:3000/api/health
-curl http://127.0.0.1:3001/mcp/health
+curl -fsS http://127.0.0.1:3000/api/health &&
+curl -fsS http://127.0.0.1:3001/mcp/health/ready
 ```
+
+两项检查都成功后再执行 `pm2 save`。若就绪检查返回 HTTP 503，请等待初始化完成或检查服务日志，暂缓开放访问。
 
 ## 更新已有部署
 

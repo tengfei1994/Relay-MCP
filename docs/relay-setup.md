@@ -19,7 +19,8 @@ chmod 600 .env
 
 启动前编辑刚刚复制的 `.env`，可对照[配置示例](../.env.example)检查以下设置。
 
-- 为 `JWT_SECRET` 和 `MCP_SECRET` 分别生成随机密钥，替换示例值。将 `RELAY_PUBLIC_URL` 设为 Agent 能访问的 Web 服务地址。
+- 为 `JWT_SECRET` 和 `MCP_SECRET` 分别生成随机密钥，替换示例值。
+- 将 `RELAY_PUBLIC_URL` 设为 MCP 客户端和 Windows Agent 均可访问的 Web 服务根地址，例如 `https://relay.example.com`。文件上传和下载链接使用这个地址，请勿在末尾添加 `/mcp`。
 - 确保服务账号能写入工作区和数据库目录。默认工作区为 `/workspace`。如需更改，请同步检查 `RELAY_STATE_ROOT` 和 `KNOWLEDGE_DB_PATH`。
 - 默认启用托管知识引擎，需按[引擎运维指南](managed-knowledge-engine-operations.md)安装引擎。如果仅使用远程操作功能，可在首次启动前设置 `KNOWLEDGE_ENGINE_ENABLED=false`。
 

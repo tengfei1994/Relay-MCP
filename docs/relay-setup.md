@@ -21,8 +21,16 @@ chmod 600 .env
 
 - 为 `JWT_SECRET` 和 `MCP_SECRET` 分别生成随机密钥，替换示例值。
 - 将 `RELAY_PUBLIC_URL` 设为 MCP 客户端和 Windows Agent 均可访问的 Web 服务根地址，例如 `https://relay.example.com`。文件上传和下载链接使用这个地址，请勿在末尾添加 `/mcp`。
-- 确保服务账号能写入工作区和数据库目录。默认工作区为 `/workspace`。如需更改，请同步检查 `RELAY_STATE_ROOT` 和 `KNOWLEDGE_DB_PATH`。
-- 默认启用托管知识引擎，需按[引擎运维指南](managed-knowledge-engine-operations.md)安装引擎。如果仅使用远程操作功能，可在首次启动前设置 `KNOWLEDGE_ENGINE_ENABLED=false`。
+- 确保服务账号能写入工作区和数据库目录。默认工作区为 `/workspace`。如需更改，请同步检查 `RELAY_STATE_ROOT`、`KNOWLEDGE_DB_PATH` 和 `SSH_KEYS_DIR`。
+- 默认启用托管知识引擎。如果仅使用远程操作功能，可在首次启动前设置 `KNOWLEDGE_ENGINE_ENABLED=false` 并跳过下面的引擎安装命令。
+
+启用引擎时，先按[引擎运维指南](managed-knowledge-engine-operations.md)构建并验证引擎包。然后在当前仓库根目录以运行 Relay 的账号执行以下命令，将示例路径替换为引擎包的实际绝对路径。此方式无需再运行 `deploy.sh`。
+
+```bash
+node --env-file=.env scripts/knowledge-engine.mjs install --bundle /absolute/path/to/bundle
+```
+
+构建并启动 Relay。
 
 ```bash
 npm run build
@@ -40,17 +48,23 @@ curl http://127.0.0.1:3001/mcp/health
 
 ## 更新已有部署
 
-先备份配置、数据库和构建产物，确认没有正在运行的任务。以下命令适用于无需迁移数据库或更新引擎的应用更新。
+以下步骤适用于已有 PM2 部署、允许短暂停机且无需迁移数据库或更新引擎的情况。先备份配置、数据库和构建产物，安排维护窗口，停止接收新任务并等待已有任务结束。
+
+在仓库目录中执行以下命令。`npm ci` 会替换依赖目录，因此先停止 Web 和 MCP 进程。任何步骤失败都应先排查或恢复旧版本，再启动服务。
 
 ```bash
-cd ~/Relay-MCP
-git pull --ff-only
-npm ci
-npm ci --prefix frontend
-npm run build
-pm2 restart remote-ops-web remote-ops-mcp --update-env
-pm2 save
+(
+  set -e
+  pm2 stop remote-ops-web remote-ops-mcp
+  git pull --ff-only
+  npm ci --include=dev
+  npm ci --prefix frontend --include=dev
+  npm run build
+  pm2 restart remote-ops-web remote-ops-mcp --update-env
+)
 ```
+
+重新运行[快速部署](#快速部署)中的健康检查。确认两个服务均可用后，再执行 `pm2 save` 并恢复接收任务。
 
 ## 初始配置
 

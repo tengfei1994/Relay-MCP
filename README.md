@@ -1,8 +1,22 @@
+<div align="center">
+
 # Relay MCP
 
-Relay MCP 是一个自托管的 MCP 服务。它让 Codex、Claude、Cursor 等 AI 助手在授权范围内操作远程服务器、检索项目资料，并协助开发和部署 SampleManager LIMS。
+**让 AI 编程助手安全地操作远程服务器、Windows 主机与 SampleManager LIMS 的自托管中继。**
+
+[![Release](https://img.shields.io/github/v/release/tengfei1994/Relay-MCP?color=2563eb)](https://github.com/tengfei1994/Relay-MCP/releases)
+[![Last commit](https://img.shields.io/github/last-commit/tengfei1994/Relay-MCP)](https://github.com/tengfei1994/Relay-MCP/commits)
+[![License](https://img.shields.io/badge/license-MIT-64748b)](#license)
+
+[![Node.js](https://img.shields.io/badge/Node.js-22%20LTS-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-6d28d9)](https://modelcontextprotocol.io/)
+[![SQLite](https://img.shields.io/badge/SQLite-better--sqlite3-003b57?logo=sqlite&logoColor=white)](https://sqlite.org/)
+[![Agent](https://img.shields.io/badge/Agent-Windows%20.NET%20WPF-0078d4?logo=windows&logoColor=white)](https://github.com/tengfei1994/Relay-MCP/releases)
 
 [部署 Relay](docs/relay-setup.md) · [接入 MCP 客户端](docs/relay-setup.md#接入-mcp-客户端) · [下载 Windows Agent](https://github.com/tengfei1994/Relay-MCP/releases/latest) · [工具清单](docs/mcp-tools.md)
+
+</div>
 
 ## 可以用它做什么
 

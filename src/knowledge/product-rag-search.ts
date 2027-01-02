@@ -20,7 +20,7 @@ export function compareEditions(a: string, b: string) {
 /** Collapse only already authorized candidates. Keep separate steps from the
  * chosen edition. Different pictures remain discoverable in visual searches. */
 export function distinctProductEditions<T extends object>(store: KnowledgeStore, rows: T[], idOf: (row: T) => string,
-    query: string, visual = false, publishedIds?:Set<string>, previouslyDistinct?: Set<string>): (T & EditionInfo)[] {
+    query: string, visual = false, publishedIds?:Set<string>, previouslyDistinct?: Set<string>, publications?:Row[]): (T & EditionInfo)[] {
   if (!query.trim() || !rows.length || routeProductSearchIntent({ query }).intent === "version_comparison") return rows;
   const selected = new Set(rows.map(idOf).filter(Boolean));
   // Graph expansion may reintroduce a suppressed edition. Recheck the
@@ -33,7 +33,7 @@ export function distinctProductEditions<T extends object>(store: KnowledgeStore,
   }
   const ids = [...new Set([...selected,...previous.keys()])];
   if (ids.length < 2 && !rows.some(row=>(row as EditionInfo).versionSources)) return rows;
-  const sources = store.db.prepare(`SELECT document_id,content_key,source_sha256,version,product,solution,module,language,authority
+  const sources = store.db.prepare(`SELECT document_id,content_key,source_sha256,body_sha256,version,product,solution,module,language,authority
     FROM ${liveProductSources} WHERE document_id IN (SELECT value FROM json_each(?))`)
     .all(JSON.stringify(ids)) as Row[];
   const groups = new Map<string,Row[]>();
@@ -48,8 +48,16 @@ export function distinctProductEditions<T extends object>(store: KnowledgeStore,
       images.set(image.document_id,figures);
     }
   }
+  // A restored extraction may now have a valid fingerprint while an older
+  // direct publication still indexes an edited body. Keep that hit separate.
+  const receipts = publications && new Map(publications.map(row=>[engineLocalId(row),row]));
   for (const s of sources) {
     if (!selected.has(String(s.document_id)) && previous.get(String(s.document_id))!==s.source_sha256) continue;
+    if (receipts) {
+      const row=receipts.get(String(s.document_id));
+      if (!row || row.raw_sha256!==s.source_sha256 || row.product_version!==s.version ||
+          (!row.rag_alias && (row.content_sha256 ?? (row.legacy as Row|undefined)?.content_sha256)!==s.body_sha256)) continue;
+    }
     const key = JSON.stringify([s.content_key,s.product,s.solution,s.module,s.language,s.authority,images.get(s.document_id)]);
     const group = groups.get(key) ?? [];
     group.push(s);
@@ -65,7 +73,8 @@ export function distinctProductEditions<T extends object>(store: KnowledgeStore,
     if (previouslyDistinct && group.filter(s=>previouslyDistinct.has(String(s.document_id))).length>1) continue;
     const versionSources = group.map(s => ({ version:String(s.version),documentId:String(s.document_id),sourceSha256:String(s.source_sha256) }))
       .sort((a,b) => compareEditions(a.version,b.version));
-    const winner = versionSources.find(s=>selected.has(s.documentId));
+    const winner = versionSources.find(s=>selected.has(s.documentId) && previouslyDistinct?.has(s.documentId))
+      ?? versionSources.find(s=>selected.has(s.documentId));
     if (!winner) continue;
     for (const other of versionSources) if (other !== winner) skip.add(other.documentId);
     metadata.set(winner.documentId,{versionSources,availableVersions:versionSources.map(s => s.version)});
@@ -124,7 +133,7 @@ export function engineCandidates(store: KnowledgeStore, rows: Row[], query: stri
   const result = new Map<string,(Row & EditionInfo)[]>();
   const owners = new Map(rows.filter(row => !row.rag_alias && row.project_id==null && row.environment==null)
     .map(row => [engineLocalId(row),row]));
-  for (const row of distinctProductEditions(store,rows,engineLocalId,query,visual)) {
+  for (const row of distinctProductEditions(store,rows,engineLocalId,query,visual,undefined,undefined,rows)) {
     const id = String(row.external_document_id);
     const group = result.get(id) ?? [];
     group.push(row);

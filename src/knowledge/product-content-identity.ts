@@ -33,7 +33,7 @@ export function helpContentIdentity(html: string, sourcePath = "") {
   const rootId = madcap ? "mc-main-content" : "i-body-content";
   if (!html.includes(rootId) || html.includes("\ufffd")) return;
   const roots: Tree.Element[] = [], titles: string[] = [], trails: string[] = [];
-  let customStyles = false, usesNewBadge = false;
+  let customStyles = false, usesNewBadge = false, customBase = false;
   if (madcap) {
     // Many Flare topics are called "Overview". Require the entire stable
     // path inside the book as well as a matching title and article.
@@ -45,6 +45,7 @@ export function helpContentIdentity(html: string, sourcePath = "") {
     if ("tagName" in node) {
       if (attr(node,"id") === rootId && (!madcap || attr(node,"role") === "main")) roots.push(node);
       if (node.tagName === "title") titles.push(compact(text(node)));
+      if (node.tagName === "base") customBase=true;
       if (node.tagName === "style" && compact(text(node)) &&
           compact(text(node)) !== '.i-is-new .i-page-title-text::after, ul#i-dt-root li.i-is-new>a::after { content: "New" }')
         customStyles = true;
@@ -57,7 +58,7 @@ export function helpContentIdentity(html: string, sourcePath = "") {
   if (roots.length !== 1 || titles.length !== 1 || !titles[0] || trails.length !== 1 || !trails[0]) return;
   // Do not attempt CSS cascading. The standard, unused Innovasys New badge
   // is the only known inline stylesheet difference between supported exports.
-  if (customStyles || usesNewBadge) return;
+  if (customStyles || usesNewBadge || customBase) return;
   const tokens: unknown[] = [];
   let pending = "", hasText = false, hasImage = false, afterInline = false;
   const flush = (inline = false) => {
@@ -158,8 +159,11 @@ export function helpContentIdentity(html: string, sourcePath = "") {
   // A generated field label can repeat the C# attribute verbatim. Keep a
   // missing or conflicting identifier, and never edit the declaration.
   const field = typeof tokens[0] === "string" && /^Structure Field ([A-Z_][A-Z_0-9]*) Syntax$/.exec(tokens[0]);
-  if (field && tokens.some(t => Array.isArray(t) && t[0] === "pre" &&
-    t[1].split("\n").some((line: string) => line.trim() === '[StructureFieldName("' + field[1] + '")]'))) tokens[0] = "Syntax";
+  if (field) {
+    const declarations = tokens.flatMap(t => Array.isArray(t) && t[0]==="pre"
+      ? String(t[1]).split("\n").filter(line=>line.includes("StructureFieldName")) : []);
+    if (declarations.length===1 && declarations[0].trim()==='[StructureFieldName("' + field[1] + '")]') tokens[0] = "Syntax";
+  }
   if (!hasText || !tokens.length) return;
   const topic = digest([madcap ? "flare-topic-v1" : "help-topic-v1",titles[0],trails[0]]);
   return { topic, key: digest(["help-content-v2",topic,tokens]), hasImage };

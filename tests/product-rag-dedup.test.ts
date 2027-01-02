@@ -69,6 +69,9 @@ test("content proof tolerates template changes but protects parameters, literals
     ["<table><tr><td>A</td></tr></table><table><tr><td>B</td></tr></table>","<table><tr><td>A</td></tr><tr><td>B</td></tr></table>"],
   ]) assert.notEqual(key(help(1,a)),key(help(2,b)));
   assert.notEqual(key(help(1)),key(help(1).replace("Forms","Batch")));
+  assert.equal(key(help(1).replace("<head>",'<head><base href="https://example.org/">')),undefined);
+  const fields=(name:string)=>help(1,'Structure Field '+name+' Syntax<pre>[StructureFieldName("A")]\n[StructureFieldName("B")]</pre>');
+  assert.notEqual(key(fields("A")),key(fields("B")));
   assert.equal(key(help(1).replace("i-body-content","other")),undefined);
   assert.equal(key(help(1,"bad\ufffddata")),undefined);
   assert.equal(key(help(1,'<style>.hidden{display:none}</style>Feature <span class="hidden">not </span>supported')),undefined);
@@ -561,6 +564,9 @@ test("already indexed originals are retained but only one is searched per equiva
   assert.equal(result.references[0].documentId,second);
   assert.deepEqual(result.references[0].availableVersions,["21.3","21.1"]);
   assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_weknora_documents WHERE status='published'").pluck().get(),2);
+  store.db.prepare("UPDATE knowledge_migration_documents SET content_sha256=? WHERE local_document_id=?").run("f".repeat(64),first);
+  assert.equal((await searchPublicProductChunks(store,{query:"Calibration"},control as never)).references.length,2);
+  assert.equal((await searchProductBackend(store,{userId:1,query:"Calibration"},control as never)).length,2);
 });
 
 test("a later parser publication wins within one generation but historical chunk reads still work",async t => {
@@ -697,6 +703,7 @@ test("regrouping graph neighbors retains other authorized editions only",t=>{
   const group=(rows:{id:string}[],allowed=ids)=>distinctProductEditions(store,rows,row=>row.id,"Calibration",false,new Set(allowed));
   const expanded=[...group(ids.map(id=>({id}))),{id:ids[0]}];
   const retained=ids.slice(0,2).map(id=>({id}));
+  assert.equal(distinctProductEditions(store,retained,row=>row.id,"Calibration",false,undefined,new Set([ids[0]]))[0].id,ids[0]);
   assert.equal(distinctProductEditions(store,retained,row=>row.id,"Calibration",false,undefined,new Set(ids)).length,2);
   assert.deepEqual(group(expanded)[0].availableVersions,["21.3","21.2","21.1"]);
   assert.deepEqual(group(expanded,[ids[0],ids[2]])[0].availableVersions,["21.3","21.1"]);

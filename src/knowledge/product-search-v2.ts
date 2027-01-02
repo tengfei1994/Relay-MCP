@@ -20,7 +20,7 @@ function imageSource(row: Row, chunk?: WeKnoraChunk) {
 }
 
 function engineRows(store: KnowledgeStore, knowledgeBaseId: string, input: Partial<ProductSearchInput> = {}, id?:string): Row[] {
-  const rows = store.db.prepare(`SELECT w.*,link.local_document_id FROM knowledge_weknora_documents w
+  const rows = store.db.prepare(`SELECT w.*,link.local_document_id,link.content_sha256 FROM knowledge_weknora_documents w
     LEFT JOIN knowledge_migration_documents link ON link.rowid=(
       SELECT md.rowid FROM knowledge_migration_documents md JOIN knowledge_migrations m ON m.id=md.migration_id
       WHERE md.document_id=w.id AND md.status='published' AND m.status='published' ORDER BY m.published_at DESC LIMIT 1)

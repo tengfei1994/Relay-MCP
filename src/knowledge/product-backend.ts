@@ -61,7 +61,7 @@ async function controlPlane(store: KnowledgeStore, injected?: ProductBackendCont
   });
 }
 function legacyMetadataByDocument(store: KnowledgeStore): Map<string, Row> {
-  const rows = store.db.prepare(`SELECT md.document_id,md.local_document_id,d.id AS local_exists,d.project_name_snapshot,d.source_commit,p.document_family_id,p.document_type,p.authority,p.diff_review_status
+  const rows = store.db.prepare(`SELECT md.document_id,md.local_document_id,md.content_sha256,d.id AS local_exists,d.project_name_snapshot,d.source_commit,p.document_family_id,p.document_type,p.authority,p.diff_review_status
     FROM knowledge_migration_documents md JOIN knowledge_migrations m ON m.id=md.migration_id
     LEFT JOIN knowledge_documents d ON d.id=md.local_document_id AND d.kind='product_document'
     LEFT JOIN knowledge_product_documents p ON p.id=md.local_document_id
@@ -72,7 +72,7 @@ function legacyMetadataByDocument(store: KnowledgeStore): Map<string, Row> {
     const documentId = String(row.document_id);
     if (result.has(documentId)) continue;
     result.set(documentId, row.local_exists ? {
-      project_name_snapshot: row.project_name_snapshot, source_commit: row.source_commit, document_family_id: row.document_family_id,
+      content_sha256:row.content_sha256, project_name_snapshot: row.project_name_snapshot, source_commit: row.source_commit, document_family_id: row.document_family_id,
       document_type: row.document_type, authority: row.authority, diff_review_status: row.diff_review_status, localDocumentId: row.local_document_id,
     } : { localDocumentId: row.local_document_id });
   }
@@ -337,9 +337,10 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
   const augmented = await augmentProductRows(store, input, hits, injected);
   if (augmented === hits) return hits.slice(0,limit);
   assertScope(store,input);
-  const visible = new Set(publishedRows(store,input,control.knowledgeBaseId).map(engineLocalId));
+  const publications = publishedRows(store,input,control.knowledgeBaseId);
+  const visible = new Set(publications.map(engineLocalId));
   return distinctProductEditions(store,augmented.filter(row=>visible.has(String(row.id))),row => String(row.id),input.query,false,visible,
-    new Set(hits.map(row=>String(row.id)))).slice(0, limit);
+    new Set(hits.map(row=>String(row.id))),publications).slice(0, limit);
 }
 
 export async function getProductBackend(store: KnowledgeStore, input: ProductBackendScope & { documentId: string }, injected?: ProductBackendControlPlane): Promise<Row> {

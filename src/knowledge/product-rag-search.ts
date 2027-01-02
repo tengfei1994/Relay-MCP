@@ -159,12 +159,18 @@ function visibleSpan(text:string) {
   const entities:Record<string,string> = {"&quot;":'"',"&lt;":"<","&gt;":">","&amp;":"&","&nbsp;":" ","&#39;":"'"};
   const markup = /<\/?(?:a|span|pre|code|b|i|em|strong|div|p|tr|td|th|table|tbody|thead)(?:\s[^<>]*)?>|<br\s*\/?>|\[(?=[^\]\n]+\]\([^()\n]+\))|\]\([^()\n]+\)|&(?:quot|lt|gt|amp|nbsp|#39);|\s+/gi;
   const offsets = new Uint32Array(text.length);
+  // Treat Markdown code fences and inline code as literal bytes. A token
+  // such as <b> inside a sample is part of the example, not presentation.
+  const literals = text.matchAll(/^[ \t]{0,3}(\x60{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]{0,3}\1[ \t]*$|(?![\s\S]))|(?<!\x60)(\x60+)(?!\x60)[^\n]*?(?<!\x60)\2(?!\x60)/gm);
+  let literal = literals.next().value;
   let value = "", cursor = 0;
   function copy(end:number) {
     for (let i=cursor; i<end; i++) offsets[value.length+i-cursor]=i;
     value+=text.slice(cursor,end);
   }
   for (const match of text.matchAll(markup)) {
+    while (literal && match.index>=literal.index+literal[0].length) literal=literals.next().value;
+    if (literal && match.index+match[0].length>literal.index) continue;
     copy(match.index);
     const token = match[0];
     const replacement = entities[token.toLowerCase()] ?? (/^(?:\s|<br)/i.test(token) ? " " : "");
@@ -245,8 +251,9 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
       const identical = body.trim()===passage || visibleSpan(body).value.trim()===visibleSpan(passage).value.trim();
       return ranked(valid,identical ? "identical" : "different");
     }
+    if (start>=0) return start===body.lastIndexOf(passage) ? intersect(start,start+passage.length) : [];
     const span = visibleSpan(passage).value.trim();
-    if (!span || (start < 0 && span.length < 8)) return [];
+    if (span.length < 8) return [];
     const rendered = visibleSpan(body);
     const offset = rendered.value.indexOf(span);
     if (offset < 0 || offset !== rendered.value.lastIndexOf(span)) return [];

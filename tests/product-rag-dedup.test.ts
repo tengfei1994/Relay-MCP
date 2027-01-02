@@ -707,3 +707,42 @@ test("a fallback after independent reindex uses only the current owner publicati
   control.client.getChunk=get;
   assert.deepEqual((await searchProductBackend(store,{...input,userId:1},control as never)).map(row=>row.id),[b]);
 });
+
+test("rolling back an unpublished owner retires staged proofs and permits a new batch",async t=>{
+  const {store,controller,ingest,stage}=fixture(t);
+  const a=ingest("21.1",help(1)),b=ingest("21.2",help(2));
+  const first=await stage([a],"original"), shared=await stage([b],"staged");
+  controller.rollback(first.id,1,"cancel");
+  assert.equal(controller.get(shared.id)?.mappingCounts.withdrawn,1);
+  assert.equal(store.db.prepare("SELECT withdrawal_reason FROM knowledge_migration_documents WHERE migration_id=?").pluck().get(shared.id),"shared_owner_rolled_back");
+  assert.throws(()=>controller.publish(shared.id,1),/withdrawn/);
+  controller.publish((await stage([b],"replacement")).id,1);
+});
+
+test("a literal match in a shared edition takes precedence over lossy markup removal",async t=>{
+  const {store,controller,ingest,stage,control}=fixture(t);
+  const content='foobar example and <pre>foo&lt;b&gt;bar</pre>';
+  const owner=ingest("21.1",help(1,content)), alias=ingest("21.2",help(2,content));
+  controller.publish((await stage([owner],"original")).id,1);
+  controller.publish((await stage([alias],"shared")).id,1);
+  const get=control.client.getChunk;
+  control.client.getChunk=async id=>({...await get(id),content:"foo<b>bar"});
+  const [hit]=(await searchPublicProductChunks(store,{query:"foo",productVersion:"21.2"},control as never)).references;
+  assert.equal(hit.documentId,alias);
+  assert.match(String(hit.snippet),/foo<b>bar/);
+});
+
+test("shared editions do not crowd out distinct matching documents",async t=>{
+  const {store,controller,ingest,stage,control}=fixture(t);
+  const a=ingest("21.1",help(1)), b=ingest("21.3",help(2)), other=ingest("22.1",help(3,"Calibration limit for a different procedure"));
+  controller.publish((await stage([a],"original")).id,1);
+  controller.publish((await stage([b],"shared")).id,1);
+  controller.publish((await stage([other],"independent")).id,1);
+  const ids=Array.from({length:180},(_,i)=>"first"+i);
+  store.db.prepare("UPDATE knowledge_weknora_documents SET external_chunk_ids_json=? WHERE external_document_id='remote1'").run(JSON.stringify(ids));
+  control.client.search=async input=>({retrievalRunId:"run",references:[...ids,"c2"].slice(0,(input as {limit?:number}).limit).map(chunkId=>
+    ({provider:"weknora" as const,documentId:chunkId==="c2"?"remote2":"remote1",chunkId,snippet:"Calibration limit",retrievalRunId:"run"}))});
+  control.client.getChunk=async chunkId=>({documentId:"remote1",chunkId,content:"Calibration limit",isEnabled:true,indexStatus:"ready"});
+  const found=await searchProductBackend(store,{userId:1,query:"Calibration",limit:2},control as never);
+  assert.deepEqual(found.map(row=>row.id),[b,other]);
+});

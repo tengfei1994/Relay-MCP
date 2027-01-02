@@ -392,6 +392,14 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
         WHERE r.owner_migration_id=? AND r.migration_id<>?
           AND m.status='published' AND d.status='published' LIMIT 1`).pluck().get(id,id);
       if (dependent) throw new Error("Roll back dependent Product migration first: " + dependent);
+      // A staged dependent has no live readers. Retire its unusable proof
+      // explicitly so the operator can reconcile it under a new batch key.
+      this.store.db.prepare(`UPDATE knowledge_migration_documents SET status='withdrawn',withdrawn_at=?,updated_at=?,
+        withdrawal_reason='shared_owner_rolled_back'
+        WHERE status='staged' AND (migration_id,local_document_id) IN (
+          SELECT r.migration_id,r.local_document_id FROM knowledge_product_rag_reuse r
+          JOIN knowledge_migrations m ON m.id=r.migration_id AND m.status IN ('created','staged')
+          WHERE r.owner_migration_id=? AND r.migration_id<>? )`).run(now,now,id,id);
       this.store.db.prepare(`UPDATE knowledge_weknora_documents SET status='staged',published_at=NULL,updated_at=?
         WHERE status='published' AND id IN (${retiring})`).run(now,id);
       // A repeated publish refreshes the physical timestamp. Undo that

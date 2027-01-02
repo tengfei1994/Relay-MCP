@@ -248,12 +248,22 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
   if (!input.query?.trim()) return rows.slice(0, limit).map(row => dto(store, row));
   const byExternalId = engineCandidates(store,rows,input.query);
   const shared = [...byExternalId.values()].some(group=>group.some(r=>r.rag_alias));
-  const budget = Math.min(200, shared ? 3*limit : limit);
-  const result = await engine(() => control.client.search({ query: input.query!.trim(), knowledgeIds: [...byExternalId.keys()], limit: budget, distinctDocuments: !shared,
+  // Keep the engine's full document-search window. Shortening the chunk
+  // window before grouping lets a long manual crowd out every other source.
+  const result = await engine(() => control.client.search({ query: input.query!.trim(), knowledgeIds: [...byExternalId.keys()], limit: shared ? 200 : limit, distinctDocuments: !shared,
     documentMetadata: Object.fromEntries([...byExternalId].map(([id,group]) => [id,metadata(group[0])])) }));
   if (result.degraded) throw new WeKnoraError("unavailable", "Product Knowledge search is degraded; no local fallback was used");
+  const perDocument = new Map<string,number>();
+  const references = result.references.filter(ref=>{
+    const group = byExternalId.get(ref.documentId);
+    if (!group) throw new WeKnoraError("invalid_response","Product Knowledge returned a reference outside the authorized scope");
+    const count = perDocument.get(ref.documentId) ?? 0;
+    if (count>=(group.some(r=>r.rag_alias) ? 3 : 1)) return false;
+    perDocument.set(ref.documentId,count+1);
+    return true;
+  });
   const passages = new Map<string,string>();
-  for (const ref of result.references) {
+  for (const ref of references) {
     const original = byExternalId.get(ref.documentId);
     if (!original) throw new WeKnoraError("invalid_response", "Product Knowledge returned a reference outside the authorized scope");
     const chunkId = ref.chunkId;
@@ -279,7 +289,7 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
   const found = new Map<string, Row>();
   const fallbacks = new Map<string,string>();
   const evidence = editionEvidence(store,input.query);
-  for (const ref of result.references) {
+  for (const ref of references) {
     const candidates = current.get(ref.documentId);
     if (!candidates || !byExternalId.has(ref.documentId)) throw new WeKnoraError("invalid_response", "Product Knowledge returned a reference outside the authorized scope");
     const passage = passages.get(JSON.stringify([ref.documentId,ref.chunkId])) ?? ref.snippet ?? "";

@@ -101,7 +101,9 @@ export function helpContentIdentity(html: string, sourcePath = "") {
       hasText ||= !!compact(text(node));
       return;
     }
-    if (tag === "pre" || tag === "code" || hasClass(node,"codeSnippetBody")) {
+    const unwrappedSyntax = syntax && node.childNodes.some(child =>
+      "tagName" in child ? child.tagName!=="pre" && child.tagName!=="code" : !!compact(text(child)));
+    if (tag === "pre" || tag === "code" || hasClass(node,"codeSnippetBody") || unwrappedSyntax) {
       flush(!["pre","div","section","article","p"].includes(tag));
       const literal = text(node);
       // Text alone erases <br>, block boundaries and nested markup in examples.

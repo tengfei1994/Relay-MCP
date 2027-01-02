@@ -40,6 +40,8 @@ test("content proof tolerates template changes but protects parameters, literals
     ['<span title="30 seconds">Timeout</span>','<span title="60 seconds">Timeout</span>'],
     ['<pre class="language-sql">DELETE</pre>','<pre class="language-js">DELETE</pre>'],
     ['<code lang="en">yes</code>','<code lang="de">yes</code>'],
+    ['<div id="i-syntax-CS" class="i-code i-filtered-content-CS">return "A  B";</div>',
+     '<div id="i-syntax-CS" class="i-code i-filtered-content-CS">return "A B";</div>'],
     ["<code>SELECT<br>1</code>","<code>SELECT1</code>"],
     ["<code>git</code> <code>status</code>","<code>git</code><code>status</code>"],
     ["Run <code>git</code> status","Run<code>git</code>status"],
@@ -768,6 +770,19 @@ test("a single literal alias match cannot hide another occurrence rendered as a 
   assert.deepEqual((await searchPublicProductChunks(store,input,control as never)).references,[]);
   control.client.getChunk=async id=>({...await get(id),content:"Last Calibration limit."});
   assert.equal((await searchPublicProductChunks(store,input,control as never)).references[0].documentId,alias);
+});
+
+test("a partial fenced sample retains its literal spaces even without the opening delimiter",async t=>{
+  const {store,controller,ingest,stage,control}=fixture(t);
+  const content='<pre>return "A  B";\n'+"[".repeat(16000)+'</pre>';
+  const owner=ingest("21.1",help(1,content)), alias=ingest("21.2",help(2,content));
+  controller.publish((await stage([owner],"original")).id,1);
+  controller.publish((await stage([alias],"shared")).id,1);
+  const get=control.client.getChunk;
+  control.client.getChunk=async id=>({...await get(id),content:'return "A  B";'});
+  const [hit]=(await searchPublicProductChunks(store,{query:"return",productVersion:"21.2"},control as never)).references;
+  assert.equal(hit.documentId,alias);
+  assert.match(String(hit.snippet),/return "A  B";/);
 });
 
 test("a literal match in a shared edition takes precedence over lossy markup removal",async t=>{

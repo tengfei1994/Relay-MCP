@@ -164,7 +164,7 @@ type LocalEvidence = LocalChunk | { id:undefined;content:string;ordinal:undefine
 // originals have passed the independent source and publication checks.
 function visibleSpan(text:string) {
   const entities:Record<string,string> = {"&quot;":'"',"&lt;":"<","&gt;":">","&amp;":"&","&nbsp;":" ","&#39;":"'"};
-  const markup = /<\/?(?:a|span|pre|code|b|i|em|strong|div|p|tr|td|th|table|tbody|thead)(?:\s[^<>]*)?>|<br\s*\/?>|\[(?=[^\]\n]+\]\([^()\n]+\))|\]\([^()\n]+\)|&(?:quot|lt|gt|amp|nbsp|#39);|\s+/gi;
+  const markup = /<\/?(?:a|span|pre|code|b|i|em|strong|div|p|tr|td|th|table|tbody|thead)(?:\s[^<>]*)?>|<br\s*\/?>|\[(?=[^\[\]\n]+\]\([^()\n]+\))|\]\([^()\n]+\)|&(?:quot|lt|gt|amp|nbsp|#39);|\s+/gi;
   const offsets = new Uint32Array(text.length);
   // Treat Markdown code fences and inline code as literal bytes. A token
   // such as <b> inside a sample is part of the example, not presentation.
@@ -188,7 +188,18 @@ function visibleSpan(text:string) {
     cursor = match.index + token.length;
   }
   copy(text.length);
-  return {value,offsets};
+  // Project an exact source range through its enclosing Markdown context.
+  // A partial sample has no delimiters of its own, and a URL may be invisible.
+  function visibleOffset(position:number) {
+    let low=0,high=value.length;
+    while (low<high) {
+      const middle=Math.floor((low+high)/2);
+      if (offsets[middle]<position) low=middle+1;
+      else high=middle;
+    }
+    return low;
+  }
+  return {value,offsets,visibleOffset};
 }
 
 export function editionEvidence(store: KnowledgeStore,query:string) {
@@ -275,14 +286,9 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
       if (start!==body.lastIndexOf(passage)) return [];
       // A legacy parser flattens links. A unique plain-text hit may have a
       // second, equally valid location inside the newer edition's markup.
-      // Do not treat literal tags from the middle of a code example as markup.
-      if (!/<\/?[\w-]+(?:\s[^<>]*)?\/?>/.test(passage)) {
-        const span = visibleSpan(passage).value.trim();
-        const rendered = source.rendered ??= visibleSpan(body);
-        const offset = rendered.value.indexOf(span);
-        if (!span || offset<0 || offset!==rendered.value.lastIndexOf(span) ||
-            rendered.offsets[offset]<start || rendered.offsets[offset]>=start+passage.length) return [];
-      }
+      const rendered = source.rendered ??= visibleSpan(body);
+      const span=rendered.value.slice(rendered.visibleOffset(start),rendered.visibleOffset(start+passage.length)).trim();
+      if (!span || rendered.value.indexOf(span)!==rendered.value.lastIndexOf(span)) return [];
       return intersect(start,start+passage.length);
     }
     // A partial engine span can begin inside code, without its opening

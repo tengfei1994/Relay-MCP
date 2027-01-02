@@ -27,10 +27,10 @@ export type SshTest = {
   requestFailed?: boolean;
 };
 
-export function currentSshTest(server: DirectoryServer, result?: SshTest) {
+export function currentSshTest(server: DirectoryServer, result?: SshTest, stale = false) {
   if (!result || server.connectionMode === "agent" || result.setupRef !== server.setupRef) return;
-  // A failed HTTP request can leave the last verified status unchanged.
-  if (result.pending || result.requestFailed) return result;
+  // Only a successful refresh can supersede an explicit failure from the SSH endpoint.
+  if (result.pending || result.requestFailed || (stale && result.error)) return result;
   if (result.error ? server.status !== "connected" : server.status === "connected") return result;
 }
 

@@ -165,7 +165,7 @@ function ServerDetails({ server, revision, stale, loading, onReload, onRefresh, 
   const machine = confirmedMachine(server);
   const state = connectionFor(server, stale);
   const ready = state.group === "Ready";
-  const test = currentSshTest(server, tests[server.id]);
+  const test = currentSshTest(server, tests[server.id], stale);
   const resume = user && readSetup(user.id, server);
   const dismiss = user && resume && setupWriter(user.id, server);
   const endpoint = (server.sshUser ? server.sshUser + "@" : "") + (server.host ?? "") + ":" + (server.port ?? 22);

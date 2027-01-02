@@ -74,6 +74,8 @@ test("SSH feedback cannot contradict the refreshed connection or outlive its cre
   const server = { ...ssh, setupRef: "old", status: "connected" };
   assert.equal(currentSshTest(server, passed), passed);
   assert.equal(currentSshTest(server, failed), undefined);
+  assert.equal(currentSshTest(server, failed, true), failed);
+  assert.equal(currentSshTest({ ...server, setupRef: "new" }, failed, true), undefined);
   const interrupted = { ...failed, requestFailed: true };
   assert.equal(currentSshTest(server, interrupted), interrupted);
   assert.equal(currentSshTest({ ...server, setupRef: "another" }, interrupted), undefined);

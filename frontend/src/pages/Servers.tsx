@@ -6,7 +6,7 @@ import { useAuth } from "../context/AuthContext";
 import { ServerDirectory } from "./ServerDirectory";
 import { InstanceEditor, type InstanceEdit } from "./Instances";
 import type { InstanceRecord } from "../lib/instances";
-import { serverDetailParams, type DirectoryServer as Server, type SshTest } from "../lib/server-directory";
+import { currentSshTest, serverDetailParams, type DirectoryServer as Server, type SshTest } from "../lib/server-directory";
 import { api } from "../api/client";
 import { recordScanReview, saveSetup, setupEntry, setupWriter, type SetupTarget } from "../lib/server-setup";
 import "./servers.css";
@@ -94,6 +94,7 @@ export default function ServersPage() {
   const [listError, setListError] = useState(false);
   const [loadingServers, setLoadingServers] = useState(true);
   const [serverAttempt, setServerAttempt] = useState(0);
+  const [sshTests, setSshTests] = useState<Record<number, SshTest>>({});
 
   // Terminal modal
   const [terminal, setTerminal] = useState<{ serverId: number; password: string; expectedSetupRef: string; newlyAdded?: boolean } | null>(null);
@@ -139,7 +140,17 @@ export default function ServersPage() {
       try {
         const result = await api.listServers(true);
         if (!active) return;
-        setServers(serversFrom(result));
+        const fresh = serversFrom(result);
+        setServers(fresh);
+        // Discard superseded results permanently so a later refresh error cannot resurrect them.
+        setSshTests(tests => {
+          const retained: Record<number, SshTest> = {};
+          for (const server of fresh) {
+            const test = currentSshTest(server, tests[server.id]);
+            if (test) retained[server.id] = test;
+          }
+          return retained;
+        });
         setListError(false);
       } catch {
         if (active) setListError(true);
@@ -282,7 +293,6 @@ export default function ServersPage() {
   };
 
   const testLocks = useRef(new Set<number>());
-  const [sshTests, setSshTests] = useState<Record<number, SshTest>>({});
   const testServer = async (id: number) => {
     if (testLocks.current.has(id)) return;
     testLocks.current.add(id);
@@ -292,9 +302,13 @@ export default function ServersPage() {
     let requestFailed = false;
     try {
       const result = await api.testServer(id, setupRef);
-      if (!result || typeof result !== "object" || !("ok" in result) || result.ok !== true) {
-        failure = result && typeof result === "object" && "error" in result && typeof result.error === "string"
-          ? result.error : "SSH test failed.";
+      if (typeof result?.ok !== "boolean") throw new Error("Invalid SSH test response.");
+      if (!result.ok) {
+        failure = result.error || "SSH test failed.";
+        // Stop offering connected-only actions immediately, even if the next list request fails.
+        setServers(items => items.map(server =>
+          server.id === id && server.connectionMode !== "agent" && server.setupRef === setupRef
+            ? { ...server, status: "failed" } : server));
       }
     } catch (reason) {
       failure = messageFrom(reason) || "SSH test request failed.";

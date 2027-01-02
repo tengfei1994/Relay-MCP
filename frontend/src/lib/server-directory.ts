@@ -41,19 +41,25 @@ export function confirmedMachine(server: DirectoryServer) {
   }
 }
 
+function displayText(value: string) {
+  return value.normalize("NFC").replace(/\s+/gu, " ").trim();
+}
+
 export function serverLabeler(servers: DirectoryServer[]) {
   const seen = new Set<string>();
   const duplicates = new Set<string>();
   for (const { name } of servers) {
-    if (seen.has(name)) duplicates.add(name);
-    seen.add(name);
+    const key = displayText(name).toLowerCase();
+    if (seen.has(key)) duplicates.add(key);
+    seen.add(key);
   }
   return ({ name, id }: DirectoryServer) => {
-    if (!duplicates.has(name)) return name;
+    const display = displayText(name);
+    if (display && !duplicates.has(display.toLowerCase())) return display;
     // IDs distinguish generated labels. A literal name may already include the same suffix.
     const suffix = " · #" + id;
-    let title = name;
-    while (seen.has(title + suffix)) title = "“" + title + "”";
+    let title = display || "Server";
+    while (seen.has(title.toLowerCase() + suffix)) title = "“" + title + "”";
     return title + suffix;
   };
 }
@@ -135,14 +141,18 @@ export function projectsById(links: ServerLinkSummary[]) {
   return projects;
 }
 
-export function findServers(servers: DirectoryServer[], query: string) {
-  const text = query.trim().toLowerCase();
+export function findServers(servers: DirectoryServer[], query: string, label = serverLabeler(servers)) {
+  const text = displayText(query).toLowerCase();
   if (!text) return servers;
-  const matches = (value?: string | null) => value?.toLowerCase().includes(text);
+  const matches = (value?: string | null) => value && displayText(value).toLowerCase().includes(text);
+  const endsWithId = /#\d+$/.test(text);
   return servers.filter(server => {
     const endpoint = server.connectionMode === "agent"
       ? matches(confirmedMachine(server)) || matches(server.agentId) : matches(server.host);
-    return matches(server.name) || text === "#" + server.id || endpoint ||
+    const title = label(server).toLowerCase();
+    // A pasted label ending in #1 should not also match the generated suffix #18.
+    const byLabel = endsWithId ? title.endsWith(text) : title.includes(text);
+    return byLabel || matches(server.name) || text === "#" + server.id || endpoint ||
       server.links.some(link => [link.projectName, link.environment, link.instanceName].some(matches));
   });
 }

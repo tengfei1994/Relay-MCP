@@ -120,6 +120,9 @@ test("duplicate names remain distinguishable even when only one matches the acti
   assert.notEqual(label(host), label(other));
   assert.equal(label(ssh), ssh.name);
   assert.deepEqual(findServers(servers, "#18"), [other]);
+  assert.deepEqual(findServers(servers, "#1"), [host]);
+  assert.deepEqual(findServers(servers, label(host)), [host]);
+  assert.deepEqual(findServers(servers, label(other)), [other]);
 });
 
 test("generated labels cannot collide with literal server names containing ID suffixes", () => {
@@ -132,6 +135,19 @@ test("generated labels cannot collide with literal server names containing ID su
   assert.match(label(host), /#1$/);
   assert.equal(label(duplicates[1]), "Lab · #2");
   assert.deepEqual(servers.map(serverLabeler([...servers].reverse())), servers.map(label));
+});
+
+test("display and search agree on whitespace, blank names and literal suffixes", () => {
+  const servers = ["Lab One", " Lab\t One ", "Lab One  · #1 ", " \n ", "Server · #4", "LAB ONE"]
+    .map((name, i) => ({ ...host, name, id: i + 1 }));
+  const label = serverLabeler(servers);
+  const titles = servers.map(label);
+  assert.equal(new Set(titles.map(title => title.toLowerCase())).size, servers.length);
+  assert.equal(titles[1], "Lab One · #2");
+  assert.equal(titles[2], "Lab One · #1");
+  assert.match(titles[3], /#4$/);
+  for (const server of servers) assert.deepEqual(findServers(servers, label(server)), [server]);
+  assert.deepEqual(findServers(servers, "  lab    one  · #2  "), [servers[1]]);
 });
 
 test("search ignores old connection identities after changing modes", () => {

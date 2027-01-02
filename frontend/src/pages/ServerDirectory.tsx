@@ -49,7 +49,7 @@ export function ServerDirectory({ requested, servers, onClose, onSwitch, ...acti
   useLayoutEffect(() => setInput(query), [query]);
   const selected = requested ? servers.find(server => server.id === Number(requested)) : undefined;
   const group = filters.find(value => value === params.get("status")) ?? "All";
-  const matches = findServers(servers, query);
+  const matches = findServers(servers, query, label);
   const visible = actions.stale || group === "All" ? matches : matches.filter(server => connectionFor(server).group === group);
   function updateFilter(text: string, status?: string) {
     setInput(text);

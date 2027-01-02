@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { connectionFor, findServers, projectsById, serverDetailParams, type DirectoryServer } from "../frontend/src/lib/server-directory.js";
+import { connectionFor, findServers, projectsById, serverDetailParams, serverListParams, type DirectoryServer } from "../frontend/src/lib/server-directory.js";
 
 const host: DirectoryServer = {
   name: "Lab", machine: "WS-10", agentId: "lab-agent", connectionMode: "agent",
@@ -24,6 +24,16 @@ test("opening and switching server details preserve list filters and replace leg
   assert.deepEqual(next.getAll("expand"), ["2"]);
   assert.equal(next.get("q"), "Lab");
   assert.equal(next.get("status"), "Ready");
+});
+
+test("editing a search preserves the status even when a failed refresh hides the filter", () => {
+  const list = new URLSearchParams("q=Lab&status=Issues");
+  const search = serverListParams(list, "Build");
+  assert.equal(search.get("q"), "Build");
+  assert.equal(search.get("status"), "Issues");
+  assert.equal(serverListParams(search, "").get("status"), "Issues");
+  assert.equal(serverListParams(search, "", "All").toString(), "");
+  assert.equal(list.get("q"), "Lab");
 });
 
 test("server status uses pairing state and only offers ready actions after an agent connects", () => {

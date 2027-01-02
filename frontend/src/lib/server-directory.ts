@@ -33,6 +33,14 @@ export function serverDetailParams(params: URLSearchParams, id: number) {
   return next;
 }
 
+export function serverListParams(params: URLSearchParams, text: string, status?: string) {
+  const next = new URLSearchParams(params);
+  if (text) next.set("q", text); else next.delete("q");
+  if (status === "All") next.delete("status");
+  else if (status) next.set("status", status);
+  return next;
+}
+
 type Connection = {
   label: string;
   group: "Ready" | "Issues" | "Setup" | "Unknown";

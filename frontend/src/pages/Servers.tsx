@@ -4,6 +4,8 @@ import { AgentSetupDialog } from "../components/AgentSetupDialog";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { ServerDirectory } from "./ServerDirectory";
+import { InstanceEditor } from "./Instances";
+import type { InstanceRecord } from "../lib/instances";
 import { serverDetailParams, type DirectoryServer as Server, type SshTest } from "../lib/server-directory";
 import { api } from "../api/client";
 import { recordScanReview, saveSetup, setupEntry, setupWriter, type SetupTarget } from "../lib/server-setup";
@@ -71,6 +73,8 @@ export default function ServersPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const requested = params.get("expand") || params.get("serverId");
+  const previousSelection = useRef<string | null>(null);
+  const [editingInstance, setEditingInstance] = useState<InstanceRecord | null>(null);
   const [revision, setRevision] = useState(0);
   const [servers, setServers] = useState<Server[]>([]);
   const [confirm, setConfirm] = useState<ConfirmState>(null);
@@ -101,6 +105,23 @@ export default function ServersPage() {
   const [setupPassword, setSetupPassword] = useState("");
   const [setupError, setSetupError] = useState("");
   const [setupLoading, setSetupLoading] = useState(false);
+
+  // The trigger may have left the filtered list while a detail or edit dialog was open.
+  useEffect(() => {
+    if (requested) {
+      previousSelection.current = requested;
+      return;
+    }
+    if (!previousSelection.current || document.querySelector(".ui-dialog")) return;
+    const id = Number(previousSelection.current);
+    previousSelection.current = null;
+    if (document.activeElement === document.body) {
+      const target = document.querySelector<HTMLElement>(`.server-entry[data-server="${id}"]`)
+        ?? document.querySelector<HTMLElement>(".server-filters input")
+        ?? document.querySelector<HTMLElement>(".servers-header .ui-button-primary");
+      target?.focus();
+    }
+  });
 
   useEffect(() => {
     let active = true;
@@ -283,7 +304,8 @@ export default function ServersPage() {
     }
     setServers((s) => s.filter((sv) => sv.id !== confirm.id));
     setConfirm(null);
-    closeDetails();
+    // Back may already have removed this history entry while the request was in flight.
+    if (requested && (window.history.state?.key ?? "default") === location.key) closeDetails();
     refresh();
     toast.success("Server deleted");
   };
@@ -354,10 +376,13 @@ export default function ServersPage() {
       {(!!servers.length || !!requested) && <ServerDirectory
         requested={requested} servers={servers} loading={loadingServers} stale={listError} revision={revision}
         onClose={closeDetails} onSwitch={showDetails} onReload={reload}
+        onEditInstance={setEditingInstance}
         onRefresh={refresh} onSetup={setup} onEdit={openEdit} onDelete={deleteServer}
         onPushKey={openSetup} onTest={testServer} tests={sshTests}
       />}
 
+      {editingInstance && <InstanceEditor editing={editingInstance} onClose={() => setEditingInstance(null)}
+        onSaved={() => { setEditingInstance(null); reload(); }}/>}
       {pairing && <AgentSetupDialog {...pairing} onSsh={openSsh} onClose={server => {
         setPairing(null);
         if (server) showDetails(server.id);

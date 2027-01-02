@@ -200,7 +200,9 @@ function useFocusTrap(open: boolean, containerRef: RefObject<HTMLElement>, onClo
     const container = containerRef.current;
     const existingFocus = document.activeElement instanceof HTMLElement && container?.contains(document.activeElement) ? document.activeElement : null;
     const focusTarget = existingFocus ?? container?.querySelector<HTMLElement>('[data-initial-focus="true"]') ?? (container ? focusableElements(container)[0] ?? container : null);
-    const frame = requestAnimationFrame(() => focusTarget?.focus());
+    const frame = requestAnimationFrame(() => {
+      if (!container?.contains(document.activeElement)) focusTarget?.focus();
+    });
     const onKeyDown = (event: KeyboardEvent) => {
       if (focusTrapStack[focusTrapStack.length - 1] !== containerRef) return;
       if (event.key === 'Escape') { event.preventDefault(); closeRef.current(); return; }

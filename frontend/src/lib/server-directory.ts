@@ -48,7 +48,14 @@ export function serverLabeler(servers: DirectoryServer[]) {
     if (seen.has(name)) duplicates.add(name);
     seen.add(name);
   }
-  return (server: DirectoryServer) => duplicates.has(server.name) ? server.name + " · #" + server.id : server.name;
+  return ({ name, id }: DirectoryServer) => {
+    if (!duplicates.has(name)) return name;
+    // IDs distinguish generated labels. A literal name may already include the same suffix.
+    const suffix = " · #" + id;
+    let title = name;
+    while (seen.has(title + suffix)) title = "“" + title + "”";
+    return title + suffix;
+  };
 }
 
 export function serverDetailParams(params: URLSearchParams, id?: number) {

@@ -122,6 +122,18 @@ test("duplicate names remain distinguishable even when only one matches the acti
   assert.deepEqual(findServers(servers, "#18"), [other]);
 });
 
+test("generated labels cannot collide with literal server names containing ID suffixes", () => {
+  const duplicates = [host, { ...host, id: 2 }];
+  const literal = [{ ...host, id: 3, name: "Lab · #1" }, { ...host, id: 4, name: "“Lab” · #1" }];
+  const servers = [...duplicates, ...literal];
+  const label = serverLabeler(servers);
+  assert.equal(new Set(servers.map(label)).size, servers.length);
+  assert.deepEqual(literal.map(label), literal.map(server => server.name));
+  assert.match(label(host), /#1$/);
+  assert.equal(label(duplicates[1]), "Lab · #2");
+  assert.deepEqual(servers.map(serverLabeler([...servers].reverse())), servers.map(label));
+});
+
 test("search ignores old connection identities after changing modes", () => {
   const agent = { ...host, host: "old.example.net" };
   const key = { ...ssh, machine: "old-machine", agentId: "old-agent" };

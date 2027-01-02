@@ -53,6 +53,24 @@ const proof = `
     AND r.owner_engine_id=w.id AND r.external_id=w.external_document_id AND r.index_sha256=w.normalized_content_sha256
     AND r.model_json=w.model_provenance_json AND json_extract(r.model_json,'$.knowledgeBaseId')=w.external_knowledge_base_id`;
 
+/** Existing local citations survive retirement of the original shared owner
+ * only when the exact edition is now independently published in this KB. */
+export function republishedCitation(store:KnowledgeStore,kb:string,id:string,chunk:string) {
+  const row = store.db.prepare(`SELECT w.* FROM ${liveProductSources} a
+    JOIN knowledge_chunks c ON c.document_id=a.document_id AND c.id=?
+    JOIN knowledge_migration_documents owner ON owner.local_document_id=a.document_id AND owner.content_sha256=a.body_sha256
+    JOIN knowledge_migrations publication ON publication.id=owner.migration_id AND publication.kind='product_knowledge'
+    JOIN knowledge_weknora_documents w ON owner.document_id=w.id AND owner.external_document_id=w.external_document_id
+      AND w.product_version=a.version AND w.source_path=a.source_path AND w.raw_sha256=a.source_sha256
+      AND w.language=a.language AND w.module IS a.module AND w.solution IS a.solution
+      AND w.project_id IS NULL AND w.environment IS NULL AND w.parser_version=owner.parser_version
+    WHERE ${published} AND a.document_id=? AND w.external_knowledge_base_id=?
+      AND EXISTS (SELECT 1 FROM knowledge_product_rag_reuse r JOIN knowledge_migrations m ON r.migration_id=m.id
+        WHERE r.local_document_id=a.document_id AND r.content_key=a.content_key AND m.published_at IS NOT NULL
+        AND json_extract(r.model_json,'$.knowledgeBaseId')=w.external_knowledge_base_id)`).get(chunk,id,kb) as Row | undefined;
+  return !!row && isVerifiedWeKnoraDocument(weKnoraDocumentFromRow(row));
+}
+
 export function publishedRagEditions(store: KnowledgeStore, knowledgeBaseId: string, id?: string, localChunkId?: string) {
   // The local source supplies every citation. Return no engine chunk metadata
   // for these editions, even when their raw text happens to be identical.

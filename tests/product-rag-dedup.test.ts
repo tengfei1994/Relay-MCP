@@ -41,6 +41,8 @@ test("content proof tolerates template changes but protects parameters, literals
     ['<a href="https://a">help</a>','<a href="https://b">help</a>'],
     ["<table><tr><td>A</td><td>B</td></tr></table>","<table><tr><td>AB</td></tr></table>"],
     ["<ol><li>Open</li><li>Save</li></ol>","<ol reversed><li>Open</li><li>Save</li></ol>"],
+    ["Feature <span hidden>not </span>supported","Feature <span>not </span>supported"],
+    ["<table><tr><td>A</td></tr></table><table><tr><td>B</td></tr></table>","<table><tr><td>A</td></tr><tr><td>B</td></tr></table>"],
   ]) assert.notEqual(key(help(1,a)),key(help(2,b)));
   assert.notEqual(key(help(1)),key(help(1).replace("Forms","Batch")));
   assert.equal(key(help(1).replace("i-body-content","other")),undefined);
@@ -139,6 +141,8 @@ test("local search fills its limit after grouping all matching editions",async t
   assert.equal(rows.length,2);
   assert.ok(rows.some(r => r.id===other));
   assert.deepEqual(rows.find(r=>r.id!==other)?.availableVersions,["21.8","21.7","21.6","21.5","21.4","21.3","21.2","21.1"]);
+  store.db.exec("DROP TABLE knowledge_fts");
+  assert.equal((await searchProductBackend(store,{userId:1,query:"Calibration",limit:2})).length,2);
 });
 
 test("async alias search rechecks publication and does not disclose a newly restricted edition",async t => {
@@ -257,6 +261,10 @@ test("a local citation remains readable when a direct index becomes available",a
   for (const hit of [shared,direct]) {
     assert.equal((await readPublicProduct(store,{documentId:alias,chunkId:String(hit.chunkId)},control as never)).body,hit.snippet);
   }
+  invalidateEngineProductMappings(store,[owner]);
+  assert.equal((await readPublicProduct(store,{documentId:alias,chunkId:String(shared.chunkId)},control as never)).body,shared.snippet);
+  invalidateEngineProductMappings(store,[alias]);
+  await assert.rejects(readPublicProduct(store,{documentId:alias,chunkId:String(shared.chunkId)},control as never),/denied/);
 });
 
 test("an alias without getChunk validates the complete owner even when a snippet is present",async t => {
@@ -299,6 +307,13 @@ test("a unique remote passage spans two real chunks, survives missing snippets a
   const [match] = await searchProductBackend(store,{...input,productVersion:"21.3",userId:1},control as never);
   assert.equal(match.id,alias);
   assert.equal((match.citations as unknown[]).length,2);
+  const mixed = span.replace("unique boundary","[unique boundary](topic7.html)");
+  assert.notEqual(mixed,span);
+  control.client.getChunk = async chunkId => ({documentId:"remote1",chunkId,content:mixed,isEnabled:true,indexStatus:"ready"});
+  const filtered = {...input,productVersion:"21.3"};
+  assert.deepEqual((await searchPublicProductChunks(store,filtered,control as never)).references.map(r=>r.chunkId),chunks.map(c=>c.id));
+  control.client.getChunk = async chunkId => ({documentId:"remote1",chunkId,content:"Other version "+chunks[0].content,isEnabled:true,indexStatus:"ready"});
+  assert.equal((await searchPublicProductChunks(store,filtered,control as never)).references.length,0);
 });
 
 test("a failed reuse check is checkpointed before the failure hook and can retry without uploading",async t => {

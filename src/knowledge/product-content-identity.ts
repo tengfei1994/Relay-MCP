@@ -6,7 +6,7 @@ const compact = (s: string) => s.replace(/\s+/g, " ").trim();
 const attr = (node: Tree.Element, name: string) => node.attrs.find(a => a.name === name)?.value ?? "";
 const hasClass = (node: Tree.Element, name: string) => attr(node,"class").split(/\s+/).includes(name);
 const text = (node: Tree.Node): string => "value" in node ? node.value : "childNodes" in node ? node.childNodes.map(text).join("") : "";
-const structure = new Set(["tr","th","td","ol","ul","li","dt","dd","sup","sub","del","s","br","h1","h2","h3","h4","h5","h6"]);
+const structure = new Set(["table","caption","colgroup","col","thead","tbody","tfoot","tr","th","td","ol","ul","li","dt","dd","sup","sub","del","s","br","h1","h2","h3","h4","h5","h6"]);
 const controls = new Set(["input","select","textarea","button","option","optgroup","output","progress","meter","object","embed","svg","math","audio","video","iframe"]);
 function helpLink(node:Tree.Element, href:string) {
   return compact(text(node)) ? href.replace(/^(?:\.\/)?topic\d+\.html?(?=#|$)/i,"<topic>") : href;
@@ -65,6 +65,12 @@ export function helpContentIdentity(html: string, sourcePath = "") {
     const tag = node.tagName;
     if (["script","style","template","noscript"].includes(tag) || hasClass(node,"i-in-this-topic-container")) return;
     if (attr(node,"id") === "i-footer-content") return;
+    if (node.attrs.some(a => ["hidden","inert","aria-hidden"].includes(a.name)) ||
+        /(?:display|visibility|opacity|content-visibility)\s*:/i.test(attr(node,"style"))) {
+      flush();
+      tokens.push(["visibility",tag,node.attrs,serialize(node)]);
+      return;
+    }
     if (hasClass(node,"i-page-title") && compact(text(node)) === titles[0]) return;
     if (controls.has(tag)) {
       // Values, selected options and embedded examples need their complete

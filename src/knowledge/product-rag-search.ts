@@ -112,10 +112,26 @@ type LocalChunk = { id:string;content:string;ordinal:number };
 // html-2 emits its literal text. Compare visible spans only after both
 // originals have passed the independent source and publication checks.
 function visibleSpan(text:string) {
-  return text.replace(/<\/?(?:a|span|pre|code|b|i|em|strong|div|p|tr|td|th|table|tbody|thead)(?:\s[^<>]*)?>/gi,"")
-    .replace(/<br\s*\/?>/gi," ").replace(/\[([^\]\n]+)\]\([^()\n]+\)/g,"$1")
-    .replace(/&(?:quot|lt|gt|amp|nbsp|#39);/g,s => ({"&quot;":'"',"&lt;":"<","&gt;":">","&amp;":"&","&nbsp;":" ","&#39;":"'"}[s]!))
-    .replace(/\s+/g," ").trim();
+  const entities:Record<string,string> = {"&quot;":'"',"&lt;":"<","&gt;":">","&amp;":"&","&nbsp;":" ","&#39;":"'"};
+  const markup = /<\/?(?:a|span|pre|code|b|i|em|strong|div|p|tr|td|th|table|tbody|thead)(?:\s[^<>]*)?>|<br\s*\/?>|\[(?=[^\]\n]+\]\([^()\n]+\))|\]\([^()\n]+\)|&(?:quot|lt|gt|amp|nbsp|#39);|\s+/gi;
+  const offsets = new Uint32Array(text.length);
+  let value = "", cursor = 0;
+  function copy(end:number) {
+    for (let i=cursor; i<end; i++) offsets[value.length+i-cursor]=i;
+    value+=text.slice(cursor,end);
+  }
+  for (const match of text.matchAll(markup)) {
+    copy(match.index);
+    const token = match[0];
+    const replacement = entities[token.toLowerCase()] ?? (/^(?:\s|<br)/i.test(token) ? " " : "");
+    if (replacement && !(replacement === " " && value.endsWith(" "))) {
+      offsets[value.length] = match.index;
+      value += replacement;
+    }
+    cursor = match.index + token.length;
+  }
+  copy(text.length);
+  return {value,offsets};
 }
 
 export function editionEvidence(store: KnowledgeStore) {
@@ -144,28 +160,24 @@ export function editionEvidence(store: KnowledgeStore) {
     if (!source || !passage) return [];
     const {body,ranges,valid} = source;
     const start = body.indexOf(passage);
-    if (start >= 0) {
-      if (body.indexOf(passage,start+1) >= 0) return [];
-      const end = start + passage.length;
+    function intersect(start:number,end:number) {
       const matches = valid.filter(({ordinal}) => {
         const range = ranges[ordinal];
         return range.start < end && range.end > start;
       });
       return matches.length === ranges.filter(r => r.start < end && r.end > start).length ? matches : [];
     }
+    if (start >= 0) return body.indexOf(passage,start+1) >= 0 ? [] : intersect(start,start+passage.length);
     // A complete verified article is equivalent at document level even when
     // its navigation differs. Never infer that from a mere search snippet.
     if (valid.length === ranges.length && createHash("sha256").update(match).digest("hex") === row.normalized_content_sha256)
       return valid;
-    const span = visibleSpan(passage);
+    const span = visibleSpan(passage).value.trim();
     if (span.length < 8) return [];
     const rendered = visibleSpan(body);
-    if (rendered.indexOf(span) !== rendered.lastIndexOf(span)) return [];
-    const matches = valid.filter(({content}) => {
-      const text = visibleSpan(content);
-      return text.includes(span) || (text.length >= 32 && span.includes(text) && rendered.indexOf(text) === rendered.lastIndexOf(text));
-    });
-    return matches.length === 1 ? matches : [];
+    const offset = rendered.value.indexOf(span);
+    if (offset < 0 || offset !== rendered.value.lastIndexOf(span)) return [];
+    return intersect(rendered.offsets[offset],rendered.offsets[offset+span.length-1]+1);
   }
   return (editions:(Row & EditionInfo)[],match:string) => {
     const found: {row:Row & EditionInfo; local?:LocalChunk}[] = [];

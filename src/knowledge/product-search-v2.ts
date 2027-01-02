@@ -7,7 +7,8 @@ import { productImageLookup, type ImageSelection } from "./product-images.js";
 import { publicSourceLocation } from "./source-display.js";
 import { imageSignatures, uniqueSearchImages } from "./product-image-similarity.js";
 import { editionEvidence, editionInfo, engineCandidates, engineLocalId, withPublishedEditions } from "./product-rag-search.js";
-import { publishedRagEditions } from "./product-rag-reuse.js";
+import { publishedRagEditions, republishedCitation } from "./product-rag-reuse.js";
+import { localChunkRanges } from "./product-chunks.js";
 
 type Row = Record<string, unknown>;
 type Control = { knowledgeBaseId: string; client: Pick<WeKnoraClient, "search" | "getChunk" | "readDocument" | "requestJson"> };
@@ -157,13 +158,18 @@ export async function readPublicProduct(store: KnowledgeStore, input: { document
   // A shared remote index only locates the article. Read the authorized
   // edition itself so chunk IDs, source hashes and screenshots stay together.
   const readEdition = store.db.transaction(() => {
-    if (control && !publishedRagEditions(store,control.knowledgeBaseId,input.documentId,input.chunkId).length) return;
+    if (control && !publishedRagEditions(store,control.knowledgeBaseId,input.documentId,input.chunkId).length &&
+        !(input.chunkId && republishedCitation(store,control.knowledgeBaseId,input.documentId,input.chunkId))) return;
     const row = store.db.prepare(`SELECT d.*,p.source_path,p.version,p.language FROM knowledge_documents d
       JOIN knowledge_product_documents p ON p.id=d.id JOIN knowledge_product_classifications c ON c.document_id=d.id
       WHERE d.id=? AND d.kind='product_document' AND d.lifecycle IN ('approved','verified') AND c.classification='product'`).get(input.documentId) as Row | undefined;
     if (!row) throw new Error("Product document not found or access denied");
     const chunk = input.chunkId ? store.db.prepare("SELECT id,content,ordinal FROM knowledge_chunks WHERE id=? AND document_id=?").get(input.chunkId, input.documentId) as Row | undefined : undefined;
     if (input.chunkId && !chunk) throw new Error("Product chunk not found");
+    if (control && chunk) {
+      const range = localChunkRanges(String(row.body))[Number(chunk.ordinal)];
+      if (!range || String(row.body).slice(range.start,range.end)!==chunk.content) throw new Error("Product chunk not found");
+    }
     return { id: row.id, documentId: row.id, chunkId: chunk?.id, title: row.title, body: chunk ? chunk.content : row.body, version: row.version, language: row.language, sourceLocator: publicSourceLocation(row.source_locator), sourcePath: publicSourceLocation(row.source_path), sourceSha256: row.source_sha256,
       ...images?.({ documentId: input.documentId, chunk: chunk?.content as string | undefined, ordinal: chunk?.ordinal as number | undefined }, input),
       citations:[{documentId:row.id,chunkId:chunk?.id,sourceLocator:publicSourceLocation(row.source_locator),sourcePath:publicSourceLocation(row.source_path),sourceSha256:row.source_sha256,version:row.version,ordinal:chunk?.ordinal}] };

@@ -9,6 +9,8 @@ import type { KnowledgeStore } from "./store.js";
 import { parseHelpHtml, parsePdfBytes, type ParsedHelpHtml } from "./parsers.js";
 import { productContentKey } from "./product-content-identity.js";
 import { distinctProductEditions } from "./product-rag-search.js";
+import { liveProductSources } from "./product-rag-reuse.js";
+import { routeProductSearchIntent } from "./search-intent.js";
 import { cleanChmText, PDF_PARSER_VERSION, productTextIssue } from "./product-text.js";
 import { isOutlineScript, outlineBookKey, outlineSourcePath, outlineWriter, parseHelpOutlines, type SourceOutline } from "./wiki-source-outline.js";
 import { resolveChmExtractor, chmExtractionArguments } from "./chm-extractor.js";
@@ -268,7 +270,7 @@ function expandChm(path: string, expanded: string[]): string | undefined {
   catch { return undefined; }
 }
 
-interface PreparedProductSource { root: string; inputFiles: string[]; expanded: string[]; warnings: string[]; }
+interface PreparedProductSource { root: string; inputFiles: string[]; expanded: string[]; warnings: string[]; containers:string[]; }
 
 function imageRoot(file: string, root: string, expanded: string[]): string {
   let boundary = root;
@@ -291,7 +293,8 @@ function prepareProductSource({ root, expanded, budget }: ReturnType<typeof open
   const parsing = { pdfFiles: 0, chmArchives: 0, chmHtmlFiles: 0, zipArchives: expanded.length };
   const inputFiles = files(root);
   const warnings: string[] = [];
-  for (const path of inputFiles.filter(path => extname(path).toLowerCase() === ".chm")) {
+  const containers = inputFiles.filter(path => extname(path).toLowerCase() === ".chm");
+  for (const path of containers) {
     const extracted = expandChm(path, expanded);
     if (!extracted) throw new Error("CHM extraction failed; configure RELAY_CHM_EXTRACTOR with 7zz or the native Windows help extractor");
     const extractedFiles = files(extracted);
@@ -300,7 +303,7 @@ function prepareProductSource({ root, expanded, budget }: ReturnType<typeof open
     parsing.chmHtmlFiles += extractedFiles.filter(file => /\.html?$/i.test(file)).length;
   }
   // A compiled help file is a container. Only its extracted topics are sources.
-  return { root, inputFiles: inputFiles.filter(file => !/\.chm$/i.test(file)), expanded, warnings, parsing };
+  return { root, inputFiles: inputFiles.filter(file => !/\.chm$/i.test(file)), expanded, warnings, parsing, containers };
 }
 
 async function withProductSource<T>(source: string, use: (input: ReturnType<typeof prepareProductSource>) => Promise<T>): Promise<T> {
@@ -560,7 +563,7 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
   try {
     if (!base.sampleManagerVersion) throw new Error("sampleManagerVersion is required (or provide it in manifest.yaml)");
     // Synchronous imports record nested archive errors on the existing ingest run.
-    const { inputFiles: filesToImport, expanded: imageRoots, warnings } = prepare();
+    const { inputFiles: filesToImport, expanded: imageRoots, warnings, containers } = prepare();
     const inputFiles=filesToImport.filter(file=>!isOutlineScript(file));
     if (!pdfText && inputFiles.some(file => /\.pdf$/i.test(file))) throw new Error("Use importKnowledgeProductsAsync for PDF sources");
     const usage = options.classification === "project" || !inputFiles.some(file => /\.(?:html?|md|markdown)$/i.test(file))
@@ -769,6 +772,27 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       catch (error) { report.warnings.push(`Product graph extraction skipped for ${relativePath}: ${error instanceof Error ? error.message : String(error)}`); }
       if (priorDocumentId) invalidateEngineProductMappings(store, [priorDocumentId], now);
     }
+    // Only after successful extraction and topic import retire an exact legacy
+    // archive stub in this scope. Keep edited documents and other editions.
+    for (const container of containers) {
+      const path = relative(root,container).replaceAll("\\","/");
+      const version = matchRule(path,loaded.rules)?.sampleManagerVersion ?? base.sampleManagerVersion;
+      const raw = readFileSync(container), digest = sha256(raw);
+      const placeholder = `[CHM archive: ${raw.length} bytes; extraction is staged for the CHM parser]`;
+      store.db.transaction(() => {
+        const rows = store.db.prepare(`SELECT d.id,p.source_path FROM knowledge_documents d
+          JOIN knowledge_product_documents p ON p.id=d.id AND p.source_sha256=d.source_sha256
+          WHERE p.version=? AND d.samplemanager_version=p.version AND d.kind='product_document'
+            AND d.lifecycle IN ('approved','verified') AND d.source_sha256=? AND d.body=?`)
+          .all(version,digest,placeholder) as {id:string;source_path:string}[];
+        for (const old of rows) {
+          if (sourceKey(old.source_path,digest)!==sourceKey(path,digest) || !sameImportScope(store,old.id,options)) continue;
+          store.db.prepare("UPDATE knowledge_documents SET lifecycle='deprecated',updated_at=? WHERE id=?").run(now,old.id);
+          invalidateEngineProductMappings(store,[old.id],now);
+          report.deprecated++;
+        }
+      }).immediate();
+    }
     progress();
     report.status = report.failed ? (report.imported || report.updated ? "partial" : "failed") : "succeeded";
   } catch (error) {
@@ -813,30 +837,44 @@ export function searchKnowledgeProducts(store: KnowledgeStore, request: ProductD
     // Group lightweight authorized matches before limiting. Hydrate sections
     // and produce snippets only for the winning row of each returned source.
     type Candidate = {id:string;match_rowid?:number;rank:number};
+    const compare = routeProductSearchIntent({query:request.query}).intent === "version_comparison";
+    // Only aggregate small IDs and scores. Even a very broad search sends
+    // at most the winning groups (with every matching edition) to JS.
+    const groups = (sql:string) => {
+      const selected = store.db.prepare(`WITH best AS (${sql})
+        SELECT json_group_array(json_object('id',best.id,'match_rowid',best.match_rowid,'rank',best.rank)) AS members
+        FROM best LEFT JOIN ${liveProductSources} s ON s.document_id=best.id
+        GROUP BY ${compare ? "best.id" : "COALESCE(s.content_key,best.id),s.product,s.language,s.authority,s.solution,s.module"}
+        ORDER BY MIN(best.position),MIN(best.id) LIMIT ${limit}`).all(params) as {members:string}[];
+      return selected.flatMap(group => JSON.parse(group.members) as Candidate[]);
+    };
     let candidates:Candidate[];
+    let useFts = true;
     try {
-      candidates = store.db.prepare(`WITH scored AS MATERIALIZED (
-        SELECT d.id,knowledge_fts.rowid AS match_rowid,bm25(knowledge_fts) AS rank
+      // SQLite takes bare columns from the row holding the single MIN.
+      // The rowid and score therefore refer to the very same matching chunk.
+      candidates = groups(`SELECT id,match_rowid,rank,rank AS position FROM (
+        SELECT d.id,knowledge_fts.rowid AS match_rowid,MIN(knowledge_fts.rank) AS rank
         FROM knowledge_fts JOIN knowledge_documents d ON d.id=knowledge_fts.document_id
         JOIN knowledge_product_documents p ON p.id=d.id
         WHERE knowledge_fts MATCH @match AND ${conditions.join(" AND ")}
-      ), best AS (
-        SELECT *,ROW_NUMBER() OVER (PARTITION BY id ORDER BY rank,match_rowid) AS chunk_rank FROM scored
-      )
-      SELECT id,match_rowid,rank FROM best WHERE chunk_rank=1 ORDER BY rank,id`).all(params) as Candidate[];
+        GROUP BY d.id)`);
     } catch {
+      useFts = false;
       const likeTerms = request.query.trim().split(/\s+/).filter(Boolean).slice(0, 8);
       const like = likeTerms.map((_, index) => `(lower(d.title) LIKE @like${index} OR lower(d.body) LIKE @like${index})`).join(" OR ");
       likeTerms.forEach((term, index) => { params[`like${index}`] = `%${term.toLowerCase()}%`; });
-      candidates = like ? store.db.prepare(`SELECT d.id,0 AS rank FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id
-        WHERE (${like}) AND ${conditions.join(" AND ")} ORDER BY d.updated_at DESC,d.id`).all(params) as Candidate[] : [];
+      candidates = like ? groups(`SELECT d.id,NULL AS match_rowid,0 AS rank,-julianday(d.updated_at) AS position
+        FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id
+        WHERE (${like}) AND ${conditions.join(" AND ")}`) : [];
     }
     const selected = distinctProductEditions(store,candidates,c => c.id,request.query).slice(0,limit);
+    const snippet = useFts ? `(SELECT snippet(knowledge_fts,2,'<mark>','</mark>','…',36)
+      FROM knowledge_fts WHERE knowledge_fts MATCH @match AND knowledge_fts.rowid=CAST(@rowid AS INTEGER) AND document_id=d.id)` : "d.body";
     const details = store.db.prepare(`SELECT d.id,d.title,d.lifecycle,d.samplemanager_version,d.solution,d.module,d.project_name_snapshot,
       d.source_locator,d.source_commit,d.source_sha256,d.created_at,d.updated_at,p.document_family_id,p.document_type,p.language,
       p.authority,p.source_path,p.version,p.sections_json,p.metadata_json,p.diff_review_status,
-      CASE WHEN @rowid IS NULL THEN d.body ELSE (SELECT snippet(knowledge_fts,2,'<mark>','</mark>','…',36)
-        FROM knowledge_fts WHERE knowledge_fts MATCH @match AND knowledge_fts.rowid=CAST(@rowid AS INTEGER) AND document_id=d.id) END AS snippet
+      ${snippet} AS snippet
       FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id WHERE d.id=@id`);
     rows = selected.map(({match_rowid,...candidate}) => ({
       ...candidate,...details.get({id:candidate.id,rowid:match_rowid ?? null,match:params.match}) as Record<string,unknown>

@@ -363,7 +363,10 @@ test("a physical publication without valid verified chunks no longer authorizes 
   const a=ingest("21.1",help(1)), b=ingest("21.3",help(2));
   controller.publish((await stage([b],"owner")).id,1);
   controller.publish((await stage([a],"alias")).id,1);
-  for(const ids of ["[]", "broken", '[null]', '["c1"," "]', '{"name":"c1"}']) {
+  store.db.prepare("UPDATE knowledge_weknora_documents SET upstream_verified_at='now'").run();
+  await assert.rejects(readPublicProduct(store,{documentId:a},control as never),/denied/);
+  store.db.prepare("UPDATE knowledge_weknora_documents SET upstream_verified_at=?").run(new Date().toISOString());
+  for(const ids of ["[]", "broken", '[null]', '["c1"," "]', '["\\u00a0"]', '{"name":"c1"}']) {
     store.db.prepare("UPDATE knowledge_weknora_documents SET external_chunk_ids_json=?").run(ids);
     assert.deepEqual((await searchPublicProductChunks(store,{productVersion:"21.1",query:"Calibration"},control as never)).references,[]);
     await assert.rejects(readPublicProduct(store,{documentId:a},control as never),/denied/);
@@ -872,6 +875,8 @@ test("whole hits compare the alias's indexed Markdown while reading the untouche
   controller.publish((await stage([alias],"second")).id,1);
   assert.equal(writes.length,1);
   assert.ok(!writes[0].includes("internal comment"));
+  control.client.getChunk=async chunkId=>({documentId:"remote1",chunkId,content:"internal comment",isEnabled:true,indexStatus:"ready"});
+  assert.deepEqual((await searchPublicProductChunks(store,{query:"comment",productVersion:"21.2"},control as never)).references,[]);
   control.client.getChunk=async chunkId=>({documentId:"remote1",chunkId,content:writes[0],isEnabled:true,indexStatus:"ready"});
   const [ref]=(await searchPublicProductChunks(store,{query:"adjust threshold",productVersion:"21.2"},control as never)).references;
   assert.equal(ref.documentId,alias);

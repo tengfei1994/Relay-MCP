@@ -504,7 +504,7 @@ async function mappedGuide(t: TestContext, body: string) {
   const id = importKnowledgeProducts(store, { root: docs, sampleManagerVersion: "21.3" }).documents[0];
   publish(id);
   store.db.prepare("INSERT INTO knowledge_integration_settings(key,value,updated_at) VALUES ('product_provider','weknora','now')").run();
-  store.db.prepare("INSERT INTO knowledge_weknora_documents(id,external_document_id,external_knowledge_base_id,external_chunk_ids_json,title,normalized_content_sha256,raw_sha256,parser_version,product_version,status,idempotency_key,created_at,updated_at,upstream_verified_at,upstream_parse_status) VALUES ('mapped','external','kb',?,'Guide',?,?,'html-3','21.3','published','test','now','now','now','completed')")
+  store.db.prepare("INSERT INTO knowledge_weknora_documents(id,external_document_id,external_knowledge_base_id,external_chunk_ids_json,title,normalized_content_sha256,raw_sha256,parser_version,product_version,status,idempotency_key,created_at,updated_at,upstream_verified_at,upstream_parse_status) VALUES ('mapped','external','kb',?,'Guide',?,?,'html-3','21.3','published','test','now','now','2026-01-02T03:04:05Z','completed')")
     .run(JSON.stringify(["engine-chunk"]), hash(normalizeProductContent(body)), hash(body));
   store.db.prepare("INSERT INTO knowledge_migrations(id,kind,status,idempotency_key,source_manifest_json,created_at,updated_at,published_at) VALUES ('test','product_knowledge','published','test','{}','now','now','now')").run();
   store.db.prepare("INSERT INTO knowledge_migration_documents(migration_id,local_document_id,document_id,idempotency_key,status,created_at,updated_at) VALUES ('test',?,'mapped','test','published','now','now')").run(id);

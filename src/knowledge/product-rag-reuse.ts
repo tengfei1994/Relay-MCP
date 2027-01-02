@@ -52,10 +52,14 @@ const staged = "publication.status IN ('created','staged') AND owner.status='sta
 // functions throw on malformed input, so validate before inspecting its IDs.
 export function readyIndex(w:"w"|"dw") {
   const chunks = w+".external_chunk_ids_json";
-  return `${w}.upstream_parse_status='completed' AND julianday(${w}.upstream_verified_at) IS NOT NULL
+  // Timestamps are persisted as ISO dates. SQLite also accepts relative
+  // dates such as 'now'. Match JS trim's whitespace set for chunk IDs.
+  const whitespace = "char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
+  return `${w}.upstream_parse_status='completed' AND ${w}.upstream_verified_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+    AND julianday(${w}.upstream_verified_at) IS NOT NULL
     AND ${w}.external_document_id<>'' AND ${w}.external_document_id NOT LIKE 'pending:%'
     AND CASE WHEN json_valid(${chunks}) THEN json_array_length(${chunks})>0
-      AND NOT EXISTS (SELECT 1 FROM json_each(${chunks}) j WHERE j.type<>'text' OR trim(j.value,char(9,10,11,12,13,32))='') ELSE 0 END`;
+      AND NOT EXISTS (SELECT 1 FROM json_each(${chunks}) j WHERE j.type<>'text' OR trim(j.value,${whitespace})='') ELSE 0 END`;
 }
 const proof = `
   FROM knowledge_product_rag_reuse r

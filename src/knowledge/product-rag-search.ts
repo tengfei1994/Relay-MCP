@@ -203,7 +203,7 @@ function visibleSpan(text:string) {
 }
 
 export function editionEvidence(store: KnowledgeStore,query:string) {
-  type Source = {body:string;ranges:ReturnType<typeof localChunkRanges>;valid:LocalChunk[];rendered?:ReturnType<typeof visibleSpan>};
+  type Source = {body:string;ranges:ReturnType<typeof localChunkRanges>;valid:LocalChunk[];rendered?:ReturnType<typeof visibleSpan>;normalized?:string};
   const cache = new Map<string,Source>();
   const phrase = visibleSpan(query).value.trim().toLowerCase();
   const terms = [...new Set(phrase.match(/[\p{L}\p{N}_]+/gu) ?? [])].slice(0,32);
@@ -232,6 +232,7 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
     const source = load(engineLocalId(row));
     if (!source || !passage) return [];
     const {body,ranges,valid} = source;
+    const indexed = isRenderedProductParser(String(row.alias_parser)) ? body : (source.normalized ??= normalizeProductMarkup(body));
     const start = body.indexOf(passage);
     const article = (): LocalEvidence[] => [{id:undefined,content:body.slice(0,2000),ordinal:undefined}];
     function ranked(chunks:LocalChunk[],kind:"partial"|"identical"|"different",from=0,to=body.length): LocalEvidence[] {
@@ -272,7 +273,6 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
       if (ranges.length!==valid.length) return [];
       // Use the published edition's own parser contract. A generic Markdown
       // index can omit comments that remain present in the local original.
-      const indexed = isRenderedProductParser(String(row.alias_parser)) ? body : normalizeProductMarkup(body);
       // A comment or other omitted markup can contain the only occurrence
       // of the query in a local chunk. Without a verified offset map, cite
       // the article instead of scoring chunks that differ from the index.
@@ -282,6 +282,9 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
         (source.rendered ??= visibleSpan(body)).value.trim()===visibleSpan(passage).value.trim();
       return ranked(valid,identical ? "identical" : "different");
     }
+    // A partial quotation cannot identify a local offset after the engine
+    // removed markup. The only raw occurrence may be inside a comment.
+    if (indexed.trim()!==body.trim()) return [];
     if (start>=0) {
       if (start!==body.lastIndexOf(passage)) return [];
       // A legacy parser flattens links. A unique plain-text hit may have a

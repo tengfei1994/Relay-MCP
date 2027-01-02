@@ -226,6 +226,9 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
       if (!shared && options.reuseOnly) throw new Error("No verified shared index for " + document.localDocumentId);
       if (shared) {
         this.store.db.transaction(() => {
+          const owner = findSharedIndex(this.store,document,parserVersion,JSON.parse(shared.model),migrationId);
+          if (!owner || JSON.stringify(owner)!==JSON.stringify(shared))
+            throw new Error("Shared Product owner changed before checkpoint");
           const proof=[migrationId,document.localDocumentId,shared.ownerId,shared.engineId,shared.contentKey,
             shared.model,shared.indexSha,shared.externalId,document.topicId ?? null,shared.ownerMigrationId];
           // An overlapping retry may have committed the same proof while

@@ -289,6 +289,14 @@ export default function ServersPage() {
       const server = serverFrom(typeof r === "object" && r !== null && "server" in r ? r.server : null);
       if (!server) throw new Error("The server returned an invalid server.");
       setServers((s) => s.map(sv => sv.id === serverId ? { ...server, links: sv.links, instanceCount: sv.instanceCount } : sv));
+      // Saving even a name-only change resets verification, independently of the next list refresh.
+      setSshTests(tests => {
+        const test = tests[serverId];
+        if (!test || (test.pending && currentSshTest(server, test))) return tests;
+        const next = { ...tests };
+        delete next[serverId];
+        return next;
+      });
       setServerAttempt((attempt) => attempt + 1);
       setEditServer(null);
       if (r.publicKey) setAddedKey({ id: serverId, key: r.publicKey });
@@ -565,7 +573,7 @@ export default function ServersPage() {
         <Field label="SSH password" required>
           <Input
             type="password"
-            autoFocus
+            data-initial-focus="true"
             value={setupPassword}
             onChange={(event) => {
               setSetupPassword(event.target.value);

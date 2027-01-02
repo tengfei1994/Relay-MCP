@@ -31,7 +31,7 @@ export function currentSshTest(server: DirectoryServer, result?: SshTest, stale 
   if (!result || server.connectionMode === "agent" || result.setupRef !== server.setupRef) return;
   // A stale list cannot supersede a timestamped result or establish readiness.
   if (stale || result.pending || result.requestFailed) return result;
-  if (result.error ? server.status !== "connected" : server.status === "connected") return result;
+  if (server.status === (result.error ? "failed" : "connected")) return result;
 }
 
 // A pending replacement can share the previous agent's ID and cached heartbeat.

@@ -89,6 +89,9 @@ test("SSH feedback cannot contradict the refreshed connection or outlive its cre
   assert.equal(currentSshTest({ ...server, setupRef: "another" }, interrupted), undefined);
   assert.equal(currentSshTest({ ...server, status: "failed" }, passed), undefined);
   assert.equal(currentSshTest({ ...server, status: "failed" }, failed), failed);
+  assert.equal(currentSshTest({ ...server, status: "pending" }, failed), undefined);
+  assert.equal(currentSshTest({ ...server, status: "pending" }, passed), undefined);
+  assert.equal(currentSshTest({ ...server, status: "pending" }, failed, true), failed);
   assert.equal(currentSshTest({ ...server, setupRef: "new" }, passed), undefined);
   assert.equal(currentSshTest({ ...server, connectionMode: "agent" }, passed), undefined);
 });

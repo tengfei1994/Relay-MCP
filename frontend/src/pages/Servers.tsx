@@ -167,14 +167,12 @@ export default function ServersPage() {
       .setupServer(terminal.serverId, terminal.password, terminal.expectedSetupRef, (type, message) => {
         setTermLines((l) => [...l, { type, message }]);
       })
-      .then(() => {
-        setTermRunning(false);
-        // Refresh server status
-        api.listServers(true).then((r) => setServers(serversFrom(r)));
-      })
       .catch((err: unknown) => {
         setTermLines((l) => [...l, { type: "error", message: messageFrom(err) }]);
+      })
+      .finally(() => {
         setTermRunning(false);
+        setServerAttempt(attempt => attempt + 1);
       });
   }, [terminal]);
 
@@ -235,6 +233,11 @@ export default function ServersPage() {
     }
     setSetupError("");
     setSetupLoading(true);
+    setSshTests(tests => {
+      const next = { ...tests };
+      delete next[setupTarget.id];
+      return next;
+    });
     setTerminal({ serverId: setupTarget.id, password, expectedSetupRef: setupTarget.setupRef });
     setSetupTarget(null);
     setSetupPassword("");
@@ -294,6 +297,7 @@ export default function ServersPage() {
     } catch (reason) { failure = messageFrom(reason); }
     finally {
       testLocks.current.delete(id);
+      if (failure) toast.error(failure);
       setServerAttempt(attempt => attempt + 1);
       setSshTests((tests) => ({ ...tests, [id]: { pending: false, setupRef, at: new Date().toISOString(), error: failure } }));
     }

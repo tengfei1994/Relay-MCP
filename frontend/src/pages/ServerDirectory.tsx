@@ -7,7 +7,7 @@ import { DirectorySearch } from "../components/DirectorySearch";
 import { ServerGraphic } from "../components/SetupProgress";
 import { Button, Dialog, StatusPill } from "../components/ui";
 import { readSetup, setupWriter, type SetupTarget } from "../lib/server-setup";
-import { connectionFor, findServers, heartbeatAge, projectsById, serverDetailParams, serverListParams, type DirectoryServer, type SshTest } from "../lib/server-directory";
+import { connectionFor, currentSshTest, findServers, heartbeatAge, projectsById, serverDetailParams, serverLabeler, serverListParams, type DirectoryServer, type SshTest } from "../lib/server-directory";
 import { ServerInstances } from "./Instances";
 import type { InstanceRecord } from "../lib/instances";
 
@@ -41,6 +41,7 @@ type DirectoryProps = Actions & {
 export function ServerDirectory({ requested, servers, onClose, onSwitch, ...actions }: DirectoryProps) {
   const { user } = useAuth();
   const [params, setParams] = useSearchParams();
+  const label = serverLabeler(servers);
   const query = params.get("q") ?? "";
   // Keep typing synchronous while the router updates the search parameters.
   const [input, setInput] = useState(query);
@@ -93,7 +94,7 @@ export function ServerDirectory({ requested, servers, onClose, onSwitch, ...acti
             to={{ search: serverDetailParams(params, server.id).toString() }} state={{ serverList: true }} preventScrollReset>
             <span className="server-row-name">
               <span className="server-symbol" aria-hidden="true">{agent ? <Server size={19}/> : <Terminal size={19}/>}</span>
-              <span><strong>{server.name}</strong>
+              <span><strong>{label(server)}</strong>
                 {machine && machine !== server.name && <small>{machine}</small>}
               </span>
             </span>
@@ -120,21 +121,25 @@ export function ServerDirectory({ requested, servers, onClose, onSwitch, ...acti
         </div>}
       </div>
     </section>}
-    {requested && <ServerDialog server={selected} servers={servers} onClose={onClose} onSwitch={onSwitch} {...actions}/>}
+    {requested && <ServerDialog server={selected} servers={servers} label={label} onClose={onClose} onSwitch={onSwitch} {...actions}/>}
   </div>;
 }
 
-function ServerDialog({ server, servers, onSwitch, onClose, ...actions }: Omit<DirectoryProps, "requested"> & { server?: DirectoryServer }) {
+function ServerDialog({ server, servers, label, onSwitch, onClose, ...actions }: Omit<DirectoryProps, "requested"> & {
+  server?: DirectoryServer;
+  label: (server: DirectoryServer) => string;
+}) {
+  const title = server ? label(server) : "Server details";
   const state = server && connectionFor(server, actions.stale);
   return <Dialog open className="server-inspector" onClose={onClose} aria-labelledby="server-dialog-name"
     title={<span className="server-title">
       <span className="server-name">
-        <span id="server-dialog-name" tabIndex={-1} data-initial-focus="true" title={server?.name}>{server?.name ?? "Server details"}</span>
+        <span id="server-dialog-name" tabIndex={-1} data-initial-focus="true" title={title}>{title}</span>
         {server && servers.length > 1 && <label className="server-switch" title="Switch server">
           <ChevronDown size={18} aria-hidden="true"/>
           <select aria-label="Switch server" value={server.id} onChange={event => onSwitch(Number(event.target.value))}>
             {servers.map(item => <option key={item.id} value={item.id}>
-              {item.name} · {connectionFor(item, actions.stale).label}
+              {label(item)} · {connectionFor(item, actions.stale).label}
             </option>)}
           </select>
         </label>}
@@ -158,7 +163,7 @@ function ServerDetails({ server, revision, stale, loading, onReload, onRefresh, 
   const windows = server.os === "windows";
   const state = connectionFor(server, stale);
   const ready = state.group === "Ready";
-  const test = tests[server.id]?.setupRef === server.setupRef ? tests[server.id] : undefined;
+  const test = stale ? undefined : currentSshTest(server, tests[server.id]);
   const resume = user && readSetup(user.id, server);
   const dismiss = user && resume && setupWriter(user.id, server);
   const endpoint = (server.sshUser ? server.sshUser + "@" : "") + (server.host ?? "") + ":" + (server.port ?? 22);
@@ -217,7 +222,7 @@ function ServerDetails({ server, revision, stale, loading, onReload, onRefresh, 
         <div className="server-controls">
           <Button size="sm" variant="ghost" onClick={() => onEdit(server)}><Pencil size={15}/>Edit server</Button>
           {agent ? ready && <Button size="sm" variant="ghost" onClick={() => onSetup(server)}>Manage connection</Button>
-            : <Button size="sm" variant="ghost" disabled={stale} onClick={() => onPushKey(server)}><Key size={15}/>Set up SSH key</Button>}
+            : <Button size="sm" variant="ghost" disabled={stale || tests[server.id]?.pending} onClick={() => onPushKey(server)}><Key size={15}/>Set up SSH key</Button>}
           <Button size="sm" variant="ghost" className="server-delete" onClick={() => onDelete(server.id)}><Trash2 size={15}/>Delete server</Button>
         </div>
       </div>
@@ -234,7 +239,7 @@ function ServerDetails({ server, revision, stale, loading, onReload, onRefresh, 
           onLink={ready ? instance => onSetup(server, { stage: "link", instanceId: instance.id, instanceRevision: instance.revision }) : undefined}/>
       </section>}
       <ServerProjects server={server} layoutReady={!windows || instancesLoaded}
-        onLink={ready ? () => onSetup(server, { stage: windows ? "choose" : "link" }) : undefined}/>
+        onLink={ready ? () => onSetup(server, { stage: "link" }) : undefined}/>
     </div>
   </div>;
 }
@@ -258,7 +263,7 @@ function ServerProjects({ server, layoutReady, onLink }: { server: DirectoryServ
   return <section ref={section} className="server-section server-projects">
     <div className="server-subhead">
       <h3>Linked projects</h3>
-      {onLink && <Button variant={projects.size ? "ghost" : "primary"} size="sm" aria-label="Link project" onClick={onLink}>
+      {onLink && <Button variant={projects.size ? "ghost" : "primary"} size="sm" aria-label="Link project" title="Link this server to a project" onClick={onLink}>
         <Link2 size={16}/><span>Link<span className="server-action-object"> project</span></span>
       </Button>}
     </div>

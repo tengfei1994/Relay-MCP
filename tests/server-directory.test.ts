@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { connectionFor, findServers, projectsById, serverDetailParams, serverListParams, type DirectoryServer } from "../frontend/src/lib/server-directory.js";
+import { connectionFor, currentSshTest, findServers, projectsById, serverDetailParams, serverLabeler, serverListParams, type DirectoryServer } from "../frontend/src/lib/server-directory.js";
 
 const host: DirectoryServer = {
   name: "Lab", machine: "WS-10", agentId: "lab-agent", connectionMode: "agent",
@@ -65,6 +65,35 @@ test("count distinct projects by ID and keep every environment with its own inst
   assert.deepEqual(groups.get(2), host.links.slice(0, 2));
   assert.deepEqual(groups.get(3), [host.links[2]]);
   assert.equal(projectsById([]).size, 0);
+});
+
+test("SSH feedback cannot contradict the refreshed connection or outlive its credentials", () => {
+  const passed = { pending: false, setupRef: "old" };
+  const failed = { ...passed, error: "Connection failed" };
+  const server = { ...ssh, setupRef: "old", status: "connected" };
+  assert.equal(currentSshTest(server, passed), passed);
+  assert.equal(currentSshTest(server, failed), undefined);
+  assert.equal(currentSshTest({ ...server, status: "failed" }, passed), undefined);
+  assert.equal(currentSshTest({ ...server, status: "failed" }, failed), failed);
+  assert.equal(currentSshTest({ ...server, setupRef: "new" }, passed), undefined);
+  assert.equal(currentSshTest({ ...server, connectionMode: "agent" }, passed), undefined);
+});
+
+test("duplicate names remain distinguishable even when only one matches the active filter", () => {
+  const other = { ...host, id: 18 };
+  const servers = [host, other, ssh];
+  const label = serverLabeler(servers);
+  assert.notEqual(label(host), label(other));
+  assert.equal(label(ssh), ssh.name);
+  assert.deepEqual(findServers(servers, "#18"), [other]);
+});
+
+test("search ignores old connection identities after changing modes", () => {
+  const agent = { ...host, host: "old.example.net" };
+  const key = { ...ssh, machine: "old-machine", agentId: "old-agent" };
+  assert.deepEqual(findServers([agent, key], "old"), []);
+  assert.deepEqual(findServers([agent, key], "ws-10"), [agent]);
+  assert.deepEqual(findServers([agent, key], "build.example"), [key]);
 });
 
 test("search matches server identities, hosts and linked project data without duplicating rows", () => {

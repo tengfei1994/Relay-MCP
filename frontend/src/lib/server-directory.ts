@@ -26,6 +26,22 @@ export type SshTest = {
   error?: string;
 };
 
+export function currentSshTest(server: DirectoryServer, result?: SshTest) {
+  if (!result || server.connectionMode === "agent" || result.setupRef !== server.setupRef) return;
+  if (result.pending) return result;
+  if (result.error ? server.status !== "connected" : server.status === "connected") return result;
+}
+
+export function serverLabeler(servers: DirectoryServer[]) {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { name } of servers) {
+    if (seen.has(name)) duplicates.add(name);
+    seen.add(name);
+  }
+  return (server: DirectoryServer) => duplicates.has(server.name) ? server.name + " · #" + server.id : server.name;
+}
+
 export function serverDetailParams(params: URLSearchParams, id: number) {
   const next = new URLSearchParams(params);
   next.delete("serverId");
@@ -106,9 +122,12 @@ export function findServers(servers: DirectoryServer[], query: string) {
   const text = query.trim().toLowerCase();
   if (!text) return servers;
   const matches = (value?: string | null) => value?.toLowerCase().includes(text);
-  return servers.filter(server =>
-    [server.name, server.host, server.machine, server.agentId].some(matches) ||
-    server.links.some(link => [link.projectName, link.environment, link.instanceName].some(matches)));
+  return servers.filter(server => {
+    const endpoint = server.connectionMode === "agent"
+      ? matches(server.machine) || matches(server.agentId) : matches(server.host);
+    return matches(server.name) || text === "#" + server.id || endpoint ||
+      server.links.some(link => [link.projectName, link.environment, link.instanceName].some(matches));
+  });
 }
 
 export function heartbeatAge(value: string) {

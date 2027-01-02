@@ -9,7 +9,7 @@ import { WeKnoraError, type WeKnoraClient, type WeKnoraReferenceMetadata, type K
 import { loadProductDocumentDomainObject, productDocumentEngineView, productDocumentPublicView, type ProductDocumentEngineState } from "./product-document.js";
 
 import { routeProductSearchIntent } from "./search-intent.js";
-import { distinctProductEditions, editionChunk, editionInfo, engineCandidates, engineLocalId, withPublishedEditions } from "./product-rag-search.js";
+import { distinctProductEditions, editionEvidence, editionInfo, engineCandidates, engineLocalId, withPublishedEditions } from "./product-rag-search.js";
 import { publishedRagEditions } from "./product-rag-reuse.js";
 import { compareDocumentImages, type ImageChange } from "./product-image-diff.js";
 import { queryAndAugmentProductCandidates, type ProductGraphCandidate } from "./product-graph-augment.js";
@@ -248,16 +248,15 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
   assertScope(store, input);
   const current = engineCandidates(store,publishedRows(store,input,control.knowledgeBaseId),input.query);
   const found = new Map<string, Row>();
+  const evidence = editionEvidence(store);
   for (const ref of result.references) {
     const candidates = current.get(ref.documentId);
     if (!candidates || !byExternalId.has(ref.documentId)) throw new WeKnoraError("invalid_response", "Product Knowledge returned a reference outside the authorized scope");
-    for (const row of candidates) {
+    for (const {row,local:chunk} of evidence(candidates,ref.snippet ?? "")) {
       const id = engineLocalId(row);
       if (!byExternalId.get(ref.documentId)?.some(old => engineLocalId(old) === id && old.raw_sha256 === row.raw_sha256))
         throw new WeKnoraError("invalid_response", "Product publication changed during search");
       if (!ref.chunkId || !chunkIds(row).includes(ref.chunkId)) throw new WeKnoraError("invalid_response", "Product Knowledge returned an unverified chunk reference");
-      const chunk = row.rag_alias ? editionChunk(store,id,ref.snippet ?? "") : undefined;
-      if (row.rag_alias && !chunk) continue;
       const match = chunk ? {...ref,chunkId:chunk.id,snippet:chunk.content,sourceLocators:undefined} : ref;
       const previous = found.get(id);
       if (previous) (previous.citations as Row[]).push(citation(row, match.chunkId, match.sourceLocators));

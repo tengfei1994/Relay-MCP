@@ -459,12 +459,16 @@ export async function backfillProductContent(store:KnowledgeStore, rootPath:stri
       if (!doc) { summary.unmatched++; continue; }
       const html = /\.html?$/i.test(path) ? raw.toString("utf8") : undefined;
       if (html && !["html-2",HTML_PARSER_VERSION].includes(doc.parser_version)) { summary.unverified++; continue; }
-      let body = html === undefined ? raw.toString("utf8") : doc.parser_version === "html-2" ? legacyHtmlBody(html) : parseHelpHtml(html).text;
+      const parsed = html !== undefined && doc.parser_version === HTML_PARSER_VERSION ? parseHelpHtml(html) : undefined;
+      let body = html === undefined ? raw.toString("utf8") : parsed?.text ?? legacyHtmlBody(html);
       // Some html-3 originals predate separator cleanup. Prove the stored
       // extraction exactly and preserve its existing chunks and receipts.
       if (html && doc.parser_version === HTML_PARSER_VERSION && /\.chm\.expanded-[a-f0-9]{12}[\\/]/i.test(path) &&
           !verify.get(doc.id,sourceSha,body,doc.title)) body = cleanChmText(body);
-      if (!verify.get(doc.id,sourceSha,body,doc.title)) { summary.unverified++; continue; }
+      // html-2 inferred the title from the first heading, meta or basename.
+      // Use the same title derivation as the original import for each parser.
+      const title = infer(sourcePath,body,undefined,undefined,undefined,html,parsed).title;
+      if (title !== doc.title || !verify.get(doc.id,sourceSha,body,title)) { summary.unverified++; continue; }
       const bodySha = sha256(body);
       const key = productContentKey({title:doc.title,sourcePath,html,sourceSha,bodySha});
       summary.matched++;

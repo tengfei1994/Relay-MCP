@@ -28,6 +28,9 @@ test("content proof tolerates template changes but protects parameters, literals
     ["21.1","21.3"],["yes","no"],["<pre>if (a)  b()</pre>","<pre>if (a) b()</pre>"],
     ["<code>SELECT<br>1</code>","<code>SELECT1</code>"],
     ["<pre><div>one</div><div>two</div></pre>","<pre><div>onetwo</div></pre>"],
+    ['Timeout: <input readonly value="30">','Timeout: <input readonly value="60">'],
+    ['Allow <input type="checkbox" checked>','Allow <input type="checkbox">'],
+    ['Pick <select><option selected>A</option></select>','Pick <select><option>A</option></select>'],
     ["one parameter","one parameter (required)"],['<img src="a.png">','<img src="b.png">'],
     ['<a href="https://a">help</a>','<a href="https://b">help</a>'],
     ["<table><tr><td>A</td><td>B</td></tr></table>","<table><tr><td>AB</td></tr></table>"],
@@ -101,6 +104,11 @@ test("archive backfill verifies the original and html-2 text before reusing it f
   assert.equal(second.report.reused,1);
   controller.publish(second.id,1);
   assert.equal(writes.length,1);
+  store.db.prepare("UPDATE knowledge_documents SET title='Edited title' WHERE id=?").run(id);
+  assert.equal((await backfillProductContent(store,dir,"21.3",true)).unverified,1);
+  assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_product_rag_sources WHERE document_id=?").pluck().get(id),0);
+  store.db.prepare("UPDATE knowledge_documents SET title='topic213' WHERE id=?").run(id);
+  assert.equal((await backfillProductContent(store,dir,"21.3",true)).changed,1);
   store.db.prepare("UPDATE knowledge_documents SET body='manually edited' WHERE id=?").run(id);
   assert.equal((await backfillProductContent(store,dir,"21.3",true)).unverified,1);
   assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_product_rag_sources WHERE document_id=?").pluck().get(id),0);
@@ -201,16 +209,21 @@ test("an earlier open migration never depends on a newer unpublished owner",asyn
 test("a query match cannot substitute for an absent or ambiguous passage in a shared edition",async t => {
   const {store,controller,ingest,stage,control} = fixture(t);
   const body = "Calibration limit " + "More instructions for calibration. ".repeat(150) + " Calibration limit";
-  const owner = ingest("21.3",help(1,body)), alias = ingest("21.1",help(2,body));
+  const owner = ingest("21.1",help(1,body)), alias = ingest("21.3",help(2,body));
   controller.publish((await stage([owner],"owner")).id,1);
   controller.publish((await stage([alias],"alias")).id,1);
-  const input = {query:"Calibration",productVersion:"21.1"};
+  const input = {query:"Calibration",productVersion:"21.3"};
   assert.ok(Number(store.db.prepare("SELECT count(*) FROM knowledge_chunks WHERE document_id=? AND instr(content,'Calibration limit')>0").pluck().get(alias))>1);
   assert.deepEqual((await searchPublicProductChunks(store,input,control as never)).references,[]);
   assert.deepEqual(await searchProductBackend(store,{...input,userId:1},control as never),[]);
+  const unfiltered = (await searchPublicProductChunks(store,{query:"Calibration"},control as never)).references;
+  assert.deepEqual(unfiltered.map(r => [r.documentId,r.version,r.chunkId]),[[owner,"21.1","c1"]]);
+  assert.deepEqual((await searchProductBackend(store,{query:"Calibration",userId:1},control as never)).map(r => r.id),[owner]);
   const getChunk = control.client.getChunk;
   control.client.getChunk = async id => ({...await getChunk(id),content:"Navigation from another edition"});
   assert.deepEqual((await searchPublicProductChunks(store,input,control as never)).references,[]);
+  control.client.getChunk = async id => ({...await getChunk(id),content:"Calibration limit More instructions"});
+  assert.deepEqual((await searchPublicProductChunks(store,{query:"Calibration"},control as never)).references.map(r=>r.documentId),[alias]);
 });
 
 test("a local citation remains readable when a direct index becomes available",async t => {

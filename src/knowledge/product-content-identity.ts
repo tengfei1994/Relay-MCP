@@ -7,6 +7,7 @@ const attr = (node: Tree.Element, name: string) => node.attrs.find(a => a.name =
 const hasClass = (node: Tree.Element, name: string) => attr(node,"class").split(/\s+/).includes(name);
 const text = (node: Tree.Node): string => "value" in node ? node.value : "childNodes" in node ? node.childNodes.map(text).join("") : "";
 const structure = new Set(["tr","th","td","ol","ul","li","dt","dd","sup","sub","del","s","br","h1","h2","h3","h4","h5","h6"]);
+const controls = new Set(["input","select","textarea","button","option","optgroup","output","progress","meter","object","embed","svg","math","audio","video","iframe"]);
 
 /** Compare known Innovasys and MadCap exports at the source, before html-2 and
  * html-3 produce different Markdown. Never guess identity from topicNNN.html.
@@ -46,6 +47,14 @@ export function helpContentIdentity(html: string, sourcePath = "") {
     if (["script","style","template","noscript"].includes(tag) || hasClass(node,"i-in-this-topic-container")) return;
     if (attr(node,"id") === "i-footer-content") return;
     if (hasClass(node,"i-page-title") && compact(text(node)) === titles[0]) return;
+    if (controls.has(tag)) {
+      // Values, selected options and embedded examples need their complete
+      // markup, including Boolean attributes absent from descendant text.
+      flush();
+      tokens.push([tag,node.attrs,serialize(node)]);
+      hasText ||= !!compact(text(node));
+      return;
+    }
     if (tag === "pre" || tag === "code" || hasClass(node,"codeSnippetBody")) {
       flush();
       const literal = text(node);

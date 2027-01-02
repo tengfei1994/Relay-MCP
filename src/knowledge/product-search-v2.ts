@@ -6,7 +6,7 @@ import { WeKnoraError, type WeKnoraChunk, type WeKnoraClient, type WeKnoraRefere
 import { productImageLookup, type ImageSelection } from "./product-images.js";
 import { publicSourceLocation } from "./source-display.js";
 import { imageSignatures, uniqueSearchImages } from "./product-image-similarity.js";
-import { editionChunk, editionInfo, engineCandidates, engineLocalId, withPublishedEditions } from "./product-rag-search.js";
+import { editionEvidence, editionInfo, engineCandidates, engineLocalId, withPublishedEditions } from "./product-rag-search.js";
 import { publishedRagEditions } from "./product-rag-reuse.js";
 
 type Row = Record<string, unknown>;
@@ -103,16 +103,15 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
   if (result.degraded) throw new Error("Product Knowledge engine is unavailable");
   const hits = [];
   const seen = new Set<string>();
+  const evidence = editionEvidence(store);
   for (const ref of result.references) {
     const editions = byExternal.get(ref.documentId);
     if (!editions || !ref.chunkId || !chunks(editions[0]).includes(ref.chunkId)) throw new Error("Product Knowledge returned an unverified chunk");
     if (hits.length >= limit) continue;
     const chunk = await engine(() => control.client.getChunk(ref.chunkId!));
     if (chunk.chunkId !== ref.chunkId || chunk.documentId !== ref.documentId || chunk.isEnabled === false || (chunk.indexStatus && chunk.indexStatus !== "ready")) throw new Error("Product Knowledge returned an invalid chunk");
-    for (const row of editions) {
+    for (const {row,local} of evidence(editions,chunk.content)) {
       const documentId = engineLocalId(row);
-      const local = row.rag_alias ? editionChunk(store,documentId,chunk.content) : undefined;
-      if (row.rag_alias && !local) continue;
       const source = local ? { documentId, chunk: local.content, ordinal: local.ordinal }
         : { documentId, chunk: chunk.content, engine: imageSource(row, chunk) };
       const chunkId = local?.id ?? ref.chunkId;

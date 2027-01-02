@@ -1,4 +1,5 @@
 import type { KnowledgeStore } from "./store.js";
+import { localChunkRanges } from "./product-chunks.js";
 import { liveProductSources, publishedRagEditions } from "./product-rag-reuse.js";
 import { routeProductSearchIntent } from "./search-intent.js";
 
@@ -83,10 +84,17 @@ export function engineLocalId(row: Row) {
 }
 export function engineCandidates(store: KnowledgeStore, rows: Row[], query: string, visual = false) {
   const result = new Map<string,(Row & EditionInfo)[]>();
+  const owners = new Map(rows.filter(row => !row.rag_alias).map(row => [row.id,row]));
   for (const row of distinctProductEditions(store,rows,engineLocalId,query,visual)) {
     const id = String(row.external_document_id);
     const group = result.get(id) ?? [];
     group.push(row);
+    // Only an owner already in the same authorized, version-filtered group
+    // can supply a citation when its preferred alias cannot prove the span.
+    const owner = row.rag_alias ? owners.get(row.id) : undefined;
+    if (owner && row.versionSources?.some(s => s.documentId === engineLocalId(owner))) {
+      group.push({...owner,...editionInfo(row),fallbackFor:engineLocalId(row)});
+    }
     result.set(id,group);
   }
   return result;
@@ -98,16 +106,39 @@ export function editionInfo(row: EditionInfo) {
 
 // The remote chunk proves the match, not the position in another edition.
 // Return a real chunk from the requested original, including its own ordinal.
-export function editionChunk(store: KnowledgeStore, id: string, match: string) {
-  const passage = match.trim();
-  if (!passage) return;
-  const rows = store.db.prepare(`SELECT c.id,c.content,c.ordinal FROM knowledge_chunks c
-    JOIN knowledge_documents d ON d.id=c.document_id WHERE c.document_id=? AND instr(d.body,c.content)>0 ORDER BY c.ordinal`)
-    .all(id) as { id:string;content:string;ordinal:number }[];
+type LocalChunk = { id:string;content:string;ordinal:number };
+export function editionEvidence(store: KnowledgeStore) {
+  const cache = new Map<string,LocalChunk[]>();
+  function load(id:string) {
+    const cached = cache.get(id);
+    if (cached) return cached;
+    const body = store.db.prepare("SELECT body FROM knowledge_documents WHERE id=?").pluck().get(id);
+    if (typeof body !== "string") return [];
+    const ranges = localChunkRanges(body);
+    const rows = store.db.prepare("SELECT id,content,ordinal FROM knowledge_chunks WHERE document_id=? ORDER BY ordinal")
+      .all(id) as LocalChunk[];
+    const valid = rows.filter(({content,ordinal}) => {
+      const range = ranges[ordinal];
+      return range && content === body.slice(range.start,range.end);
+    });
+    cache.set(id,valid);
+    return valid;
+  }
   // Query terms alone cannot locate a quotation. Require an actual span of
   // the retrieved evidence in one unique chunk, preserving code whitespace.
-  const matches = rows.filter(({content}) => content.trim() === passage ||
-    (passage.length >= 8 && content.includes(passage)) ||
-    (content.trim().length >= 32 && passage.includes(content.trim())));
-  return matches.length === 1 ? matches[0] : undefined;
+  return (editions:(Row & EditionInfo)[],match:string) => {
+    const passage = match.trim();
+    const found = new Map<string,{row:Row & EditionInfo; local?:LocalChunk}>();
+    for (const row of editions) {
+      if (row.fallbackFor && found.has(String(row.fallbackFor))) continue;
+      const id = engineLocalId(row);
+      if (!row.rag_alias) { found.set(id,{row}); continue; }
+      if (!passage) continue;
+      const matches = load(id).filter(({content}) => content.trim() === passage ||
+        (passage.length >= 8 && content.includes(passage)) ||
+        (content.trim().length >= 32 && passage.includes(content.trim())));
+      if (matches.length === 1) found.set(id,{row,local:matches[0]});
+    }
+    return found.values();
+  };
 }

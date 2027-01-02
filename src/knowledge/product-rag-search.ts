@@ -147,7 +147,8 @@ function visibleSpan(text:string) {
 
 export function editionEvidence(store: KnowledgeStore,query:string) {
   const cache = new Map<string,{body:string;ranges:ReturnType<typeof localChunkRanges>;valid:LocalChunk[]}>();
-  const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [])].slice(0,32);
+  const phrase = visibleSpan(query).value.trim().toLowerCase();
+  const terms = [...new Set(phrase.match(/[\p{L}\p{N}_]+/gu) ?? [])].slice(0,32);
   function load(id:string) {
     const cached = cache.get(id);
     if (cached) return cached;
@@ -172,31 +173,40 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
     if (!source || !passage) return [];
     const {body,ranges,valid} = source;
     const start = body.indexOf(passage);
-    function ranked(chunks:LocalChunk[],whole=false) {
-      if (!whole && chunks.length<=remaining) return chunks;
+    function ranked(chunks:LocalChunk[],kind:"partial"|"identical"|"different") {
+      if (kind==="partial" && chunks.length<=remaining) return chunks;
       const original = visibleSpan(match).value.toLowerCase();
       const shared = terms.filter(term => original.includes(term));
-      const phrase = query.trim().toLowerCase();
-      return chunks.map(chunk => {
+      const ranked = chunks.map(chunk => {
         const value = visibleSpan(chunk.content).value.toLowerCase();
-        const score = shared.filter(term => value.includes(term)).length +
-          (phrase && original.includes(phrase) && value.includes(phrase) ? terms.length : 0);
+        const exact = phrase && original.includes(phrase) && value.includes(phrase);
+        const score = shared.filter(term => value.includes(term)).length + (exact ? terms.length : 0);
+        // Changed renderings need a common passage covering the query. A
+        // keyword elsewhere in the article cannot establish correspondence.
+        if (kind==="different" && !(exact && phrase.length>=8)) {
+          const grounded = shared.length && chunk.content.split("\n").some(line => {
+            const span = visibleSpan(line).value.trim().toLowerCase();
+            return span.length>=8 && shared.every(term=>span.includes(term)) && original.includes(span);
+          });
+          if (!grounded) return {chunk,score:-1};
+        }
         return {chunk,score};
-      }).filter(hit=>!whole || hit.score>0).sort((a,b)=>b.score-a.score).map(hit=>hit.chunk);
+      }).filter(hit=>hit.score>=0).sort((a,b)=>b.score-a.score).map(hit=>hit.chunk);
+      return kind==="partial" ? ranked : ranked.slice(0,1);
     }
     function intersect(start:number,end:number) {
       const matches = valid.filter(({ordinal}) => {
         const range = ranges[ordinal];
         return range.start < end && range.end > start;
       });
-      return matches.length === ranges.filter(r => r.start < end && r.end > start).length ? ranked(matches) : [];
+      return matches.length === ranges.filter(r => r.start < end && r.end > start).length ? ranked(matches,"partial") : [];
     }
-    // A whole-document match does not identify a section. Rank only passages
-    // with query evidence in both renderings, even for a one-result request.
+    // A whole-document hit identifies one article. Always rank its passages
+    // before choosing the citation, independently of the remaining budget.
     if (createHash("sha256").update(match).digest("hex") === row.normalized_content_sha256) {
-      if (ranges.length===valid.length && (body.trim()===passage ||
-          visibleSpan(body).value.trim()===visibleSpan(passage).value.trim())) return ranked(valid);
-      return ranked(valid,true);
+      if (ranges.length!==valid.length) return [];
+      const identical = body.trim()===passage || visibleSpan(body).value.trim()===visibleSpan(passage).value.trim();
+      return ranked(valid,identical ? "identical" : "different");
     }
     const span = visibleSpan(passage).value.trim();
     if (!span || (start < 0 && span.length < 8)) return [];

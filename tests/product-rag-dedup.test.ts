@@ -251,6 +251,33 @@ test("a whole-document engine match cites the relevant local step even with limi
   assert.match(String(hit.snippet),/Final calibration procedure/);
 });
 
+test("ranking an identical whole document is independent of available result slots",async t => {
+  const {store,ingest,stage,controller,control,writes}=fixture(t);
+  const html=help(1,"Intro " + "background ".repeat(400) + " Final calibration procedure");
+  const owner=ingest("21.3",html),alias=ingest("21.1",html);
+  controller.publish((await stage([owner],"original")).id,1);
+  controller.publish((await stage([alias],"dependent")).id,1);
+  control.client.getChunk=async chunkId=>({documentId:"remote1",chunkId,content:writes[0],isEnabled:true,indexStatus:"ready"});
+  const find=async(limit:number,query="Final calibration procedure")=>
+    (await searchPublicProductChunks(store,{productVersion:"21.1",query,limit},control as never)).references[0];
+  const hit=await find(1);
+  assert.equal(hit.documentId,alias);
+  assert.match(String(hit.snippet),/Final calibration procedure/);
+  assert.equal((await find(5)).chunkId,hit.chunkId);
+  assert.equal((await find(1,"adjust threshold")).documentId,alias);
+});
+
+test("a common word cannot ground a different rendering's missing procedure",async t => {
+  const {store,ingest,stage,controller,control,writes}=fixture(t);
+  const owner=ingest("21.1",help(2).replace(">Links<",">Unique dilution procedure<")),alias=ingest("21.3",help(1));
+  controller.publish((await stage([owner],"original")).id,1);
+  controller.publish((await stage([alias],"dependent")).id,1);
+  control.client.getChunk=async chunkId=>({documentId:"remote1",chunkId,content:writes[0],isEnabled:true,indexStatus:"ready"});
+  const query="Calibration dilution procedure";
+  assert.deepEqual((await searchPublicProductChunks(store,{productVersion:"21.3",query},control as never)).references,[]);
+  assert.equal((await searchPublicProductChunks(store,{query},control as never)).references[0].documentId,owner);
+});
+
 test("an earlier open migration never depends on a newer unpublished owner",async t => {
   const {controller,ingest,stage,writes} = fixture(t);
   const older = controller.create({actorId:1,idempotencyKey:"older",sourceManifest:{}});
@@ -270,6 +297,20 @@ test("a change in topic binding prevents publishing a staged shared edition",asy
   const shared=await stage([a],"alias");
   store.db.prepare("DELETE FROM knowledge_product_document_bindings WHERE document_id=?").run(a);
   assert.throws(()=>controller.publish(shared.id,1),/Shared Product/);
+});
+
+test("a changed topic after publication prevents alias discovery and citation reads",async t => {
+  const {store,controller,ingest,stage,control} = fixture(t);
+  const a=ingest("21.1",help(1)), b=ingest("21.3",help(2));
+  controller.publish((await stage([b],"owner")).id,1);
+  controller.publish((await stage([a],"alias")).id,1);
+  const find=async()=> (await searchPublicProductChunks(store,{productVersion:"21.1",query:"Calibration"},control as never)).references;
+  const [reference]=await find();
+  assert.equal(reference.documentId,a);
+  store.db.prepare("DELETE FROM knowledge_product_document_bindings WHERE document_id=?").run(a);
+  assert.deepEqual(await find(),[]);
+  await assert.rejects(readPublicProduct(store,{documentId:a,chunkId:String(reference.chunkId)},control as never),/denied/);
+  await assert.rejects(getProductBackend(store,{documentId:a,userId:1},control as never),/denied|not found/i);
 });
 
 test("losing the owner's original topic invalidates its staged dependent",async t => {

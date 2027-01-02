@@ -30,6 +30,10 @@ export const liveProductSources = `(
 // Both endpoints are current, independently approved Product sources. A private
 // scope, a new edition with changed content, or a retracted publication cannot
 // authorize reuse. Never traverse an alias to find another alias.
+function currentTopic(documentId: string, topicId: string) {
+  return `${topicId} IS (SELECT topic_id FROM knowledge_product_document_bindings WHERE document_id=${documentId})
+    AND (SELECT count(*) FROM knowledge_product_document_bindings WHERE document_id=${documentId})<=1`;
+}
 const pair = `
   JOIN ${liveProductSources} o ON o.content_key=a.content_key AND o.version<>a.version
     AND o.product IS a.product AND o.language=a.language AND o.authority=a.authority
@@ -40,8 +44,7 @@ const pair = `
     AND w.raw_sha256=o.source_sha256 AND w.product_version=o.version AND w.source_path=o.source_path
     AND w.language=o.language AND w.solution IS o.solution AND w.module IS o.module
     AND w.project_id IS NULL AND w.environment IS NULL AND w.parser_version=owner.parser_version
-    AND w.topic_id IS (SELECT topic_id FROM knowledge_product_document_bindings WHERE document_id=o.document_id)
-    AND (SELECT count(*) FROM knowledge_product_document_bindings WHERE document_id=o.document_id)<=1
+    AND ${currentTopic("o.document_id","w.topic_id")}
     AND w.upstream_verified_at<>'' AND w.upstream_parse_status='completed'`;
 const published = "publication.status='published' AND owner.status='published' AND w.status='published'";
 const staged = "publication.status IN ('created','staged') AND owner.status='staged' AND w.status IN ('staged','published')";
@@ -52,6 +55,7 @@ const proof = `
   JOIN ${liveProductSources} a ON a.document_id=r.local_document_id AND a.content_key=r.content_key AND a.body_sha256=md.content_sha256
   ${pair}
   WHERE md.document_id IS NULL AND md.external_document_id IS NULL AND r.owner_local_id=o.document_id
+    AND ${currentTopic("a.document_id","r.topic_id")}
     AND r.owner_engine_id=w.id AND r.external_id=w.external_document_id AND r.index_sha256=w.normalized_content_sha256
     AND r.model_json=w.model_provenance_json AND json_extract(r.model_json,'$.knowledgeBaseId')=w.external_knowledge_base_id`;
 
@@ -67,6 +71,7 @@ export function republishedCitation(store:KnowledgeStore,kb:string,id:string,chu
       AND w.language=a.language AND w.module IS a.module AND w.solution IS a.solution
       AND w.project_id IS NULL AND w.environment IS NULL AND w.parser_version=owner.parser_version
     WHERE ${published} AND a.document_id=? AND w.external_knowledge_base_id=?
+      AND ${currentTopic("a.document_id","w.topic_id")}
       AND EXISTS (SELECT 1 FROM knowledge_product_rag_reuse r JOIN knowledge_migrations m ON r.migration_id=m.id
         WHERE r.local_document_id=a.document_id AND r.content_key=a.content_key AND m.published_at IS NOT NULL
         AND json_extract(r.model_json,'$.knowledgeBaseId')=w.external_knowledge_base_id)`).get(chunk,id,kb) as Row | undefined;
@@ -76,8 +81,7 @@ export function republishedCitation(store:KnowledgeStore,kb:string,id:string,chu
 export function publishedRagEditions(store: KnowledgeStore, knowledgeBaseId: string, id?: string, localChunkId?: string) {
   // The local source supplies every citation. Return no engine chunk metadata
   // for these editions, even when their raw text happens to be identical.
-  return store.db.prepare(`SELECT DISTINCT a.*,b.topic_id FROM (
-      SELECT a.*,o.document_id owner_id,w.id engine_id,w.external_document_id,
+  return store.db.prepare(`SELECT DISTINCT a.*,r.topic_id,o.document_id owner_id,w.id engine_id,w.external_document_id,
         json_extract(r.model_json,'$.indexVersion') index_generation,m.published_at AS alias_published ${proof}
       AND m.status='published' AND md.status='published' AND ${published}
       AND w.external_knowledge_base_id=? ${id ? "AND a.document_id=?" : ""}
@@ -90,8 +94,7 @@ export function publishedRagEditions(store: KnowledgeStore, knowledgeBaseId: str
           AND dw.raw_sha256=a.source_sha256 AND direct.content_sha256=a.body_sha256
           AND dw.project_id IS NULL AND dw.environment IS NULL AND dw.upstream_parse_status='completed'
           AND json_extract(dw.model_provenance_json,'$.indexVersion')>=json_extract(r.model_json,'$.indexVersion')))
-    ) a LEFT JOIN knowledge_product_document_bindings b ON b.document_id=a.document_id
-    ORDER BY a.index_generation DESC,a.alias_published DESC,a.engine_id`)
+    ORDER BY index_generation DESC,alias_published DESC,engine_id`)
     .all(knowledgeBaseId, ...(id ? [id] : []), localChunkId ?? null) as Row[];
 }
 
@@ -127,8 +130,7 @@ export function findSharedIndex(store: KnowledgeStore, doc: SourceManifestDocume
 export function validateSharedIndex(store: KnowledgeStore, mapping: Row, manifest: Row, parser: unknown) {
   const row = store.db.prepare(`SELECT w.*,a.title source_title,a.source_sha256 source_sha,a.version source_version,
     a.source_path alias_path,a.body_sha256 alias_sha,o.document_id owner_id,o.body_sha256 owner_sha,
-    (SELECT topic_id FROM knowledge_product_document_bindings WHERE document_id=a.document_id) alias_topic,
-    (SELECT count(*) FROM knowledge_product_document_bindings WHERE document_id=a.document_id) alias_topic_count,
+    r.topic_id alias_topic,
     (SELECT body FROM knowledge_documents WHERE id=o.document_id) owner_body,
     (SELECT body FROM knowledge_documents WHERE id=a.document_id) alias_body
     ${proof} AND md.migration_id=? AND md.local_document_id=?
@@ -137,7 +139,7 @@ export function validateSharedIndex(store: KnowledgeStore, mapping: Row, manifes
   if (!row || mapping.parser_version !== parser || manifest.bodySha256 !== row.alias_sha ||
       manifest.sourceSha256 !== row.source_sha || manifest.productVersion !== row.source_version ||
       manifest.sourcePath !== row.alias_path || manifest.title !== row.source_title ||
-      Number(row.alias_topic_count)>1 || manifest.topicId !== (row.alias_topic ?? undefined) ||
+      manifest.topicId !== (row.alias_topic ?? undefined) ||
       manifest.projectId || manifest.environment || manifest.module !== (row.module ?? undefined) ||
       manifest.solution !== (row.solution ?? undefined) || manifest.language !== row.language ||
       hash(String(row.alias_body)) !== row.alias_sha || hash(String(row.owner_body)) !== row.owner_sha)

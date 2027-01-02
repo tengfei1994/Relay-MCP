@@ -135,8 +135,8 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
 
     const mapped = new Map<string, Record<string, unknown>>();
     const reuse = this.store.db.prepare(`INSERT INTO knowledge_product_rag_reuse
-      (migration_id,local_document_id,owner_local_id,owner_engine_id,content_key,model_json,index_sha256,external_id)
-      VALUES (?,?,?,?,?,?,?,?)`);
+      (migration_id,local_document_id,owner_local_id,owner_engine_id,content_key,model_json,index_sha256,external_id,topic_id)
+      VALUES (?,?,?,?,?,?,?,?,?)`);
     for (const row of this.store.db.prepare("SELECT * FROM knowledge_migration_documents WHERE migration_id=?").all(migrationId) as Array<Record<string, unknown>>) mapped.set(String(row.local_document_id), row);
     const upsertMapping = this.store.db.prepare(`INSERT INTO knowledge_migration_documents(migration_id,local_document_id,document_id,idempotency_key,external_document_id,status,failure_code,failure_message,content_sha256,parser_version,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
@@ -203,7 +203,7 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
       if (shared) {
         this.store.db.transaction(() => {
           upsertMapping.run(migrationId,document.localDocumentId,null,documentKey,null,"staged",null,null,document.bodySha256,parserVersion,now(),now());
-          reuse.run(migrationId,document.localDocumentId,shared.ownerId,shared.engineId,shared.contentKey,shared.model,shared.indexSha,shared.externalId);
+          reuse.run(migrationId,document.localDocumentId,shared.ownerId,shared.engineId,shared.contentKey,shared.model,shared.indexSha,shared.externalId,document.topicId ?? null);
           this.store.audit({ actorId: input.actorId, action: "knowledge.migration.reuse_document", entityType: "migration", entityId: migrationId,
             details: { localDocumentId: document.localDocumentId, ownerLocalId: shared.ownerId, externalDocumentId: shared.externalId } });
         })();

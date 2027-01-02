@@ -21,7 +21,7 @@ CREATE TRIGGER rag_invalidate_path AFTER UPDATE OF source_path,parser_version,so
 -- An alias has a normal migration checkpoint, but no direct engine document.
 -- Legacy joins (including Wiki and withdrawal) can never misattribute chunks.
 CREATE TABLE knowledge_product_rag_reuse (
-  migration_id TEXT NOT NULL, local_document_id TEXT NOT NULL,
+  migration_id TEXT NOT NULL, local_document_id TEXT NOT NULL, topic_id TEXT,
   owner_local_id TEXT NOT NULL, owner_engine_id TEXT NOT NULL REFERENCES knowledge_weknora_documents(id),
   content_key TEXT NOT NULL, model_json TEXT NOT NULL, index_sha256 TEXT NOT NULL, external_id TEXT NOT NULL,
   PRIMARY KEY(migration_id,local_document_id),

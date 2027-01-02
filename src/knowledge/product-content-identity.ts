@@ -71,7 +71,8 @@ export function helpContentIdentity(html: string, sourcePath = "") {
       tokens.push(["visibility",tag,node.attrs,serialize(node)]);
       return;
     }
-    if (hasClass(node,"i-page-title") && compact(text(node)) === titles[0]) return;
+    if (hasClass(node,"i-page-title") && compact(text(node)) === titles[0] &&
+        node.childNodes.every(child=>child.nodeName==="#text")) return;
     if (controls.has(tag) || ["picture","source","map","area","track","canvas"].includes(tag)) {
       // Values, selected options and embedded examples need their complete
       // markup, including Boolean attributes absent from descendant text.

@@ -151,7 +151,8 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
     for (const row of this.store.db.prepare("SELECT * FROM knowledge_migration_documents WHERE migration_id=?").all(migrationId) as Array<Record<string, unknown>>) mapped.set(String(row.local_document_id), row);
     const upsertMapping = this.store.db.prepare(`INSERT INTO knowledge_migration_documents(migration_id,local_document_id,document_id,idempotency_key,external_document_id,status,failure_code,failure_message,content_sha256,parser_version,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(migration_id,local_document_id) DO UPDATE SET document_id=excluded.document_id,external_document_id=excluded.external_document_id,status=excluded.status,failure_code=excluded.failure_code,failure_message=excluded.failure_message,content_sha256=excluded.content_sha256,parser_version=excluded.parser_version,updated_at=excluded.updated_at`);
+      ON CONFLICT(migration_id,local_document_id) DO UPDATE SET document_id=excluded.document_id,external_document_id=excluded.external_document_id,status=excluded.status,failure_code=excluded.failure_code,failure_message=excluded.failure_message,content_sha256=excluded.content_sha256,parser_version=excluded.parser_version,updated_at=excluded.updated_at
+      WHERE knowledge_migration_documents.status='failed'`);
     const findStagedByKey = this.store.db.prepare("SELECT id,external_document_id,status FROM knowledge_weknora_documents WHERE idempotency_key=?");
     const findStagedById = this.store.db.prepare("SELECT id,external_document_id,status FROM knowledge_weknora_documents WHERE id=?");
     const now = () => this.clock().toISOString();
@@ -267,8 +268,11 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
       const stagedRowById = item?.documentId ? findStagedById.get(item.documentId) as Record<string, unknown> | undefined : undefined;
       const stagedRow = stagedRowById ?? stagedRowByKey;
       const status = item?.status === "failed" || String(stagedRow?.status ?? "") === "failed" ? "failed" : "staged";
-      upsertMapping.run(migrationId, document.localDocumentId, item?.documentId ?? (stagedRow ? String(stagedRow.id) : null), documentKey, stagedRow ? String(stagedRow.external_document_id) : null, status, item?.failureCode ?? null, item?.error ?? null, document.bodySha256, parserVersion, now(), now());
+      // The conditional upsert is atomic. A slower upload or lookup failure
+      // must not overwrite another caller's accepted or withdrawn checkpoint.
+      const saved = upsertMapping.run(migrationId, document.localDocumentId, item?.documentId ?? (stagedRow ? String(stagedRow.id) : null), documentKey, stagedRow ? String(stagedRow.external_document_id) : null, status, item?.failureCode ?? null, item?.error ?? null, document.bodySha256, parserVersion, now(), now());
       mapped.set(document.localDocumentId, this.store.db.prepare("SELECT status FROM knowledge_migration_documents WHERE migration_id=? AND local_document_id=?").get(migrationId, document.localDocumentId) as Record<string, unknown>);
+      if (!saved.changes) continue;
       this.store.audit({ actorId: input.actorId, action: "knowledge.migration.stage_document", entityType: "migration", entityId: migrationId, details: { localDocumentId: document.localDocumentId, status, externalDocumentId: stagedRow?.external_document_id ?? null } });
       checkpoint();
       if(status==="failed")await options.afterDocumentFailure?.();

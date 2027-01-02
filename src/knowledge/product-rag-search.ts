@@ -219,12 +219,13 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
     if (!source || !passage) return [];
     const {body,ranges,valid} = source;
     const start = body.indexOf(passage);
-    function ranked(chunks:LocalChunk[],kind:"partial"|"identical"|"different"): LocalEvidence[] {
+    function ranked(chunks:LocalChunk[],kind:"partial"|"identical"|"different",from=0,to=body.length): LocalEvidence[] {
       if (kind==="partial" && chunks.length<=remaining) return chunks;
       const original = visibleSpan(match).value.toLowerCase();
       const shared = terms.filter(term => original.includes(term));
       const ranked = chunks.map(chunk => {
-        const value = visibleSpan(chunk.content).value.toLowerCase();
+        const range=ranges[chunk.ordinal];
+        const value = visibleSpan(body.slice(Math.max(range.start,from),Math.min(range.end,to))).value.toLowerCase();
         const exact = phrase && original.includes(phrase) && value.includes(phrase);
         const score = shared.filter(term => value.includes(term)).length + (exact ? terms.length : 0);
         // Changed renderings need a common passage covering the query. A
@@ -249,7 +250,7 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
         const range = ranges[ordinal];
         return range.start < end && range.end > start;
       });
-      return matches.length === ranges.filter(r => r.start < end && r.end > start).length ? ranked(matches,"partial") : [];
+      return matches.length === ranges.filter(r => r.start < end && r.end > start).length ? ranked(matches,"partial",start,end) : [];
     }
     // A whole-document hit identifies one article. Always rank its passages
     // before choosing the citation, independently of the remaining budget.

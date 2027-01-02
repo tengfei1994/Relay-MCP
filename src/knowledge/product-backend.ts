@@ -455,6 +455,21 @@ export async function diffProductBackend(store:KnowledgeStore,input:ProductBacke
   // authorized local sources, retaining comments and parser-specific syntax.
   function comparisonBody(row:Row) {
     if (!left.sharedIndex && !right.sharedIndex) return String(row.body??"");
+    if (!row.sharedIndex) {
+      // A historical direct publication may predate offline reconciliation.
+      // Its own published source hash and body digest prove the local text.
+      const direct=store.db.prepare(`SELECT d.id,d.project_id,d.environment,d.body,md.content_sha256 FROM knowledge_documents d
+        JOIN knowledge_product_documents p ON p.id=d.id AND p.source_sha256=d.source_sha256
+        JOIN knowledge_migration_documents md ON md.local_document_id=d.id AND md.status='published'
+        JOIN knowledge_migrations m ON m.id=md.migration_id AND m.status='published'
+        JOIN knowledge_weknora_documents w ON w.id=md.document_id AND w.status='published' AND w.raw_sha256=d.source_sha256
+        WHERE d.id=? AND d.source_sha256=? AND p.version=? AND p.document_family_id=? AND w.external_document_id=?
+          AND d.kind='product_document' AND d.lifecycle IN ('approved','verified') AND ${readyIndex("w")}
+        ORDER BY m.published_at DESC LIMIT 1`).get(row.id,row.sourceSha256,row.version,row.documentFamilyId,row.externalDocumentId) as Row|undefined;
+      if (direct && localAllowed(store,direct,input) &&
+          createHash("sha256").update(String(direct.body)).digest("hex")===direct.content_sha256) return String(direct.body);
+      throw new Error("Original Product edition is unavailable for comparison");
+    }
     const source=store.db.prepare(`SELECT d.body FROM ${liveProductSources} s
       JOIN knowledge_documents d ON d.id=s.document_id
       WHERE s.document_id=? AND s.source_sha256=? AND s.version=? AND s.document_family_id=?`)

@@ -29,6 +29,8 @@ test("content proof tolerates template changes but protects parameters, literals
   assert.equal(key(help(1,'<pre><a href="topic42.html">Field</a> example</pre>')),
     key(help(2,'<pre><a href="topic83.html">Field</a> example</pre>')));
   assert.equal(key(help(1).replace("Copyright 1","notice")),key(help(19)));
+  const heading=(src:string)=>help(2).replace('title">Calibration</div>',`title">Calibration<img src="${src}"></div>`);
+  assert.notEqual(key(heading("enter.png")),key(heading("escape.png")));
   const parameter = (n:number)=>`<dl><dt>chartType</dt><dd><a href="topic${n}.html">Type</a></dd></dl>`;
   assert.equal(key(help(1,parameter(2939))),key(help(2,parameter(2952))));
   assert.notEqual(key(help(1,parameter(2939))),key(help(2,parameter(2952).replace("chartType","seriesName"))));
@@ -817,4 +819,20 @@ test("overlapping retries of an identical proof produce one shared checkpoint an
   assert.equal(writes.length,1);
   assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_audit WHERE action='knowledge.migration.reuse_document' AND entity_id=?").pluck().get(one.id),1);
   controller.publish(one.id,1);
+});
+
+test("a delayed lookup failure cannot overwrite a concurrent shared proof",async t=>{
+  const {store,controller,ingest,stage}=fixture(t);
+  const a=ingest("21.1",help(1)),b=ingest("21.2",help(2));
+  controller.publish((await stage([a],"first")).id,1);
+  let fail!:(e:Error)=>void;
+  const wait=new Promise<never>((_,reject)=>{fail=reject;});
+  const delayed=controller.createFromLocal({actorId:1,localDocumentIds:[b],idempotencyKey:"overlap",parserVersion:"v1"},
+    {modelForReuse:()=>wait} as never);
+  const success=await stage([b],"overlap");
+  fail(Error("late lookup failure"));
+  const finished=await delayed;
+  assert.equal(finished.report.reused,1);
+  assert.equal(finished.report.failed,0);
+  controller.publish(success.id,1);
 });

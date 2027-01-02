@@ -134,8 +134,9 @@ function visibleSpan(text:string) {
   return {value,offsets};
 }
 
-export function editionEvidence(store: KnowledgeStore) {
+export function editionEvidence(store: KnowledgeStore,query:string) {
   const cache = new Map<string,{body:string;ranges:ReturnType<typeof localChunkRanges>;valid:LocalChunk[]}>();
+  const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [])].slice(0,32);
   function load(id:string) {
     const cached = cache.get(id);
     if (cached) return cached;
@@ -167,11 +168,20 @@ export function editionEvidence(store: KnowledgeStore) {
       });
       return matches.length === ranges.filter(r => r.start < end && r.end > start).length ? matches : [];
     }
+    // A whole-document match does not identify a section. Rank only passages
+    // with query evidence in both renderings, even for a one-result request.
+    if (createHash("sha256").update(match).digest("hex") === row.normalized_content_sha256) {
+      const original = visibleSpan(match).value.toLowerCase();
+      const shared = terms.filter(term => original.includes(term));
+      const phrase = query.trim().toLowerCase();
+      return valid.map(chunk => {
+        const value = visibleSpan(chunk.content).value.toLowerCase();
+        const score = shared.filter(term => value.includes(term)).length +
+          (phrase && original.includes(phrase) && value.includes(phrase) ? terms.length : 0);
+        return {chunk,score};
+      }).filter(hit=>hit.score>0).sort((a,b)=>b.score-a.score).map(hit=>hit.chunk);
+    }
     if (start >= 0) return body.indexOf(passage,start+1) >= 0 ? [] : intersect(start,start+passage.length);
-    // A complete verified article is equivalent at document level even when
-    // its navigation differs. Never infer that from a mere search snippet.
-    if (valid.length === ranges.length && createHash("sha256").update(match).digest("hex") === row.normalized_content_sha256)
-      return valid;
     const span = visibleSpan(passage).value.trim();
     if (span.length < 8) return [];
     const rendered = visibleSpan(body);

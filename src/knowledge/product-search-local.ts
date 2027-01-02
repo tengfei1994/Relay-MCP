@@ -186,7 +186,7 @@ export function localProductMatches(store: KnowledgeStore, input: ProductSearchI
   }
   const seenChunks = new Set<string>();
   return editions.sort(compare).filter(({row,figures}) => {
-    const key = JSON.stringify([row.document_id,row.content,figures?.images.map(i => i.sha256)]);
+    const key = JSON.stringify([row.document_id,row.chunk_id,figures?.images.map(i => i.sha256)]);
     if (seenChunks.has(key)) return false;
     seenChunks.add(key);
     return true;

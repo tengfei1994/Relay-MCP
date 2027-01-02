@@ -951,7 +951,8 @@ export function invalidateEngineProductMappings(store:KnowledgeStore,ids:string[
   return store.db.transaction(() => ids.reduce((count, id) => {
     const legacyChanges = Number(update.run(now, now, id).changes);
     const reused = store.db.prepare(`UPDATE knowledge_migration_documents SET status='withdrawn',withdrawn_at=?,updated_at=?,
-      withdrawal_reason='alias_source_deprecated' WHERE local_document_id=? AND document_id IS NULL AND status IN ('staged','published')
+      withdrawal_reason='alias_source_deprecated' WHERE local_document_id=? AND document_id IS NULL
+      AND (status IN ('staged','published') OR (status='withdrawn' AND withdrawal_reason='shared_source_deprecated'))
       AND migration_id IN (SELECT migration_id FROM knowledge_product_rag_reuse WHERE local_document_id=?)`).run(now,now,id,id).changes;
     const projectionChanges = Number(unified.run(now, now, now, id).changes);
     return count + (legacyChanges > 0 || projectionChanges > 0 || reused > 0 ? 1 : 0);

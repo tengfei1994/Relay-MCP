@@ -99,19 +99,28 @@ export function completeVerifiedEngineReindex(store: KnowledgeStore, jobId: stri
     // while the migration retains publication history. Include that history so
     // rollback cannot erase coverage requirements; never-published migrations
     // do not count, and explicit document deprecation still retires a source.
+    // Retiring a physical target withdraws its links, but an independently
+    // approved edition still needs coverage in the replacement generation.
+    const lostAliases = `SELECT r.owner_engine_id,r.local_document_id FROM knowledge_product_rag_reuse r
+      JOIN knowledge_migrations m ON m.id=r.migration_id AND m.published_at IS NOT NULL
+      JOIN knowledge_migration_documents d ON d.migration_id=m.id AND d.local_document_id=r.local_document_id
+      JOIN knowledge_documents a ON a.id=r.local_document_id AND a.lifecycle IN ('approved','verified')
+      JOIN knowledge_product_classifications c ON c.document_id=a.id AND c.classification='product'
+      WHERE d.status='withdrawn' AND d.withdrawal_reason='shared_source_deprecated'`;
     const retained = store.db.prepare(`SELECT w.* FROM knowledge_weknora_documents w
-      WHERE w.status!='deprecated' AND (w.status='published' OR w.published_at IS NOT NULL OR w.id IN (
+      WHERE (w.status!='deprecated' AND (w.status='published' OR w.published_at IS NOT NULL OR w.id IN (
         SELECT d.document_id FROM knowledge_migration_documents d
         JOIN knowledge_migrations m ON m.id=d.migration_id
         WHERE d.document_id IS NOT NULL AND (m.status='published' OR m.published_at IS NOT NULL)
-      ))`).all() as Row[];
+      ))) OR w.id IN (SELECT owner_engine_id FROM (${lostAliases}))`).all() as Row[];
     const previousMappings = store.db.prepare(`SELECT DISTINCT d.local_document_id FROM knowledge_migration_documents d
       JOIN knowledge_migrations m ON m.id=d.migration_id
-      WHERE d.document_id=? AND (m.status='published' OR m.published_at IS NOT NULL)
+      WHERE d.document_id=? AND ?<>'deprecated' AND (m.status='published' OR m.published_at IS NOT NULL)
       UNION SELECT r.local_document_id FROM knowledge_product_rag_reuse r
       JOIN knowledge_migrations m ON m.id=r.migration_id
       JOIN knowledge_migration_documents d ON d.migration_id=m.id AND d.local_document_id=r.local_document_id
-      WHERE r.owner_engine_id=? AND d.status<>'withdrawn' AND (m.status='published' OR m.published_at IS NOT NULL)`);
+      WHERE r.owner_engine_id=? AND d.status<>'withdrawn' AND (m.status='published' OR m.published_at IS NOT NULL)
+      UNION SELECT local_document_id FROM (${lostAliases}) WHERE owner_engine_id=?`);
     const supplementalMigrations = store.db.prepare(`SELECT DISTINCT m.id FROM knowledge_migrations m
       JOIN knowledge_migration_documents d ON d.migration_id=m.id
       LEFT JOIN knowledge_product_rag_reuse r ON r.migration_id=m.id AND r.local_document_id=d.local_document_id
@@ -125,12 +134,12 @@ export function completeVerifiedEngineReindex(store: KnowledgeStore, jobId: stri
       // to another provider. An explicit deprecation or a verified rebuild is required.
       required(provenance, 'document_provenance_missing');
       if (provenance.providerId !== provider.id) continue;
-      if (sameGeneration(document, expected)) {
+      if (document.status !== 'deprecated' && sameGeneration(document, expected)) {
         required(isVerifiedWeKnoraDocument(document), 'document_unverified');
         continue;
       }
-      required(provenance.indexVersion < expected.indexVersion, 'document_binding_mismatch');
-      const aliases = previousMappings.all(document.id,document.id) as Array<{ local_document_id: string }>;
+      required(provenance.indexVersion < expected.indexVersion || sameGeneration(document,expected), 'document_binding_mismatch');
+      const aliases = previousMappings.all(document.id,document.status,document.id,document.id) as Array<{ local_document_id: string }>;
       required(aliases.length > 0, 'legacy_mapping_required');
       for (const alias of aliases) {
         // A provider can serve several project/environment migrations. Require

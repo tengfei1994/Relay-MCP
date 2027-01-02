@@ -66,7 +66,7 @@ export function helpContentIdentity(html: string, sourcePath = "") {
     if (["script","style","template","noscript"].includes(tag) || hasClass(node,"i-in-this-topic-container")) return;
     if (attr(node,"id") === "i-footer-content") return;
     if (node.attrs.some(a => ["hidden","inert","aria-hidden"].includes(a.name)) ||
-        /(?:display|visibility|opacity|content-visibility)\s*:/i.test(attr(node,"style"))) {
+        /(?:display|visibility|opacity|content-visibility|white-space|text-transform)\s*:/i.test(attr(node,"style"))) {
       flush();
       tokens.push(["visibility",tag,node.attrs,serialize(node)]);
       return;

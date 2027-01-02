@@ -6,6 +6,8 @@ import { join } from "node:path";
 import sharp from "sharp";
 import { KnowledgeStore } from "../src/knowledge/store.js";
 import { MigrationController } from "../src/knowledge/migration-control.js";
+import { ProviderRegistry } from "../src/knowledge/provider-registry.js";
+import { completeVerifiedEngineReindex } from "../src/knowledge/engine-reindex.js";
 import { WeKnoraIngestor } from "../src/knowledge/weknora-ingest.js";
 import { helpContentIdentity } from "../src/knowledge/product-content-identity.js";
 import { backfillProductContent, importKnowledgeProducts, invalidateEngineProductMappings } from "../src/knowledge/knowledge-products.js";
@@ -42,6 +44,7 @@ test("content proof tolerates template changes but protects parameters, literals
     ["<table><tr><td>A</td><td>B</td></tr></table>","<table><tr><td>AB</td></tr></table>"],
     ["<ol><li>Open</li><li>Save</li></ol>","<ol reversed><li>Open</li><li>Save</li></ol>"],
     ["Feature <span hidden>not </span>supported","Feature <span>not </span>supported"],
+    ['<span style="white-space: pre">A  B</span>','<span style="white-space: pre">A B</span>'],
     ["<table><tr><td>A</td></tr></table><table><tr><td>B</td></tr></table>","<table><tr><td>A</td></tr><tr><td>B</td></tr></table>"],
   ]) assert.notEqual(key(help(1,a)),key(help(2,b)));
   assert.notEqual(key(help(1)),key(help(1).replace("Forms","Batch")));
@@ -213,6 +216,38 @@ test("multi-pass migration links equivalent editions once and fails closed on a 
   store.db.prepare("UPDATE knowledge_documents SET body='changed' WHERE id=?").run(alias);
   assert.throws(() => controller.publish(staged.id,1),/Shared Product/);
   assert.equal(controller.activeProductProvider(),"relay_local");
+});
+
+test("retiring an owner cannot erase a published edition from reindex coverage",async t => {
+  const {store,model,ingest,stage,controller} = fixture(t);
+  const registry = new ProviderRegistry(store);
+  const setModel = () => registry.upsert({id:model.providerId,kind:"embedding",provider:"openai",modelId:model.modelId,dimensions:model.dimensions,actorId:1});
+  setModel();
+  const owner=ingest("21.3",help(3)),alias=ingest("21.1",help(1));
+  controller.publish((await stage([owner],"original")).id,1);
+  controller.publish((await stage([alias],"dependent")).id,1);
+  invalidateEngineProductMappings(store,[owner]);
+  model.modelId="embedding-new"; model.indexVersion++; setModel();
+  const job=registry.pendingReindex()[0].job.id;
+  const finish=()=>completeVerifiedEngineReindex(store,job,1,{registry,manager:{
+    status:()=>({phase:"ready"}),control:()=>({knowledgeBaseId:model.knowledgeBaseId,bindings:[{...model,kind:"embedding",alias:"managed-embedding"}]})
+  }});
+  controller.publish((await stage([owner],"new-owner")).id,1);
+  assert.throws(finish,/corpus_incomplete/);
+  controller.publish((await stage([alias],"new-alias")).id,1);
+  assert.equal(finish().status,"completed");
+});
+
+test("a whole-document engine match cites the relevant local step even with limit one",async t => {
+  const {store,ingest,stage,controller,control,writes}=fixture(t);
+  const body="Intro " + "background ".repeat(250) + " Final calibration procedure";
+  const owner=ingest("21.3",help(3,body)),alias=ingest("21.1",help(1,body));
+  controller.publish((await stage([owner],"original")).id,1);
+  controller.publish((await stage([alias],"dependent")).id,1);
+  control.client.getChunk=async chunkId=>({documentId:"remote1",chunkId,content:writes[0],isEnabled:true,indexStatus:"ready"});
+  const hit=(await searchPublicProductChunks(store,{productVersion:"21.1",query:"Final calibration procedure",limit:1},control as never)).references[0];
+  assert.equal(hit.documentId,alias);
+  assert.match(String(hit.snippet),/Final calibration procedure/);
 });
 
 test("an earlier open migration never depends on a newer unpublished owner",async t => {

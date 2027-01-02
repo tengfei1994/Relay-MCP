@@ -269,7 +269,7 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
   assertScope(store, input);
   const current = engineCandidates(store,publishedRows(store,input,control.knowledgeBaseId),input.query);
   const found = new Map<string, Row>();
-  const evidence = editionEvidence(store);
+  const evidence = editionEvidence(store,input.query);
   for (const ref of result.references) {
     const candidates = current.get(ref.documentId);
     if (!candidates || !byExternalId.has(ref.documentId)) throw new WeKnoraError("invalid_response", "Product Knowledge returned a reference outside the authorized scope");

@@ -107,7 +107,7 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
   const preferred = new Set<string>();
   const pending = new Set<string>();
   const seen = new Set<string>();
-  const evidence = editionEvidence(store);
+  const evidence = editionEvidence(store,query);
   for (const ref of result.references) {
     const editions = byExternal.get(ref.documentId);
     if (!editions || !ref.chunkId || !chunks(editions[0]).includes(ref.chunkId)) throw new Error("Product Knowledge returned an unverified chunk");
@@ -120,7 +120,7 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
         : { documentId, chunk: chunk.content, engine: imageSource(row, chunk) };
       const chunkId = local?.id ?? ref.chunkId;
       const figures = images?.(source, {}, figureRanking);
-      const key = JSON.stringify([documentId,source.chunk,figures?.images.map(image => image.sha256)]);
+      const key = JSON.stringify([documentId,chunkId,figures?.images.map(image => image.sha256)]);
       if (seen.has(key)) continue;
       seen.add(key);
       const sourceLocators = local ? undefined : chunk.sourceLocators;

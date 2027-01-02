@@ -745,4 +745,13 @@ test("shared editions do not crowd out distinct matching documents",async t=>{
   control.client.getChunk=async chunkId=>({documentId:"remote1",chunkId,content:"Calibration limit",isEnabled:true,indexStatus:"ready"});
   const found=await searchProductBackend(store,{userId:1,query:"Calibration",limit:2},control as never);
   assert.deepEqual(found.map(row=>row.id),[b,other]);
+  let reads=0;
+  control.client.getChunk=async chunkId=>{
+    reads++;
+    if (reads>4) throw Error("unneeded request");
+    return {documentId:"remote1",chunkId,content:reads===4?"Calibration limit":"irrelevant navigation",isEnabled:true,indexStatus:"ready"};
+  };
+  const [fourth]=await searchProductBackend(store,{userId:1,query:"Calibration",productVersion:"21.3",limit:1},control as never);
+  assert.equal(fourth.id,b);
+  assert.equal(reads,4);
 });

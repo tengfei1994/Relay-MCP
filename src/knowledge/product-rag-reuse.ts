@@ -91,7 +91,7 @@ export function republishedCitation(store:KnowledgeStore,kb:string,id:string,chu
 export function publishedRagEditions(store: KnowledgeStore, knowledgeBaseId: string, id?: string, localChunkId?: string) {
   // The local source supplies every citation. Return no engine chunk metadata
   // for these editions, even when their raw text happens to be identical.
-  return store.db.prepare(`SELECT DISTINCT a.*,r.topic_id,o.document_id owner_id,w.id engine_id,w.external_document_id,
+  return store.db.prepare(`SELECT DISTINCT a.*,r.topic_id,md.parser_version alias_parser,o.document_id owner_id,w.id engine_id,w.external_document_id,
         json_extract(r.model_json,'$.indexVersion') index_generation,m.published_at AS alias_published ${proof}
       AND m.status='published' AND md.status='published' AND ${published}
       AND ${readyIndex("w")}

@@ -100,7 +100,8 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
   }
   const byExternal = engineCandidates(store,rows,query,!!images);
   const metadata = Object.fromEntries([...byExternal].map(([id,editions]) => [id, sourceMetadata(editions[0])]));
-  const result = await engine(() => control.client.search({ query, knowledgeIds: [...byExternal.keys()], documentMetadata: metadata, limit:Math.min(200,limit*3), distinctDocuments: false }));
+  const shared = [...byExternal.values()].some(group=>group.some(row=>row.rag_alias));
+  const result = await engine(() => control.client.search({ query, knowledgeIds: [...byExternal.keys()], documentMetadata: metadata, limit:shared ? 200 : Math.min(200,limit*3), distinctDocuments: false }));
   if (result.degraded) throw new Error("Product Knowledge engine is unavailable");
   const collected = [];
   let confirmed = 0;
@@ -111,7 +112,8 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
   for (const ref of result.references) {
     const editions = byExternal.get(ref.documentId);
     if (!editions || !ref.chunkId || !chunks(editions[0]).includes(ref.chunkId)) throw new Error("Product Knowledge returned an unverified chunk");
-    if (confirmed >= limit && !pending.size) continue;
+    if (confirmed >= limit && !pending.size) break;
+    if (confirmed >= limit && !editions.some(row=>pending.has(engineLocalId(row)))) continue;
     const chunk = await engine(() => control.client.getChunk(ref.chunkId!));
     if (chunk.chunkId !== ref.chunkId || chunk.documentId !== ref.documentId || chunk.isEnabled === false || (chunk.indexStatus && chunk.indexStatus !== "ready")) throw new Error("Product Knowledge returned an invalid chunk");
     for (const {row,local} of evidence(editions,chunk.content,limit-confirmed)) {

@@ -3,6 +3,7 @@ import type { KnowledgeStore } from "./store.js";
 import { localChunkRanges } from "./product-chunks.js";
 import { liveProductSources, publishedRagEditions } from "./product-rag-reuse.js";
 import { routeProductSearchIntent } from "./search-intent.js";
+import { isRenderedProductParser, normalizeProductMarkup } from "./weknora-markdown.js";
 
 type Row = Record<string,unknown>;
 export type EditionInfo = {
@@ -99,7 +100,7 @@ export function withPublishedEditions(store: KnowledgeStore, kb: string, rows: R
     // publishedRagEditions has already compared generation and publication
     // time against verified direct mappings. Replace historical global indexes.
     current.set(JSON.stringify([String(a.document_id),null,null]),{ ...owner, local_document_id:a.document_id, rag_alias:true, rag_owner_id:a.owner_id, product_version:a.version,
-      title:a.title, raw_sha256:a.source_sha256, source_path:a.source_path, source_locator:a.source_locator,
+      title:a.title, raw_sha256:a.source_sha256, source_path:a.source_path, source_locator:a.source_locator, alias_parser:a.alias_parser,
       topic_id:a.topic_id, legacy:{ localDocumentId:a.document_id, project_name_snapshot:a.product, source_commit:a.source_commit,
         document_type:a.document_type, document_family_id:a.document_family_id, authority:a.authority, diff_review_status:a.diff_review_status } });
   }
@@ -248,7 +249,10 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
     // before choosing the citation, independently of the remaining budget.
     if (createHash("sha256").update(match).digest("hex") === row.normalized_content_sha256) {
       if (ranges.length!==valid.length) return [];
-      const identical = body.trim()===passage || visibleSpan(body).value.trim()===visibleSpan(passage).value.trim();
+      // Use the published edition's own parser contract. A generic Markdown
+      // index can omit comments that remain present in the local original.
+      const indexed = isRenderedProductParser(String(row.alias_parser)) ? body : normalizeProductMarkup(body);
+      const identical = indexed===match || body.trim()===passage || visibleSpan(body).value.trim()===visibleSpan(passage).value.trim();
       return ranked(valid,identical ? "identical" : "different");
     }
     if (start>=0) return start===body.lastIndexOf(passage) ? intersect(start,start+passage.length) : [];

@@ -44,6 +44,7 @@ test("content proof tolerates template changes but protects parameters, literals
     ['Allow <input type="checkbox" checked>','Allow <input type="checkbox">'],
     ['Pick <select><option selected>A</option></select>','Pick <select><option>A</option></select>'],
     ["one parameter","one parameter (required)"],['<img src="a.png">','<img src="b.png">'],
+    ['Press <img src="template/packages/keys/enter.png" alt="Enter">','Press <img src="template/packages/keys/escape.png" alt="Escape">'],
     ['<img src="a.png" srcset="b.png 2x">','<img src="a.png" srcset="c.png 2x">'],
     ['<a href="https://a">help</a>','<a href="https://b">help</a>'],
     ["<table><tr><td>A</td><td>B</td></tr></table>","<table><tr><td>AB</td></tr></table>"],
@@ -90,7 +91,7 @@ function fixture(t: TestContext) {
   const ingestor = new WeKnoraIngestor(store,{
     async getModelProvenance() { return {...model}; },
     async upsertDocument(input) {
-      writes.push(input.content);
+      writes.push(input.normalizedContent);
       return {knowledgeBaseId:"kb",externalDocumentId:"remote"+writes.length,externalChunkIds:["c"+writes.length],parseStatus:"completed"};
     },
   });
@@ -754,4 +755,30 @@ test("shared editions do not crowd out distinct matching documents",async t=>{
   const [fourth]=await searchProductBackend(store,{userId:1,query:"Calibration",productVersion:"21.3",limit:1},control as never);
   assert.equal(fourth.id,b);
   assert.equal(reads,4);
+  reads=0;
+  const [citation]=(await searchPublicProductChunks(store,{query:"Calibration",productVersion:"21.3",limit:1},control as never)).references;
+  assert.equal(citation.documentId,b);
+  assert.equal(reads,4);
+});
+
+test("whole hits compare the alias's indexed Markdown while reading the untouched source",async t=>{
+  const {root,store,controller,stage,control,writes}=fixture(t);
+  const markdown="Calibration limit\n\n<!-- internal comment -->\n\nCheck the field.";
+  function source(version:string) {
+    const dir=join(root,version);
+    mkdirSync(dir);
+    writeFileSync(join(dir,"lesson.md"),markdown);
+    const [id]=importKnowledgeProducts(store,{root:dir,sampleManagerVersion:version,module:"lims",language:"en"}).documents;
+    store.db.prepare("INSERT INTO knowledge_product_classifications(document_id,classification,updated_at) VALUES(?,'product','now')").run(id);
+    return id;
+  }
+  const owner=source("21.1"),alias=source("21.2");
+  controller.publish((await stage([owner],"first")).id,1);
+  controller.publish((await stage([alias],"second")).id,1);
+  assert.equal(writes.length,1);
+  assert.ok(!writes[0].includes("internal comment"));
+  control.client.getChunk=async chunkId=>({documentId:"remote1",chunkId,content:writes[0],isEnabled:true,indexStatus:"ready"});
+  const [ref]=(await searchPublicProductChunks(store,{query:"adjust threshold",productVersion:"21.2"},control as never)).references;
+  assert.equal(ref.documentId,alias);
+  assert.match(String(ref.snippet),/internal comment/);
 });

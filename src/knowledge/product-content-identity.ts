@@ -92,10 +92,9 @@ export function helpContentIdentity(html: string, sourcePath = "") {
     }
     if (tag === "img") {
       const src = attr(node, "src");
-      if (attr(node,"srcset") || !/(?:^|\/)template\/packages\//i.test(src)) {
-        hasImage = true;
-        flush(true); tokens.push(["image",src,attr(node,"alt"),attr(node,"title"),attr(node,"srcset"),attr(node,"sizes"),attr(node,"usemap")]);
-      }
+      hasImage = true;
+      flush(true);
+      tokens.push(["image",src,attr(node,"alt"),attr(node,"title"),attr(node,"srcset"),attr(node,"sizes"),attr(node,"usemap")]);
       return;
     }
     if (tag === "a") {

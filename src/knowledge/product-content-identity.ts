@@ -85,7 +85,7 @@ export function helpContentIdentity(html: string, sourcePath = "") {
       const literal = text(node);
       // Text alone erases <br>, block boundaries and nested markup in examples.
       const nested = node.childNodes.some(child => "tagName" in child);
-      if (nested) normalizeExampleLinks(node);
+      if (nested && !madcap) normalizeExampleLinks(node);
       tokens.push(nested ? [tag, literal, serialize(node)] : [tag, literal]);
       hasText ||= !!literal.trim();
       return;
@@ -104,7 +104,7 @@ export function helpContentIdentity(html: string, sourcePath = "") {
       // and fragment; other destinations, including external URLs, are evidence.
       if (href) {
         flush(true);
-        tokens.push(["link",helpLink(node,href)]);
+        tokens.push(["link",madcap ? href : helpLink(node,href)]);
       }
     }
     const block = ["div","p","section","article"].includes(tag);

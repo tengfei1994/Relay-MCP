@@ -56,6 +56,10 @@ test("content proof tolerates template changes but protects parameters, literals
   assert.ok(flare(article,"a"));
   assert.equal(flare(article,"a"),flare(article + "Copyright","a"));
   assert.notEqual(flare(article,"a"),flare(article,"b"));
+  for (const tag of ["p","pre"]) {
+    const linked = (n:number) => article.replace("Calibration",`<${tag}><a href="topic${n}.html">Calibration</a></${tag}>`);
+    assert.notEqual(flare(linked(1),"a"),flare(linked(2),"a"));
+  }
 });
 
 function fixture(t: TestContext) {
@@ -264,7 +268,14 @@ test("ranking an identical whole document is independent of available result slo
   assert.equal(hit.documentId,alias);
   assert.match(String(hit.snippet),/Final calibration procedure/);
   assert.equal((await find(5)).chunkId,hit.chunkId);
-  assert.equal((await find(1,"adjust threshold")).documentId,alias);
+  const semantic=await find(1,"adjust threshold");
+  assert.equal(semantic.documentId,alias);
+  assert.equal(semantic.chunkId,undefined);
+  assert.equal((await readPublicProduct(store,{documentId:alias},control as never)).body,semantic.snippet);
+  assert.match(String(semantic.snippet),/Final calibration procedure/);
+  const [row]=await searchProductBackend(store,{userId:1,productVersion:"21.1",query:"adjust threshold"},control as never);
+  assert.equal(row.id,alias);
+  assert.equal(row.chunkId,undefined);
 });
 
 test("a common word cannot ground a different rendering's missing procedure",async t => {
@@ -311,6 +322,18 @@ test("a changed topic after publication prevents alias discovery and citation re
   assert.deepEqual(await find(),[]);
   await assert.rejects(readPublicProduct(store,{documentId:a,chunkId:String(reference.chunkId)},control as never),/denied/);
   await assert.rejects(getProductBackend(store,{documentId:a,userId:1},control as never),/denied|not found/i);
+});
+
+test("a physical publication without valid verified chunks no longer authorizes shared editions",async t => {
+  const {store,controller,ingest,stage,control} = fixture(t);
+  const a=ingest("21.1",help(1)), b=ingest("21.3",help(2));
+  controller.publish((await stage([b],"owner")).id,1);
+  controller.publish((await stage([a],"alias")).id,1);
+  for(const ids of ["[]", "broken", '[null]', '["c1"," "]', '{"name":"c1"}']) {
+    store.db.prepare("UPDATE knowledge_weknora_documents SET external_chunk_ids_json=?").run(ids);
+    assert.deepEqual((await searchPublicProductChunks(store,{productVersion:"21.1",query:"Calibration"},control as never)).references,[]);
+    await assert.rejects(readPublicProduct(store,{documentId:a},control as never),/denied/);
+  }
 });
 
 test("losing the owner's original topic invalidates its staged dependent",async t => {

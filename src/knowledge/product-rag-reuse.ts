@@ -48,6 +48,15 @@ const pair = `
     AND w.upstream_verified_at<>'' AND w.upstream_parse_status='completed'`;
 const published = "publication.status='published' AND owner.status='published' AND w.status='published'";
 const staged = "publication.status IN ('created','staged') AND owner.status='staged' AND w.status IN ('staged','published')";
+// A broken direct index must not mask a usable shared publication. JSON
+// functions throw on malformed input, so validate before inspecting its IDs.
+function readyIndex(w:"w"|"dw") {
+  const chunks = w+".external_chunk_ids_json";
+  return `${w}.upstream_parse_status='completed' AND julianday(${w}.upstream_verified_at) IS NOT NULL
+    AND ${w}.external_document_id<>'' AND ${w}.external_document_id NOT LIKE 'pending:%'
+    AND CASE WHEN json_valid(${chunks}) THEN json_array_length(${chunks})>0
+      AND NOT EXISTS (SELECT 1 FROM json_each(${chunks}) j WHERE j.type<>'text' OR trim(j.value,char(9,10,11,12,13,32))='') ELSE 0 END`;
+}
 const proof = `
   FROM knowledge_product_rag_reuse r
   JOIN knowledge_migration_documents md ON md.migration_id=r.migration_id AND md.local_document_id=r.local_document_id
@@ -84,6 +93,7 @@ export function publishedRagEditions(store: KnowledgeStore, knowledgeBaseId: str
   return store.db.prepare(`SELECT DISTINCT a.*,r.topic_id,o.document_id owner_id,w.id engine_id,w.external_document_id,
         json_extract(r.model_json,'$.indexVersion') index_generation,m.published_at AS alias_published ${proof}
       AND m.status='published' AND md.status='published' AND ${published}
+      AND ${readyIndex("w")}
       AND w.external_knowledge_base_id=? ${id ? "AND a.document_id=?" : ""}
       AND (EXISTS (SELECT 1 FROM knowledge_chunks chunk WHERE chunk.document_id=a.document_id AND chunk.id=?)
         OR NOT EXISTS (SELECT 1 FROM knowledge_migration_documents direct
@@ -92,7 +102,7 @@ export function publishedRagEditions(store: KnowledgeStore, knowledgeBaseId: str
         WHERE direct.local_document_id=a.document_id AND direct.status='published'
           AND dw.external_knowledge_base_id=w.external_knowledge_base_id AND dw.upstream_verified_at<>''
           AND dw.raw_sha256=a.source_sha256 AND direct.content_sha256=a.body_sha256
-          AND dw.project_id IS NULL AND dw.environment IS NULL AND dw.upstream_parse_status='completed'
+          AND dw.project_id IS NULL AND dw.environment IS NULL AND ${readyIndex("dw")}
           AND json_extract(dw.model_provenance_json,'$.indexVersion')>=json_extract(r.model_json,'$.indexVersion')))
     ORDER BY index_generation DESC,alias_published DESC,engine_id`)
     .all(knowledgeBaseId, ...(id ? [id] : []), localChunkId ?? null) as Row[];

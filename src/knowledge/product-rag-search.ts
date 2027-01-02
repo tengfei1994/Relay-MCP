@@ -119,6 +119,7 @@ export function editionInfo(row: EditionInfo) {
 // The remote chunk proves the match, not the position in another edition.
 // Return a real chunk from the requested original, including its own ordinal.
 type LocalChunk = { id:string;content:string;ordinal:number };
+type LocalEvidence = LocalChunk | { id:undefined;content:string;ordinal:undefined };
 // html-3 may render a linked code sample as a safe HTML tree, whereas
 // html-2 emits its literal text. Compare visible spans only after both
 // originals have passed the independent source and publication checks.
@@ -173,7 +174,7 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
     if (!source || !passage) return [];
     const {body,ranges,valid} = source;
     const start = body.indexOf(passage);
-    function ranked(chunks:LocalChunk[],kind:"partial"|"identical"|"different") {
+    function ranked(chunks:LocalChunk[],kind:"partial"|"identical"|"different"): LocalEvidence[] {
       if (kind==="partial" && chunks.length<=remaining) return chunks;
       const original = visibleSpan(match).value.toLowerCase();
       const shared = terms.filter(term => original.includes(term));
@@ -191,8 +192,12 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
           if (!grounded) return {chunk,score:-1};
         }
         return {chunk,score};
-      }).filter(hit=>hit.score>=0).sort((a,b)=>b.score-a.score).map(hit=>hit.chunk);
-      return kind==="partial" ? ranked : ranked.slice(0,1);
+      }).filter(hit=>hit.score>=0).sort((a,b)=>b.score-a.score);
+      // Semantic article hits can lack any lexical anchor. A document-only
+      // citation reads back the same body without inventing a chunk ordinal.
+      if (kind==="identical" && ranked.length>1 && ranked[0].score===ranked[1].score)
+        return [{id:undefined,content:body,ordinal:undefined}];
+      return (kind==="partial" ? ranked : ranked.slice(0,1)).map(hit=>hit.chunk);
     }
     function intersect(start:number,end:number) {
       const matches = valid.filter(({ordinal}) => {
@@ -216,7 +221,7 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
     return intersect(rendered.offsets[offset],rendered.offsets[offset+span.length-1]+1);
   }
   return (editions:(Row & EditionInfo)[],match:string,remaining=1) => {
-    const found: {row:Row & EditionInfo; local?:LocalChunk}[] = [];
+    const found: {row:Row & EditionInfo; local?:LocalEvidence}[] = [];
     for (const row of editions) {
       if (row.fallbackFor && found.some(hit => engineLocalId(hit.row) === row.fallbackFor)) continue;
       if (!row.rag_alias) { found.push({row}); continue; }

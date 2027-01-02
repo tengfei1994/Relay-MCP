@@ -118,7 +118,7 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
       const documentId = engineLocalId(row);
       const source = local ? { documentId, chunk: local.content, ordinal: local.ordinal }
         : { documentId, chunk: chunk.content, engine: imageSource(row, chunk) };
-      const chunkId = local?.id ?? ref.chunkId;
+      const chunkId = local ? local.id : ref.chunkId;
       const figures = images?.(source, {}, figureRanking);
       const key = JSON.stringify([documentId,chunkId,figures?.images.map(image => image.sha256)]);
       if (seen.has(key)) continue;

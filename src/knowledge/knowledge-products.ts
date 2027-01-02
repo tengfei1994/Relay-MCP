@@ -460,7 +460,10 @@ export async function backfillProductContent(store:KnowledgeStore, rootPath:stri
       const html = /\.html?$/i.test(path) ? raw.toString("utf8") : undefined;
       if (html && !["html-2",HTML_PARSER_VERSION].includes(doc.parser_version)) { summary.unverified++; continue; }
       let body = html === undefined ? raw.toString("utf8") : doc.parser_version === "html-2" ? legacyHtmlBody(html) : parseHelpHtml(html).text;
-      if (doc.parser_version === HTML_PARSER_VERSION && /\.chm\.expanded-[a-f0-9]{12}[\\/]/i.test(path)) body = cleanChmText(body);
+      // Some html-3 originals predate separator cleanup. Prove the stored
+      // extraction exactly and preserve its existing chunks and receipts.
+      if (html && doc.parser_version === HTML_PARSER_VERSION && /\.chm\.expanded-[a-f0-9]{12}[\\/]/i.test(path) &&
+          !verify.get(doc.id,sourceSha,body,doc.title)) body = cleanChmText(body);
       if (!verify.get(doc.id,sourceSha,body,doc.title)) { summary.unverified++; continue; }
       const bodySha = sha256(body);
       const key = productContentKey({title:doc.title,sourcePath,html,sourceSha,bodySha});
@@ -590,8 +593,11 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       const sourceHash = sha256(raw);
       const pdf = pdfText?.get(path);
       if (ext === ".pdf" && (!pdf || pdf.sourceHash !== sourceHash)) throw new Error("PDF changed after extraction");
+      let historicalChm: string | undefined;
       if (htmlParsed && /\.chm\.expanded-[a-f0-9]{12}[\\/]/i.test(path)) {
+        const original = htmlParsed.text;
         htmlParsed.text = cleanChmText(htmlParsed.text);
+        if (original !== htmlParsed.text) historicalChm = original;
         const issue = productTextIssue(htmlParsed.text);
         if (issue) throw new Error("Invalid CHM topic: " + issue);
       }
@@ -722,6 +728,16 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       };
       store.db.transaction(() => {
         persistSource();
+        if (historicalChm && store.db.prepare(`SELECT 1 FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id
+            WHERE d.id=? AND d.body=? AND p.parser_version=? AND d.source_sha256=? AND p.source_sha256=d.source_sha256`)
+            .get(id,historicalChm,HTML_PARSER_VERSION,sourceHash)) {
+          const originalSha = sha256(historicalChm);
+          const originalKey = productContentKey({title:parsed.title,sourcePath:relativePath,html:raw.toString("utf8"),
+            sourceSha:sourceHash,bodySha:originalSha});
+          rememberContent.run(originalSha,originalKey,id,sourceHash,historicalChm,parsed.title);
+          graphInput.body = historicalChm;
+          return;
+        }
         rememberContent.run(normalizedContentSha256, contentKey, id, sourceHash, body, parsed.title);
       })();
       // Unchanged HTML can move in the publisher's table of contents.
@@ -737,7 +753,7 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       // of the HTML digest, including on a re-import of pre-image documents.
       if (options.classification !== "project" && (htmlParsed || ext === ".md" || ext === ".markdown")) {
         try {
-          const images = refreshProductImages(store, { documentId: id, root: imageRoot(path, root, imageRoots), file: path, body, sourceSha: sourceHash,
+          const images = refreshProductImages(store, { documentId: id, root: imageRoot(path, root, imageRoots), file: path, body:graphInput.body, sourceSha: sourceHash,
             onStored: figures => usage?.record(familyId, relativePath, local.language ?? "en", version, figures) });
           report.images ??= { linked: 0, skipped: 0 };
           report.images.linked += images.linked;

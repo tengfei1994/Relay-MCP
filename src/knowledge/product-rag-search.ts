@@ -98,19 +98,16 @@ export function editionInfo(row: EditionInfo) {
 
 // The remote chunk proves the match, not the position in another edition.
 // Return a real chunk from the requested original, including its own ordinal.
-export function editionChunk(store: KnowledgeStore, id: string, query: string, match: string) {
+export function editionChunk(store: KnowledgeStore, id: string, match: string) {
+  const passage = match.trim();
+  if (!passage) return;
   const rows = store.db.prepare(`SELECT c.id,c.content,c.ordinal FROM knowledge_chunks c
     JOIN knowledge_documents d ON d.id=c.document_id WHERE c.document_id=? AND instr(d.body,c.content)>0 ORDER BY c.ordinal`)
     .all(id) as { id:string;content:string;ordinal:number }[];
-  const terms = (text:string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []);
-  const wanted = terms(query), context = terms(match);
-  const scores = rows.map(row => {
-    const text = terms(row.content);
-    let score = row.content === match ? Infinity : 0;
-    for (const term of text) score += (wanted.has(term) ? 10 : 0) + (context.has(term) ? 1 : 0);
-    return { row,score };
-  });
-  const best = scores.sort((a,b) => b.score-a.score)[0];
-  if (!best) throw new Error("Shared Product source chunk is unavailable");
-  return best.row;
+  // Query terms alone cannot locate a quotation. Require an actual span of
+  // the retrieved evidence in one unique chunk, preserving code whitespace.
+  const matches = rows.filter(({content}) => content.trim() === passage ||
+    (passage.length >= 8 && content.includes(passage)) ||
+    (content.trim().length >= 32 && passage.includes(content.trim())));
+  return matches.length === 1 ? matches[0] : undefined;
 }

@@ -43,7 +43,13 @@ export function productIndexText(store: KnowledgeStore, id: string | undefined, 
     throw new WeKnoraIngestError("invalid_product_text", "Cannot index Product text: " + (issue ?? "unexpanded CHM"));
   }
   const rendered = isRenderedProductParser(source.parserVersion);
-  if (!rendered && !(id && /\.pdf$/i.test(source.sourcePath ?? ""))) return normalizeProductContent(body);
+  if (!rendered) {
+    const linked = id ? store.db.prepare("SELECT source_path,document_type FROM knowledge_product_documents WHERE id=?")
+      .get(id) as { source_path:string; document_type:string } | undefined : undefined;
+    if (/\.chm$/i.test(linked?.source_path ?? "")) throw new WeKnoraIngestError("invalid_product_text", "Cannot index unexpanded CHM");
+    if (!id || (linked?.document_type !== "pdf" && !/\.pdf$/i.test(linked?.source_path ?? "") &&
+        !/\.pdf$/i.test(source.sourcePath ?? ""))) return normalizeProductContent(body);
+  }
   const revision = id && source.rawSha256 && source.productVersion ? store.db.prepare(`
     SELECT p.source_path,p.parser_version,p.document_type,p.normalized_content_sha256,
       json_extract(p.metadata_json,'$.pdfExtraction') AS pdf_extraction,
@@ -51,9 +57,10 @@ export function productIndexText(store: KnowledgeStore, id: string | undefined, 
         AND r.parser_version=p.parser_version AND r.normalized_content_sha256=p.normalized_content_sha256 AND r.body=d.body) AS exact_revision
     FROM knowledge_documents d
     JOIN knowledge_product_documents p ON p.id=d.id AND p.source_sha256=d.source_sha256 AND p.version=d.samplemanager_version
-    JOIN knowledge_product_classifications c ON c.document_id=d.id AND c.classification='product'
+    JOIN knowledge_product_classifications c ON c.document_id=d.id AND
+      (c.classification='product' OR (c.classification='project' AND ?=0))
     WHERE d.id=? AND d.kind='product_document' AND d.lifecycle IN ('approved','verified')
-      AND d.source_sha256=? AND d.samplemanager_version=? AND d.body=?`).get(id, source.rawSha256, source.productVersion, body) as
+      AND d.source_sha256=? AND d.samplemanager_version=? AND d.body=?`).get(Number(rendered), id, source.rawSha256, source.productVersion, body) as
       { source_path:string; parser_version:string; document_type:string; normalized_content_sha256:string; pdf_extraction:string|null; exact_revision:number } | undefined : undefined;
   const html = revision && /\.html?$/i.test(revision.source_path) && revision.document_type !== "pdf";
   const legacy = source.parserVersion === RENDERED_HTML2_PARSER;

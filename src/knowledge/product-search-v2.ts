@@ -111,7 +111,8 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
     if (chunk.chunkId !== ref.chunkId || chunk.documentId !== ref.documentId || chunk.isEnabled === false || (chunk.indexStatus && chunk.indexStatus !== "ready")) throw new Error("Product Knowledge returned an invalid chunk");
     for (const row of editions) {
       const documentId = engineLocalId(row);
-      const local = row.rag_alias ? editionChunk(store,documentId,query,chunk.content) : undefined;
+      const local = row.rag_alias ? editionChunk(store,documentId,chunk.content) : undefined;
+      if (row.rag_alias && !local) continue;
       const source = local ? { documentId, chunk: local.content, ordinal: local.ordinal }
         : { documentId, chunk: chunk.content, engine: imageSource(row, chunk) };
       const chunkId = local?.id ?? ref.chunkId;
@@ -150,7 +151,7 @@ export async function readPublicProduct(store: KnowledgeStore, input: { document
   // A shared remote index only locates the article. Read the authorized
   // edition itself so chunk IDs, source hashes and screenshots stay together.
   const readEdition = store.db.transaction(() => {
-    if (control && !publishedRagEditions(store,control.knowledgeBaseId,input.documentId).length) return;
+    if (control && !publishedRagEditions(store,control.knowledgeBaseId,input.documentId,input.chunkId).length) return;
     const row = store.db.prepare(`SELECT d.*,p.source_path,p.version,p.language FROM knowledge_documents d
       JOIN knowledge_product_documents p ON p.id=d.id JOIN knowledge_product_classifications c ON c.document_id=d.id
       WHERE d.id=? AND d.kind='product_document' AND d.lifecycle IN ('approved','verified') AND c.classification='product'`).get(input.documentId) as Row | undefined;

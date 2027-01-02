@@ -26,6 +26,8 @@ test("content proof tolerates template changes but protects parameters, literals
   assert.equal(key(help(1).replace("Copyright 1","notice")),key(help(19)));
   for (const [a,b] of [
     ["21.1","21.3"],["yes","no"],["<pre>if (a)  b()</pre>","<pre>if (a) b()</pre>"],
+    ["<code>SELECT<br>1</code>","<code>SELECT1</code>"],
+    ["<pre><div>one</div><div>two</div></pre>","<pre><div>onetwo</div></pre>"],
     ["one parameter","one parameter (required)"],['<img src="a.png">','<img src="b.png">'],
     ['<a href="https://a">help</a>','<a href="https://b">help</a>'],
     ["<table><tr><td>A</td><td>B</td></tr></table>","<table><tr><td>AB</td></tr></table>"],
@@ -184,6 +186,49 @@ test("multi-pass migration links equivalent editions once and fails closed on a 
   assert.equal(controller.activeProductProvider(),"relay_local");
 });
 
+test("an earlier open migration never depends on a newer unpublished owner",async t => {
+  const {controller,ingest,stage,writes} = fixture(t);
+  const older = controller.create({actorId:1,idempotencyKey:"older",sourceManifest:{}});
+  const a = ingest("21.1",help(1)), b = ingest("21.3",help(2));
+  const newer = await stage([b],"newer");
+  const resumed = await stage([a],"older");
+  assert.equal(resumed.id,older.id);
+  assert.equal(writes.length,2);
+  controller.publish(older.id,1);
+  controller.publish(newer.id,1);
+});
+
+test("a query match cannot substitute for an absent or ambiguous passage in a shared edition",async t => {
+  const {store,controller,ingest,stage,control} = fixture(t);
+  const body = "Calibration limit " + "More instructions for calibration. ".repeat(150) + " Calibration limit";
+  const owner = ingest("21.3",help(1,body)), alias = ingest("21.1",help(2,body));
+  controller.publish((await stage([owner],"owner")).id,1);
+  controller.publish((await stage([alias],"alias")).id,1);
+  const input = {query:"Calibration",productVersion:"21.1"};
+  assert.ok(Number(store.db.prepare("SELECT count(*) FROM knowledge_chunks WHERE document_id=? AND instr(content,'Calibration limit')>0").pluck().get(alias))>1);
+  assert.deepEqual((await searchPublicProductChunks(store,input,control as never)).references,[]);
+  assert.deepEqual(await searchProductBackend(store,{...input,userId:1},control as never),[]);
+  const getChunk = control.client.getChunk;
+  control.client.getChunk = async id => ({...await getChunk(id),content:"Navigation from another edition"});
+  assert.deepEqual((await searchPublicProductChunks(store,input,control as never)).references,[]);
+});
+
+test("a local citation remains readable when a direct index becomes available",async t => {
+  const {store,controller,ingest,stage,control,model} = fixture(t);
+  const owner = ingest("21.3",help(1)), alias = ingest("21.1",help(2));
+  controller.publish((await stage([owner],"owner")).id,1);
+  controller.publish((await stage([alias],"alias")).id,1);
+  const input = {query:"Calibration",productVersion:"21.1"};
+  const [shared] = (await searchPublicProductChunks(store,input,control as never)).references;
+  model.indexVersion++;
+  controller.publish((await stage([alias],"direct")).id,1);
+  const [direct] = (await searchPublicProductChunks(store,input,control as never)).references;
+  assert.equal(direct.chunkId,"c2");
+  for (const hit of [shared,direct]) {
+    assert.equal((await readPublicProduct(store,{documentId:alias,chunkId:String(hit.chunkId)},control as never)).body,hit.snippet);
+  }
+});
+
 test("different scope, language, parameter values and index generations are never reused",async t => {
   const {controller,ingest,writes,stage,model} = fixture(t);
   const first = await stage([ingest("21.1",help(1))],"a");
@@ -203,7 +248,7 @@ test("offline reconciliation refuses to upload and a changed illustration belong
     const dir = join(root,version);
     mkdirSync(dir,{recursive:true});
     writeFileSync(join(dir,"step.png"),await sharp({create:{width:600,height:400,channels:3,background}}).png().toBuffer());
-    return ingest(version,help(1,'Calibration setup <img src="step.png" alt="Panel">'));
+    return ingest(version,help(1,'Calibration limit setup <img src="step.png" alt="Panel">'));
   }
   const owner = await pictured("21.3","red"), older = await pictured("21.1","blue");
   const reuse = (localDocumentId:string,key:string) => controller.createFromLocal({

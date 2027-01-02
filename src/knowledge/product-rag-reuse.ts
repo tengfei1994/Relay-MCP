@@ -53,31 +53,35 @@ const proof = `
     AND r.owner_engine_id=w.id AND r.external_id=w.external_document_id AND r.index_sha256=w.normalized_content_sha256
     AND r.model_json=w.model_provenance_json AND json_extract(r.model_json,'$.knowledgeBaseId')=w.external_knowledge_base_id`;
 
-export function publishedRagEditions(store: KnowledgeStore, knowledgeBaseId: string, id?: string) {
+export function publishedRagEditions(store: KnowledgeStore, knowledgeBaseId: string, id?: string, localChunkId?: string) {
   // The local source supplies every citation. Return no engine chunk metadata
   // for these editions, even when their raw text happens to be identical.
   return store.db.prepare(`SELECT DISTINCT a.*,b.topic_id FROM (
       SELECT a.*,o.document_id owner_id,w.id engine_id,w.external_document_id ${proof}
       AND m.status='published' AND md.status='published' AND ${published}
       AND w.external_knowledge_base_id=? ${id ? "AND a.document_id=?" : ""}
-      AND NOT EXISTS (SELECT 1 FROM knowledge_migration_documents direct
+      AND (EXISTS (SELECT 1 FROM knowledge_chunks chunk WHERE chunk.document_id=a.document_id AND chunk.id=?)
+        OR NOT EXISTS (SELECT 1 FROM knowledge_migration_documents direct
         JOIN knowledge_migrations dm ON dm.id=direct.migration_id AND dm.status='published'
         JOIN knowledge_weknora_documents dw ON dw.id=direct.document_id AND dw.status='published'
         WHERE direct.local_document_id=a.document_id AND direct.status='published'
-          AND dw.external_knowledge_base_id=w.external_knowledge_base_id AND dw.upstream_verified_at<>'')
+          AND dw.external_knowledge_base_id=w.external_knowledge_base_id AND dw.upstream_verified_at<>''))
     ) a LEFT JOIN knowledge_product_document_bindings b ON b.document_id=a.document_id`)
-    .all(knowledgeBaseId, ...(id ? [id] : [])) as Row[];
+    .all(knowledgeBaseId, ...(id ? [id] : []), localChunkId ?? null) as Row[];
 }
 
 export function findSharedIndex(store: KnowledgeStore, doc: SourceManifestDocument & { body: string },
   parser: string, model: WeKnoraModelProvenance, migrationId: string) {
   if (doc.projectId || doc.environment || !doc.sourceSha256 || !doc.productVersion) return;
+  // Unpublished dependencies can only point backwards in insertion order.
+  // Parallel, resumable passes cannot stage aliases that wait on one another.
   const candidates = store.db.prepare(`SELECT w.*,o.document_id owner_id,o.body_sha256 owner_sha,a.content_key
     FROM ${liveProductSources} a ${pair}
     WHERE a.document_id=? AND a.source_sha256=? AND a.body_sha256=? AND a.version=? AND a.source_path=?
-      AND w.model_provenance_json=? AND ((${published}) OR (${staged}))
+      AND w.model_provenance_json=? AND ((${published}) OR
+        (${staged} AND publication.rowid <= (SELECT rowid FROM knowledge_migrations WHERE id=?)))
     ORDER BY w.status='published' DESC,owner.migration_id=? DESC,w.id`)
-    .all(doc.localDocumentId,doc.sourceSha256,doc.bodySha256,doc.productVersion,doc.sourcePath,JSON.stringify(model),migrationId) as Row[];
+    .all(doc.localDocumentId,doc.sourceSha256,doc.bodySha256,doc.productVersion,doc.sourcePath,JSON.stringify(model),migrationId,migrationId) as Row[];
   const owners = new Map<unknown,unknown>();
   for (const row of candidates) {
     if (owners.has(row.product_version) && owners.get(row.product_version) !== row.owner_id) return;

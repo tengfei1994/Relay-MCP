@@ -7,7 +7,7 @@ import { deflateSync } from 'node:zlib';
 import { zipSync } from 'fflate';
 import { createKnowledgeStore } from '../src/knowledge/store.ts';
 import { enqueueProductImport, runPendingIngestJobs } from '../src/knowledge/ingest-worker.ts';
-import { importKnowledgeProducts, importKnowledgeProductsAsync, legacyPdfBody } from '../src/knowledge/knowledge-products.ts';
+import { backfillProductContent, importKnowledgeProducts, importKnowledgeProductsAsync, legacyPdfBody } from '../src/knowledge/knowledge-products.ts';
 import { PDF_PARSER_VERSION } from '../src/knowledge/product-text.ts';
 import { productIndexText } from '../src/knowledge/weknora-ingest.ts';
 import { RENDERED_PRODUCT_PARSER, RENDERED_HTML2_PARSER } from '../src/knowledge/weknora-markdown.ts';
@@ -121,11 +121,17 @@ test('a native PDF with a historical HTML label upgrades its proof without rewri
     const before = store.db.prepare('SELECT * FROM knowledge_documents WHERE id=?').get(id) as any;
     const source = { rawSha256: before.source_sha256, parserVersion: RENDERED_PRODUCT_PARSER, productVersion: '21.1', sourcePath:'Guide.pdf' };
     assert.throws(() => productIndexText(store,id,before.body,source), /approved extracted/);
+    const generic = { ...source, parserVersion:'generic', sourcePath:undefined };
+    assert.throws(() => productIndexText(store,id,before.body,generic), /approved extracted/);
     const fixed = await importKnowledgeProductsAsync(store, { ...options, idempotencyKey: 'label-fix' });
     assert.equal(fixed.updated,1);
     assert.deepEqual(fixed.documents,[id]);
     assert.deepEqual(store.db.prepare('SELECT * FROM knowledge_documents WHERE id=?').get(id),before);
     assert.equal(productIndexText(store,id,before.body,source),before.body);
+    store.db.prepare("UPDATE knowledge_product_classifications SET classification='project' WHERE document_id=?").run(id);
+    assert.match(productIndexText(store,id,before.body,generic),/Already extracted/);
+    assert.throws(() => productIndexText(store,id,before.body,source), /approved extracted/);
+    assert.throws(() => productIndexText(store,id,before.body,{...generic,sourcePath:"fake.htm"}), /approved extracted/);
     const repeat = await importKnowledgeProductsAsync(store, { ...options, idempotencyKey: 'label-again' });
     assert.equal(repeat.unchanged,1);
   } finally { store.close(); rmSync(root, {recursive:true,force:true}); }
@@ -172,6 +178,18 @@ test('compiled help indexes extracted pages only and guards rendered revision id
     assert.throws(() => productIndexText(store, row.id, row.body, {...source,parserVersion:RENDERED_HTML2_PARSER}), /html-2/);
     store.db.prepare("UPDATE knowledge_product_documents SET normalized_content_sha256='changed'").run();
     assert.throws(() => productIndexText(store, row.id, row.body, source), /approved extracted/);
+    const historical = row.body.replace('1  Syntax','1 � Syntax');
+    assert.notEqual(historical,row.body);
+    store.db.prepare('UPDATE knowledge_documents SET body=? WHERE id=?').run(historical,row.id);
+    const dir = join(root,'topics');
+    assert.equal((await backfillProductContent(store,dir,'21.1',true)).changed,1);
+    const proof = () => store.db.prepare('SELECT * FROM knowledge_product_rag_sources WHERE document_id=?').get(row.id);
+    const saved = proof();
+    store.db.prepare('DELETE FROM knowledge_product_rag_sources WHERE document_id=?').run(row.id);
+    const again = await importKnowledgeProductsAsync(store, {root:dir,sampleManagerVersion:'21.1',idempotencyKey:'reimport'});
+    assert.equal(again.unchanged,1);
+    assert.deepEqual(proof(),saved);
+    assert.equal(store.db.prepare('SELECT body FROM knowledge_documents WHERE id=?').pluck().get(row.id),historical);
   } finally {
     if (prev === undefined) delete process.env.RELAY_CHM_EXTRACTOR; else process.env.RELAY_CHM_EXTRACTOR = prev;
     store.close(); rmSync(root, { recursive:true, force:true });

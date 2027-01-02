@@ -256,7 +256,8 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
       if (!byExternalId.get(ref.documentId)?.some(old => engineLocalId(old) === id && old.raw_sha256 === row.raw_sha256))
         throw new WeKnoraError("invalid_response", "Product publication changed during search");
       if (!ref.chunkId || !chunkIds(row).includes(ref.chunkId)) throw new WeKnoraError("invalid_response", "Product Knowledge returned an unverified chunk reference");
-      const chunk = row.rag_alias ? editionChunk(store,id,input.query,ref.snippet ?? "") : undefined;
+      const chunk = row.rag_alias ? editionChunk(store,id,ref.snippet ?? "") : undefined;
+      if (row.rag_alias && !chunk) continue;
       const match = chunk ? {...ref,chunkId:chunk.id,snippet:chunk.content,sourceLocators:undefined} : ref;
       const previous = found.get(id);
       if (previous) (previous.citations as Row[]).push(citation(row, match.chunkId, match.sourceLocators));

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { parse, type DefaultTreeAdapterTypes as Tree } from "parse5";
+import { parse, serialize, type DefaultTreeAdapterTypes as Tree } from "parse5";
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const compact = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -49,7 +49,10 @@ export function helpContentIdentity(html: string, sourcePath = "") {
     if (tag === "pre" || tag === "code" || hasClass(node,"codeSnippetBody")) {
       flush();
       const literal = text(node);
-      tokens.push([tag, literal]); hasText ||= !!literal.trim();
+      // Text alone erases <br>, block boundaries and nested markup in examples.
+      const nested = node.childNodes.some(child => "tagName" in child);
+      tokens.push(nested ? [tag, literal, serialize(node)] : [tag, literal]);
+      hasText ||= !!literal.trim();
       return;
     }
     if (tag === "img") {

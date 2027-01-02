@@ -209,6 +209,8 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
       return range && content === body.slice(range.start,range.end);
     });
     const source: Source = {body,ranges,valid};
+    // Reuse adjacent passages without retaining a full search window of manuals and offset arrays.
+    if (cache.size>=4) cache.delete(cache.keys().next().value!);
     cache.set(id,source);
     return source;
   }
@@ -269,7 +271,18 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
         (source.rendered ??= visibleSpan(body)).value.trim()===visibleSpan(passage).value.trim();
       return ranked(valid,identical ? "identical" : "different");
     }
-    if (start>=0) return start===body.lastIndexOf(passage) ? intersect(start,start+passage.length) : [];
+    if (start>=0) {
+      if (start!==body.lastIndexOf(passage)) return [];
+      // A legacy parser flattens links. A unique plain-text hit may have a
+      // second, equally valid location inside the newer edition's markup.
+      // Do not treat literal tags from the middle of a code example as markup.
+      if (!/[<>]/.test(passage)) {
+        const span = visibleSpan(passage).value.trim();
+        const rendered = source.rendered ??= visibleSpan(body);
+        if (span && rendered.value.indexOf(span)!==rendered.value.lastIndexOf(span)) return [];
+      }
+      return intersect(start,start+passage.length);
+    }
     // A partial engine span can begin inside code, without its opening
     // delimiter. Do not erase apparent HTML and match unrelated prose.
     if (/<\/?(?:a|span|pre|code|b|i|em|strong|div|p|tr|td|th|table|tbody|thead|br)(?:\s[^<>]*)?\/?>/i.test(passage)) return [];

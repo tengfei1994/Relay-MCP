@@ -27,6 +27,7 @@ export interface WeKnoraClientDocumentWriterOptions {
 export interface WeKnoraRetrievalFilter { productVersion?: string; solution?: string; module?: string; topicId?: string; projectId?: string; environment?: string; language?: string; }
 export interface WeKnoraIngestBatchItem { idempotencyKey: string; documentId?: string; status: "staged" | "skipped" | "failed"; failureCode?: string; error?: string; }
 export interface WeKnoraIngestBatchReport { total: number; staged: number; skipped: number; failed: number; items: WeKnoraIngestBatchItem[]; }
+type StageOptions = { retry?: boolean; beforeReserve?: () => void };
 export const WEKNORA_RETRIEVAL_VISIBLE_STATUS: WeKnoraDocumentStatus = "published";
 
 export class WeKnoraIngestError extends Error {
@@ -247,7 +248,7 @@ export class WeKnoraIngestor {
     return model;
   }
   async stage(input: WeKnoraDocumentInput, options?: { retry?: boolean }): Promise<StagedWeKnoraDocument> { return (await this.stageInternal(input, options)).document; }
-  async stageBatch(inputs: WeKnoraDocumentInput[], options?: { retry?: boolean }): Promise<WeKnoraIngestBatchReport> {
+  async stageBatch(inputs: WeKnoraDocumentInput[], options?: StageOptions): Promise<WeKnoraIngestBatchReport> {
     const items: WeKnoraIngestBatchItem[] = [];
     for (const input of inputs) {
       try { const outcome = await this.stageInternal(input, options); items.push({ idempotencyKey: input.idempotencyKey, documentId: outcome.document.id, status: outcome.deduplicated ? "skipped" : "staged" }); }
@@ -311,7 +312,7 @@ export class WeKnoraIngestor {
     }
     return existing;
   }
-  private async stageInternal(rawInput: WeKnoraDocumentInput, options?: { retry?: boolean }): Promise<{ document: StagedWeKnoraDocument; deduplicated: boolean }> {
+  private async stageInternal(rawInput: WeKnoraDocumentInput, options?: StageOptions): Promise<{ document: StagedWeKnoraDocument; deduplicated: boolean }> {
     const key = rawInput.idempotencyKey.trim(); if (!key) throw new Error("idempotencyKey is required");
     const configured = await this.writer.getModelProvenance?.();
     const supplied = validateProvenance(rawInput.modelProvenance);
@@ -320,6 +321,7 @@ export class WeKnoraIngestor {
     const normalizedContent = productIndexText(this.store, input.productDocumentId, input.content, input);
     const normalizedContentSha256 = hash(normalizedContent);
     const identityHash = canonicalIdentity(input, normalizedContentSha256);
+    options?.beforeReserve?.();
     const existing = this.store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE idempotency_key=?").get(key) as Record<string, unknown> | undefined;
     if (existing) {
       if (!matchesStoredIdentity(existing, input, normalizedContentSha256, identityHash)) throw new WeKnoraIngestError("idempotency_conflict", "Idempotency key belongs to a different document identity");
@@ -339,7 +341,10 @@ export class WeKnoraIngestor {
     const id = `weknora-${randomUUID()}`; const now = this.clock().toISOString();
     // Reserve the immutable identity before any remote side effect. An unknown
     // acceptance window can only reconcile using this same canonical identity.
-    this.insertMapping(id, input, normalizedContentSha256, identityHash, { externalDocumentId: `pending:${id}`, parseStatus: "pending" }, "staged", now);
+    this.store.db.transaction(() => {
+      options?.beforeReserve?.();
+      this.insertMapping(id, input, normalizedContentSha256, identityHash, { externalDocumentId: `pending:${id}`, parseStatus: "pending" }, "staged", now);
+    }).immediate();
     const row = this.store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE id=?").get(id) as Record<string, unknown>;
     return { document: await this.retryFailed(row, input, normalizedContent, normalizedContentSha256, identityHash, true), deduplicated: false };
   }

@@ -286,6 +286,7 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
           doc=await control.client.readDocument(ref.documentId,{expectedNormalizedSha256:String(original[0].normalized_content_sha256)});
           if (doc.documentId!==ref.documentId || doc.parseStatus!=="completed" ||
               createHash("sha256").update(doc.content).digest("hex")!==original[0].normalized_content_sha256) return;
+          if (documents.size>=4) documents.delete(documents.keys().next().value!);
           documents.set(ref.documentId,doc);
         }
         return doc.chunks.find(c=>c.chunkId===chunkId);

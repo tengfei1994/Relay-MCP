@@ -737,6 +737,30 @@ test("rolling back an unpublished owner retires staged proofs and permits a new 
   controller.publish((await stage([b],"replacement")).id,1);
 });
 
+test("a single literal alias match cannot hide another occurrence rendered as a link",async t=>{
+  const {root,store,controller,ingest,ingestor,control}=fixture(t);
+  const content='First <a href="topic9.html">Calibration</a> limit. '+"background ".repeat(300)+" Last Calibration limit.";
+  const owner=ingest("21.1",help(1,content)),alias=ingest("21.3",help(2,content));
+  store.db.prepare("UPDATE knowledge_documents SET body=? WHERE id=?").run(legacyHtmlBody(help(1,content)),owner);
+  store.db.prepare("UPDATE knowledge_product_documents SET parser_version='html-2' WHERE id=?").run(owner);
+  assert.equal((await backfillProductContent(store,join(root,"21.1"),"21.1",true)).changed,1);
+  for(const [id,parserVersion] of [[owner,RENDERED_HTML2_PARSER],[alias,RENDERED_PRODUCT_PARSER]]) {
+    const m=await controller.createFromLocal({actorId:1,localDocumentIds:[id],parserVersion,idempotencyKey:id},ingestor);
+    if(id===alias) assert.equal(m.report.reused,1);
+    controller.publish(m.id,1);
+  }
+  const input={query:"Calibration limit",productVersion:"21.3"};
+  assert.deepEqual((await searchPublicProductChunks(store,input,control as never)).references,[]);
+  // Graph neighbors may still cite the whole article, never the ambiguous passage.
+  for(const row of await searchProductBackend(store,{...input,userId:1},control as never)){
+    assert.equal(row.chunkId,undefined);
+    for(const citation of row.citations as {chunkId?:string}[]) assert.equal(citation.chunkId,undefined);
+  }
+  const get=control.client.getChunk;
+  control.client.getChunk=async id=>({...await get(id),content:"Last Calibration limit."});
+  assert.equal((await searchPublicProductChunks(store,input,control as never)).references[0].documentId,alias);
+});
+
 test("a literal match in a shared edition takes precedence over lossy markup removal",async t=>{
   const {store,controller,ingest,stage,control}=fixture(t);
   const content='foobar example and <pre>foo&lt;b&gt;bar</pre>';
@@ -864,6 +888,34 @@ test("late upload errors and callbacks cannot undo an independently verified phy
     assert.equal((await delayed).report.failed,0);
     assert.deepEqual(state(),before);
     assert.equal(store.db.prepare("SELECT engine_status FROM knowledge_product_documents WHERE id=?").pluck().get(id),"staged");
+    controller.publish(success.id,1);
+  }
+});
+
+test("concurrent reuse prevents a late upload after either asynchronous model check",async t=>{
+  const {store,controller,ingest,stage,model}=fixture(t);
+  const a=ingest("21.1",help(1));
+  controller.publish((await stage([a],"first")).id,1);
+  for(const pauseAt of [1,2]){
+    const b=ingest("21."+(pauseAt+1),help(pauseAt+1));
+    const key="race-"+pauseAt;
+    let started!:()=>void,finish!:()=>void,checks=0,uploads=0;
+    const pending=new Promise<void>(resolve=>{started=resolve;});
+    const gate=new Promise<void>(resolve=>{finish=resolve;});
+    const slow=new WeKnoraIngestor(store,{
+      async getModelProvenance(){
+        if(++checks===pauseAt){started();await gate;}
+        return {...model,indexVersion:model.indexVersion+1};
+      },
+      async upsertDocument(){uploads++;throw Error("unexpected upload");}
+    });
+    const delayed=controller.createFromLocal({actorId:1,localDocumentIds:[b],idempotencyKey:key,parserVersion:"v1"},slow);
+    await pending;
+    const success=await stage([b],key);
+    finish();
+    assert.equal((await delayed).report.reused,1);
+    assert.equal(uploads,0);
+    assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_weknora_documents").pluck().get(),1);
     controller.publish(success.id,1);
   }
 });

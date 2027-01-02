@@ -157,6 +157,7 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
       WHERE knowledge_migration_documents.status='failed'`);
     const findStagedByKey = this.store.db.prepare("SELECT id,external_document_id,status FROM knowledge_weknora_documents WHERE idempotency_key=?");
     const findStagedById = this.store.db.prepare("SELECT id,external_document_id,status FROM knowledge_weknora_documents WHERE id=?");
+    const checkpointStatus = this.store.db.prepare("SELECT status FROM knowledge_migration_documents WHERE migration_id=? AND local_document_id=?").pluck();
     const now = () => this.clock().toISOString();
     const previousReport = existing ? parse(existing.report_json) : {};
     // An explicit retry authorizes one more attempt per failed source. Keep the
@@ -220,8 +221,7 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
             shared.model,shared.indexSha,shared.externalId,document.topicId ?? null,shared.ownerMigrationId];
           // An overlapping retry may have committed the same proof while
           // model configuration was being checked. Never overwrite a winner.
-          const current=this.store.db.prepare(`SELECT status FROM knowledge_migration_documents
-            WHERE migration_id=? AND local_document_id=?`).pluck().get(migrationId,document.localDocumentId);
+          const current=checkpointStatus.get(migrationId,document.localDocumentId);
           if (current && current!=="failed") {
             const same=this.store.db.prepare(`SELECT 1 FROM knowledge_product_rag_reuse r
               JOIN knowledge_migration_documents md USING(migration_id,local_document_id)
@@ -233,6 +233,7 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
             if (same) return;
             throw new Error("Concurrent Product migration checkpoint changed");
           }
+          if (findStagedByKey.get(documentKey)) throw new Error("Concurrent Product upload already reserved");
           upsertMapping.run(migrationId,document.localDocumentId,null,documentKey,null,"staged",null,null,document.bodySha256,parserVersion,now(),now());
           reuse.run(...proof);
           this.store.audit({ actorId: input.actorId, action: "knowledge.migration.reuse_document", entityType: "migration", entityId: migrationId,
@@ -260,7 +261,22 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
         parserVersion,
         rawSha256: document.sourceSha256,
       };
-      const item = lookupFailure ?? (await ingestor.stageBatch([weknoraInput], { retry: Boolean(prior) })).items[0];
+      // Both reuse lookup and the writer's model check can yield to another
+      // pass. Check again inside the physical reservation transaction.
+      const settled = () => {
+        const status=checkpointStatus.get(migrationId,document.localDocumentId);
+        return status && status!=="failed" ? status : undefined;
+      };
+      const completed = settled();
+      if (completed) {
+        mapped.set(document.localDocumentId,{status:completed});
+        retryPending.delete(document.localDocumentId);
+        continue;
+      }
+      const item = lookupFailure ?? (await ingestor.stageBatch([weknoraInput], {
+        retry: Boolean(prior),
+        beforeReserve: () => { if (settled()) throw new Error("Concurrent Product migration checkpoint changed"); },
+      })).items[0];
       attempted++;
       retryPending.delete(document.localDocumentId);
       // Identity dedupe may return an existing control-plane row whose

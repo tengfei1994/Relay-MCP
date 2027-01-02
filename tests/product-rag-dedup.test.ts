@@ -302,6 +302,21 @@ test("a local citation remains readable when a direct index becomes available",a
   await assert.rejects(readPublicProduct(store,{documentId:alias,chunkId:String(shared.chunkId)},control as never),/denied/);
 });
 
+test("a newer shared generation replaces historical direct hits and keeps a semantic single-chunk match",async t => {
+  const {store,controller,ingest,stage,model,control,writes}=fixture(t);
+  const a=ingest("21.1",help(1)),b=ingest("21.3",help(1));
+  controller.publish((await stage([a],"old")).id,1);
+  model.indexVersion++;
+  controller.publish((await stage([b],"current")).id,1);
+  controller.publish((await stage([a],"rebuild")).id,1);
+  control.client.getChunk=async chunkId=>({documentId:chunkId.replace("c","remote"),chunkId,content:writes[1],isEnabled:true,indexStatus:"ready"});
+  const [hit]=(await searchPublicProductChunks(store,{query:"adjust threshold",productVersion:"21.1"},control as never)).references;
+  assert.equal(hit.documentId,a);
+  assert.match(String(hit.chunkId),/:chunk:/);
+  assert.equal((await readPublicProduct(store,{documentId:a,chunkId:String(hit.chunkId)},control as never)).body,hit.snippet);
+  assert.equal((await readPublicProduct(store,{documentId:a,chunkId:"c1"},control as never)).chunkId,"c1");
+});
+
 test("an alias without getChunk validates the complete owner even when a snippet is present",async t => {
   const {store,controller,ingest,stage,control,writes} = fixture(t);
   const owner=ingest("21.3",help(3)),alias=ingest("21.1",help(1));

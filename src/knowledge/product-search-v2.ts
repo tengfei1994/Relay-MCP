@@ -6,7 +6,7 @@ import { WeKnoraError, type WeKnoraChunk, type WeKnoraClient, type WeKnoraRefere
 import { productImageLookup, type ImageSelection } from "./product-images.js";
 import { publicSourceLocation } from "./source-display.js";
 import { imageSignatures, uniqueSearchImages } from "./product-image-similarity.js";
-import { editionEvidence, editionInfo, engineCandidates, engineLocalId, withPublishedEditions } from "./product-rag-search.js";
+import { editionEvidence, editionInfo, engineCandidates, engineLocalId, indexGeneration, withPublishedEditions } from "./product-rag-search.js";
 import { publishedRagEditions, republishedCitation } from "./product-rag-reuse.js";
 import { localChunkRanges } from "./product-chunks.js";
 
@@ -114,7 +114,7 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
     if (confirmed >= limit && !pending.size) continue;
     const chunk = await engine(() => control.client.getChunk(ref.chunkId!));
     if (chunk.chunkId !== ref.chunkId || chunk.documentId !== ref.documentId || chunk.isEnabled === false || (chunk.indexStatus && chunk.indexStatus !== "ready")) throw new Error("Product Knowledge returned an invalid chunk");
-    for (const {row,local} of evidence(editions,chunk.content)) {
+    for (const {row,local} of evidence(editions,chunk.content,limit-confirmed)) {
       const documentId = engineLocalId(row);
       const source = local ? { documentId, chunk: local.content, ordinal: local.ordinal }
         : { documentId, chunk: chunk.content, engine: imageSource(row, chunk) };
@@ -158,6 +158,8 @@ export async function readPublicProduct(store: KnowledgeStore, input: { document
   // A shared remote index only locates the article. Read the authorized
   // edition itself so chunk IDs, source hashes and screenshots stay together.
   const readEdition = store.db.transaction(() => {
+    if (control && input.chunkId && !store.db.prepare("SELECT 1 FROM knowledge_chunks WHERE document_id=? AND id=?")
+        .get(input.documentId,input.chunkId)) return;
     if (control && !publishedRagEditions(store,control.knowledgeBaseId,input.documentId,input.chunkId).length &&
         !(input.chunkId && republishedCitation(store,control.knowledgeBaseId,input.documentId,input.chunkId))) return;
     const row = store.db.prepare(`SELECT d.*,p.source_path,p.version,p.language FROM knowledge_documents d
@@ -178,8 +180,14 @@ export async function readPublicProduct(store: KnowledgeStore, input: { document
   if (edition) return edition;
   if (!control) throw new Error("Product document not found or access denied");
   const rows = engineRows(store, control.knowledgeBaseId, {}, input.documentId);
-  const row = rows.find(item => !item.rag_alias && [item.id, item.local_document_id, item.external_document_id].some(id => id === input.documentId));
-  if (!row) throw new Error("Product document not found or access denied");
+  const authorized = rows.filter(item => !item.rag_alias && [item.id, item.local_document_id, item.external_document_id].some(id => id === input.documentId))
+    .sort((a,b)=>indexGeneration(b)-indexGeneration(a));
+  const row = input.chunkId ? authorized.find(item=>chunks(item).includes(input.chunkId!)) : authorized[0];
+  if (!row) {
+    if (input.chunkId && (authorized.length || publishedRagEditions(store,control.knowledgeBaseId,input.documentId).length))
+      throw new Error("Product chunk not found");
+    throw new Error("Product document not found or access denied");
+  }
   const documentId = String(row.external_document_id), allowed = chunks(row);
   let body: string, sourceLocators: WeKnoraSourceLocator[] | undefined, sourceChunk: WeKnoraChunk | undefined;
   if (input.chunkId) {

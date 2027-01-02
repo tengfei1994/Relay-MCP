@@ -64,20 +64,30 @@ export function distinctProductEditions<T extends object>(store: KnowledgeStore,
  * applying the requested version. The physical identity stays on the owner. */
 export function withPublishedEditions(store: KnowledgeStore, kb: string, rows: Row[]) {
   const aliases = publishedRagEditions(store,kb);
-  if (!aliases.length) return rows;
   const byId = new Map(rows.map(row => [row.id,row]));
-  const result = [...rows];
-  const present = new Set(rows.map(engineLocalId));
+  const current = new Map<string,Row>();
+  for (const row of rows) {
+    const key = JSON.stringify([engineLocalId(row),row.project_id,row.environment]);
+    const previous = current.get(key);
+    if (!previous || indexGeneration(row)>indexGeneration(previous)) current.set(key,row);
+  }
+  const present = new Set<string>();
   for (const a of aliases) {
     const owner = byId.get(a.engine_id);
     if (!owner || engineLocalId(owner) !== a.owner_id || present.has(String(a.document_id))) continue;
     present.add(String(a.document_id));
-    result.push({ ...owner, local_document_id:a.document_id, rag_alias:true, product_version:a.version,
+    // publishedRagEditions already rules out a verified direct mapping in
+    // this generation or a newer one. Replace historical global indexes.
+    current.set(JSON.stringify([String(a.document_id),null,null]),{ ...owner, local_document_id:a.document_id, rag_alias:true, product_version:a.version,
       title:a.title, raw_sha256:a.source_sha256, source_path:a.source_path, source_locator:a.source_locator,
       topic_id:a.topic_id, legacy:{ localDocumentId:a.document_id, project_name_snapshot:a.product, source_commit:a.source_commit,
         document_type:a.document_type, document_family_id:a.document_family_id, authority:a.authority, diff_review_status:a.diff_review_status } });
   }
-  return result;
+  return [...current.values()];
+}
+
+export function indexGeneration(row:Row):number {
+  try { return Number(JSON.parse(String(row.model_provenance_json)).indexVersion) || 0; } catch { return 0; }
 }
 
 export function engineLocalId(row: Row) {
@@ -155,46 +165,51 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
   }
   // The two splitters have different boundaries. Locate the entire quotation
   // exactly once, then cite the local chunks it intersects in source order.
-  function locate(row:Row,match:string) {
+  function locate(row:Row,match:string,remaining:number) {
     const passage = match.trim();
     const source = load(engineLocalId(row));
     if (!source || !passage) return [];
     const {body,ranges,valid} = source;
     const start = body.indexOf(passage);
+    function ranked(chunks:LocalChunk[],whole=false) {
+      if (!whole && chunks.length<=remaining) return chunks;
+      const original = visibleSpan(match).value.toLowerCase();
+      const shared = terms.filter(term => original.includes(term));
+      const phrase = query.trim().toLowerCase();
+      return chunks.map(chunk => {
+        const value = visibleSpan(chunk.content).value.toLowerCase();
+        const score = shared.filter(term => value.includes(term)).length +
+          (phrase && original.includes(phrase) && value.includes(phrase) ? terms.length : 0);
+        return {chunk,score};
+      }).filter(hit=>!whole || hit.score>0).sort((a,b)=>b.score-a.score).map(hit=>hit.chunk);
+    }
     function intersect(start:number,end:number) {
       const matches = valid.filter(({ordinal}) => {
         const range = ranges[ordinal];
         return range.start < end && range.end > start;
       });
-      return matches.length === ranges.filter(r => r.start < end && r.end > start).length ? matches : [];
+      return matches.length === ranges.filter(r => r.start < end && r.end > start).length ? ranked(matches) : [];
     }
     // A whole-document match does not identify a section. Rank only passages
     // with query evidence in both renderings, even for a one-result request.
     if (createHash("sha256").update(match).digest("hex") === row.normalized_content_sha256) {
-      const original = visibleSpan(match).value.toLowerCase();
-      const shared = terms.filter(term => original.includes(term));
-      const phrase = query.trim().toLowerCase();
-      return valid.map(chunk => {
-        const value = visibleSpan(chunk.content).value.toLowerCase();
-        const score = shared.filter(term => value.includes(term)).length +
-          (phrase && original.includes(phrase) && value.includes(phrase) ? terms.length : 0);
-        return {chunk,score};
-      }).filter(hit=>hit.score>0).sort((a,b)=>b.score-a.score).map(hit=>hit.chunk);
+      if (ranges.length===1 && valid.length===1 && (body.trim()===passage ||
+          visibleSpan(body).value.trim()===visibleSpan(passage).value.trim())) return valid;
+      return ranked(valid,true);
     }
-    if (start >= 0) return body.indexOf(passage,start+1) >= 0 ? [] : intersect(start,start+passage.length);
     const span = visibleSpan(passage).value.trim();
-    if (span.length < 8) return [];
+    if (!span || (start < 0 && span.length < 8)) return [];
     const rendered = visibleSpan(body);
     const offset = rendered.value.indexOf(span);
     if (offset < 0 || offset !== rendered.value.lastIndexOf(span)) return [];
     return intersect(rendered.offsets[offset],rendered.offsets[offset+span.length-1]+1);
   }
-  return (editions:(Row & EditionInfo)[],match:string) => {
+  return (editions:(Row & EditionInfo)[],match:string,remaining=1) => {
     const found: {row:Row & EditionInfo; local?:LocalChunk}[] = [];
     for (const row of editions) {
       if (row.fallbackFor && found.some(hit => engineLocalId(hit.row) === row.fallbackFor)) continue;
       if (!row.rag_alias) { found.push({row}); continue; }
-      for (const local of locate(row,match)) found.push({row,local});
+      for (const local of locate(row,match,remaining)) found.push({row,local});
     }
     return found;
   };

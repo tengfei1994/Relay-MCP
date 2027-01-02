@@ -75,7 +75,8 @@ export function publishedRagEditions(store: KnowledgeStore, knowledgeBaseId: str
   // The local source supplies every citation. Return no engine chunk metadata
   // for these editions, even when their raw text happens to be identical.
   return store.db.prepare(`SELECT DISTINCT a.*,b.topic_id FROM (
-      SELECT a.*,o.document_id owner_id,w.id engine_id,w.external_document_id ${proof}
+      SELECT a.*,o.document_id owner_id,w.id engine_id,w.external_document_id,
+        json_extract(r.model_json,'$.indexVersion') index_generation,m.published_at AS alias_published ${proof}
       AND m.status='published' AND md.status='published' AND ${published}
       AND w.external_knowledge_base_id=? ${id ? "AND a.document_id=?" : ""}
       AND (EXISTS (SELECT 1 FROM knowledge_chunks chunk WHERE chunk.document_id=a.document_id AND chunk.id=?)
@@ -83,8 +84,12 @@ export function publishedRagEditions(store: KnowledgeStore, knowledgeBaseId: str
         JOIN knowledge_migrations dm ON dm.id=direct.migration_id AND dm.status='published'
         JOIN knowledge_weknora_documents dw ON dw.id=direct.document_id AND dw.status='published'
         WHERE direct.local_document_id=a.document_id AND direct.status='published'
-          AND dw.external_knowledge_base_id=w.external_knowledge_base_id AND dw.upstream_verified_at<>''))
-    ) a LEFT JOIN knowledge_product_document_bindings b ON b.document_id=a.document_id`)
+          AND dw.external_knowledge_base_id=w.external_knowledge_base_id AND dw.upstream_verified_at<>''
+          AND dw.raw_sha256=a.source_sha256 AND direct.content_sha256=a.body_sha256
+          AND dw.project_id IS NULL AND dw.environment IS NULL AND dw.upstream_parse_status='completed'
+          AND json_extract(dw.model_provenance_json,'$.indexVersion')>=json_extract(r.model_json,'$.indexVersion')))
+    ) a LEFT JOIN knowledge_product_document_bindings b ON b.document_id=a.document_id
+    ORDER BY a.index_generation DESC,a.alias_published DESC,a.engine_id`)
     .all(knowledgeBaseId, ...(id ? [id] : []), localChunkId ?? null) as Row[];
 }
 

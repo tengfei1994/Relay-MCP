@@ -63,6 +63,7 @@ test("content proof tolerates template changes but protects parameters, literals
   assert.notEqual(key(help(1)),key(help(1).replace("Forms","Batch")));
   assert.equal(key(help(1).replace("i-body-content","other")),undefined);
   assert.equal(key(help(1,"bad\ufffddata")),undefined);
+  assert.equal(key(help(1,'<style>.hidden{display:none}</style>Feature <span class="hidden">not </span>supported')),undefined);
   const article = '<title>Setup</title><div id="mc-main-content" role="main">Calibration</div>';
   const flare = (s:string,p:string) => helpContentIdentity(s,"docs/DS_HTML5/Content/" + p + ".htm")?.key;
   assert.ok(flare(article,"a"));
@@ -600,6 +601,10 @@ test("reuse-only batches resolve every ID and skip permanently withdrawn staged 
     localDocumentIds:ids,idempotencyKey:key,actorId:1,parserVersion:"v1",
   },ingestor,undefined,{reuseOnly:true});
   await assert.rejects(reconcile([alias,"gone"],"incomplete"),/every requested source ID/);
+  await assert.rejects(reconcile([],"empty"),/nonempty list/);
+  await assert.rejects(controller.createFromLocal({idempotencyKey:"unspecified",actorId:1,parserVersion:"v1"},
+    ingestor,undefined,{reuseOnly:true}),/nonempty list/);
+  assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_migrations WHERE idempotency_key IN ('empty','unspecified')").pluck().get(),0);
   assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_product_rag_reuse").pluck().get(),0);
   invalidateEngineProductMappings(store,[other]);
   await assert.rejects(reconcile([alias],"withdrawn"),/No verified shared index/);

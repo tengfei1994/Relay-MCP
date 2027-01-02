@@ -100,6 +100,8 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
     if (!key) throw new Error("idempotencyKey is required");
     const parserVersion = input.parserVersion.trim();
     if (!parserVersion) throw new Error("parserVersion is required");
+    if (options.reuseOnly && (!Array.isArray(input.localDocumentIds) || !input.localDocumentIds.length))
+      throw new Error("Reuse-only reconciliation requires a nonempty list of localDocumentIds");
     const existing = this.store.db.prepare("SELECT * FROM knowledge_migrations WHERE idempotency_key=?").get(key) as Record<string, unknown> | undefined;
     const checkExactBatch = (documents: SourceManifestDocument[]) => {
       if (!options.reuseOnly || !input.localDocumentIds) return;

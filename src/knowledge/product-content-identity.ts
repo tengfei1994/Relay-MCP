@@ -29,6 +29,7 @@ export function helpContentIdentity(html: string, sourcePath = "") {
   const rootId = madcap ? "mc-main-content" : "i-body-content";
   if (!html.includes(rootId) || html.includes("\ufffd")) return;
   const roots: Tree.Element[] = [], titles: string[] = [], trails: string[] = [];
+  let customStyles = false, usesNewBadge = false;
   if (madcap) {
     // Many Flare topics are called "Overview". Require the entire stable
     // path inside the book as well as a matching title and article.
@@ -40,12 +41,19 @@ export function helpContentIdentity(html: string, sourcePath = "") {
     if ("tagName" in node) {
       if (attr(node,"id") === rootId && (!madcap || attr(node,"role") === "main")) roots.push(node);
       if (node.tagName === "title") titles.push(compact(text(node)));
+      if (node.tagName === "style" && compact(text(node)) &&
+          compact(text(node)) !== '.i-is-new .i-page-title-text::after, ul#i-dt-root li.i-is-new>a::after { content: "New" }')
+        customStyles = true;
+      if (hasClass(node,"i-is-new")) usesNewBadge = true;
       if (hasClass(node,"i-breadcrumbs-container")) trails.push(compact(text(node)).replace(/\s+(?:>|:|\/)\s+/g," / "));
     }
     if ("childNodes" in node) node.childNodes.forEach(find);
   }
   find(parse(html));
   if (roots.length !== 1 || titles.length !== 1 || !titles[0] || trails.length !== 1 || !trails[0]) return;
+  // Do not attempt CSS cascading. The standard, unused Innovasys New badge
+  // is the only known inline stylesheet difference between supported exports.
+  if (customStyles || usesNewBadge) return;
   const tokens: unknown[] = [];
   let pending = "", hasText = false, hasImage = false, afterInline = false;
   const flush = (inline = false) => {

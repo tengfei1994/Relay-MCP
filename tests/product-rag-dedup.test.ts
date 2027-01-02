@@ -612,7 +612,7 @@ test("a later shared parser wins within one generation and preserves read filter
 test("reuse-only batches resolve every ID and skip permanently withdrawn staged owners",async t=>{
   const {store,controller,ingest,stage,ingestor,writes}=fixture(t);
   const owner=ingest("21.1",help(1)),alias=ingest("21.2",help(2)),other=ingest("21.3",help(3,"different"));
-  await stage([owner,other],"staging");
+  const staging=await stage([owner,other],"staging");
   const reconcile=(ids:string[],key:string)=>controller.createFromLocal({
     localDocumentIds:ids,idempotencyKey:key,actorId:1,parserVersion:"v1",
   },ingestor,undefined,{reuseOnly:true});
@@ -622,6 +622,10 @@ test("reuse-only batches resolve every ID and skip permanently withdrawn staged 
     ingestor,undefined,{reuseOnly:true}),/nonempty list/);
   assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_migrations WHERE idempotency_key IN ('empty','unspecified')").pluck().get(),0);
   assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_product_rag_reuse").pluck().get(),0);
+  const change=store.db.prepare("UPDATE knowledge_migration_documents SET status=? WHERE local_document_id=? AND migration_id=?");
+  change.run("failed",other,staging.id);
+  await assert.rejects(reconcile([alias],"failed-batch"),/No verified shared index/);
+  change.run("staged",other,staging.id);
   invalidateEngineProductMappings(store,[other]);
   await assert.rejects(reconcile([alias],"withdrawn"),/No verified shared index/);
   assert.equal(writes.length,2);
@@ -877,6 +881,11 @@ test("whole hits compare the alias's indexed Markdown while reading the untouche
   assert.ok(!writes[0].includes("internal comment"));
   control.client.getChunk=async chunkId=>({documentId:"remote1",chunkId,content:"internal comment",isEnabled:true,indexStatus:"ready"});
   assert.deepEqual((await searchPublicProductChunks(store,{query:"comment",productVersion:"21.2"},control as never)).references,[]);
+  control.client.getChunk=async chunkId=>({documentId:"remote1",chunkId,content:"step step Calibration limit",isEnabled:true,indexStatus:"ready"});
+  const [passage]=(await searchPublicProductChunks(store,{query:"step",productVersion:"21.2"},control as never)).references;
+  assert.equal(passage.documentId,alias);
+  assert.ok(passage.chunkId);
+  assert.match(String(passage.snippet),/step step Calibration limit/);
   control.client.getChunk=async chunkId=>({documentId:"remote1",chunkId,content:writes[0],isEnabled:true,indexStatus:"ready"});
   const [ref]=(await searchPublicProductChunks(store,{query:"adjust threshold",productVersion:"21.2"},control as never)).references;
   assert.equal(ref.documentId,alias);

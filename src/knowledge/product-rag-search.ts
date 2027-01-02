@@ -282,9 +282,17 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
         (source.rendered ??= visibleSpan(body)).value.trim()===visibleSpan(passage).value.trim();
       return ranked(valid,identical ? "identical" : "different");
     }
-    // A partial quotation cannot identify a local offset after the engine
-    // removed markup. The only raw occurrence may be inside a comment.
-    if (indexed.trim()!==body.trim()) return [];
+    // Check that the literal is retained at the exact indexed position.
+    // A comment elsewhere is harmless. Replacing a hit inside a removed
+    // comment or tag cannot produce the same edit in the normalized text.
+    if (indexed.trim()!==body.trim()) {
+      const at=indexed.indexOf(passage);
+      if (start<0 || start!==body.lastIndexOf(passage) || at<0 || at!==indexed.lastIndexOf(passage)) return [];
+      const marker="\uE002relayPassage\uE003";
+      if (body.includes(marker) || indexed.includes(marker) ||
+          normalizeProductMarkup(body.slice(0,start)+marker+body.slice(start+passage.length))!==
+            indexed.slice(0,at)+marker+indexed.slice(at+passage.length)) return [];
+    }
     if (start>=0) {
       if (start!==body.lastIndexOf(passage)) return [];
       // A legacy parser flattens links. A unique plain-text hit may have a

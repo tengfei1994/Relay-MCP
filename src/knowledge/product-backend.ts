@@ -493,6 +493,10 @@ export async function diffProductBackend(store:KnowledgeStore,input:ProductBacke
     return source;
   }
   const [a,b]=store.db.transaction(()=>[comparisonBody(left),comparisonBody(right)])();
+  // A remote chunk's offsets refer to the normalized index. Cite the
+  // corresponding original when comparing untouched local editions.
+  const comparedCitations=(row:Row)=>control ? [{documentId:row.id,sourceLocator:row.sourceLocator,
+    sourcePath:row.sourcePath,sourceSha256:row.sourceSha256,version:row.version}] : row.citations;
   return {leftId:input.leftId,rightId:input.rightId,leftVersion:text(left.version),rightVersion:text(right.version),leftSourceSha256:text(left.sourceSha256),rightSourceSha256:text(right.sourceSha256),reviewStatus:String(right.diffReviewStatus??"not_reviewed"),
-    changes:[{key:"body",path:text(right.sourcePath),status:a===b?"unchanged":"modified",left:{text:a,citations:left.citations},right:{text:b,citations:right.citations},textDiff:diffLines(a,b).map(part=>({value:part.value,...(part.added?{added:true}:{}),...(part.removed?{removed:true}:{})}))}]};
+    changes:[{key:"body",path:text(right.sourcePath),status:a===b?"unchanged":"modified",left:{text:a,citations:comparedCitations(left)},right:{text:b,citations:comparedCitations(right)},textDiff:diffLines(a,b).map(part=>({value:part.value,...(part.added?{added:true}:{}),...(part.removed?{removed:true}:{})}))}]};
 }

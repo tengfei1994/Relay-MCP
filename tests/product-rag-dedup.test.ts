@@ -64,6 +64,8 @@ test("content proof tolerates template changes but protects parameters, literals
     ['<span style="text-decoration: line-through">30</span>','<span>30</span>'],
     ["<strike>retired</strike>","retired"],
     ["<div>Limit 1<hr>0</div>","<div>Limit 10</div>"],
+    ["Read only</p><p>Write","Read</p><p>only Write"],
+    ["<table><tr><td><p>Read only</p><p>Write</p></td></tr></table>","<table><tr><td><p>Read</p><p>only Write</p></td></tr></table>"],
     ['<span style="white-space: pre">A  B</span>','<span style="white-space: pre">A B</span>'],
     ['Run <span style="white-space: pre">git</span> status','Run<span style="white-space: pre">git</span>status'],
     ["<table><tr><td>A</td></tr></table><table><tr><td>B</td></tr></table>","<table><tr><td>A</td></tr><tr><td>B</td></tr></table>"],
@@ -759,6 +761,8 @@ test("a fallback after independent reindex uses only the current owner publicati
   assert.deepEqual([row.id,row.chunkId],[a,"c2"]);
   control.client.getChunk=get;
   assert.deepEqual((await searchProductBackend(store,{...input,userId:1},control as never)).map(row=>row.id),[b]);
+  control.client.getChunk=async id=>{assert.notEqual(id,"c2");return get(id);};
+  assert.deepEqual((await searchPublicProductChunks(store,{...input,limit:2},control as never)).references.map(ref=>ref.documentId),[b]);
 });
 
 test("rolling back an unpublished owner retires staged proofs and permits a new batch",async t=>{
@@ -930,6 +934,10 @@ test("whole hits compare the alias's indexed Markdown while reading the untouche
     chunks:[{chunkId:"c1",documentId:"remote1",content:writes[0],isEnabled:true,seq:0}]});
   const diff=await diffProductBackend(store,{userId:1,leftId:owner,rightId:alias},{...control,client:{...control.client,readDocument}} as never);
   assert.equal(diff.changes[0].status,"unchanged");
+  const compared=diff.changes[0].left as {text:string;citations:{documentId:string;chunkId?:string}[]};
+  assert.equal(compared.text,markdown);
+  assert.equal(compared.citations[0].documentId,owner);
+  assert.equal(compared.citations[0].chunkId,undefined);
   const withdrawing=async()=>{invalidateEngineProductMappings(store,[alias]);return readDocument();};
   await assert.rejects(diffProductBackend(store,{userId:1,leftId:alias,rightId:owner},
     {...control,client:{...control.client,readDocument:withdrawing}} as never),/publication changed/);

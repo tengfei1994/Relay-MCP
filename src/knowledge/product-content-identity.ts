@@ -131,6 +131,8 @@ export function helpContentIdentity(html: string, sourcePath = "") {
       }
     }
     const block = ["div","p","section","article"].includes(tag);
+    const boundary = structure.has(tag) || (block && node!==roots[0] &&
+      !(tag==="div" && (syntax || attr(node,"class").split(/\s+/).some(c=>layoutClasses.has(c)))));
     const inline = ["a","del","s","strike","ins","sub","sup"].includes(tag);
     // Treat unknown elements as opaque. Ignoring a horizontal rule, form
     // boundary or a new vendor widget can silently join neighboring values.
@@ -141,13 +143,13 @@ export function helpContentIdentity(html: string, sourcePath = "") {
       return;
     }
     if (block) pending += " ";
-    if (structure.has(tag)) {
+    if (boundary) {
       flush(inline);
       tokens.push([tag,attr(node,"start"),attr(node,"rowspan"),attr(node,"colspan"),attr(node,"value"),
         attr(node,"type"),node.attrs.some(a=>a.name==="reversed"),attr(node,"scope"),attr(node,"headers")]);
     }
     node.childNodes.forEach(visit);
-    if (structure.has(tag) || (tag === "a" && attr(node,"href"))) { flush(inline); tokens.push(["end",tag]); }
+    if (boundary || (tag === "a" && attr(node,"href"))) { flush(inline); tokens.push(["end",tag]); }
     if (block) pending += " ";
   }
   visit(roots[0]); flush();

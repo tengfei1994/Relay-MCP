@@ -114,7 +114,8 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
   const readShared=sharedChunkReader(result.references,id=>control.client.getChunk(id));
   for (const [index,ref] of result.references.entries()) {
     if (confirmed >= limit && !pending.size) break;
-    const editions = byExternal.get(ref.documentId);
+    const editions = byExternal.get(ref.documentId)?.filter(row=>!row.fallbackFor || !preferred.has(String(row.fallbackFor)));
+    if (editions && !editions.length) continue;
     if (confirmed+pending.size >= limit && !editions?.some(row=>pending.has(engineLocalId(row)))) continue;
     if (!editions || !ref.chunkId || !chunks(editions[0]).includes(ref.chunkId)) throw new Error("Product Knowledge returned an unverified chunk");
     const chunk = await engine(() => editions.some(row=>row.rag_alias)

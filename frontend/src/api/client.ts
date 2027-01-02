@@ -94,7 +94,7 @@ async function request<T>(
   path: string,
   body?: unknown,
   extraHeaders?: Record<string, string>,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; errorResult?: (status: number, body: unknown) => T | undefined },
 ): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -114,6 +114,8 @@ async function request<T>(
     if (res.status === 401 && token && !path.startsWith("/auth/login") && !path.startsWith("/auth/register")) {
       expireSession(token);
     }
+    const result = options?.errorResult?.(res.status, err);
+    if (result !== undefined) return result;
     throw new Error(err.error ?? "Request failed");
   }
   return res.json();
@@ -434,7 +436,16 @@ export const api = {
     request<{ server: unknown; publicKey?: string }>("PUT", `/servers/${id}`, data),
   testServer: (id: number, expectedSetupRef?: string) =>
     request<{ ok: boolean; output?: string; error?: string }>(
-      "POST", `/servers/${id}/test`, expectedSetupRef ? { expectedSetupRef } : undefined
+      "POST", `/servers/${id}/test`, expectedSetupRef ? { expectedSetupRef } : undefined, undefined, {
+        // The SSH endpoint records a negative test before returning this specific 502 payload.
+        // An intermediary's 502 or a network interruption does not establish connection status.
+        errorResult: (status, body) => {
+          if (status === 502 && body && typeof body === "object" && "ok" in body && body.ok === false &&
+              "error" in body && typeof body.error === "string") {
+            return { ok: false, error: body.error || "SSH test failed." };
+          }
+        },
+      }
     ),
   pushKey: (id: number, password: string, expectedSetupRef: string) =>
     request<{ ok: boolean; message?: string }>(

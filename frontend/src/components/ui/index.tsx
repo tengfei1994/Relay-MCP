@@ -182,19 +182,27 @@ export interface PaginationProps extends HTMLAttributes<HTMLElement> { page: num
 export function Pagination({ page, total, limit, onPageChange, className = '', ...props }: PaginationProps) { const pageCount = Math.max(1, Math.ceil(total / Math.max(1, limit))); const from = total === 0 ? 0 : (page - 1) * limit + 1; const to = Math.min(total, page * limit); return <nav className={`ui-pagination ${className}`.trim()} aria-label="Pagination" {...props}><span className="ui-pagination-count">Showing {from} to {to} of {total}</span><span className="ui-pagination-actions"><Button size="sm" variant="ghost" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>Previous</Button><Button size="sm" variant="ghost" disabled={page >= pageCount} onClick={() => onPageChange(page + 1)}>Next</Button></span></nav>; }
 
 const focusTrapStack: Array<RefObject<HTMLElement>> = [];
-function focusableElements(container: HTMLElement): HTMLElement[] { return Array.from(container.querySelectorAll<HTMLElement>('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')); }
+function focusableElements(container: HTMLElement): HTMLElement[] {
+  // A closed <details> still contains its actions in the DOM, but only its summary can receive focus.
+  return Array.from(container.querySelectorAll<HTMLElement>('a[href],button,input,select,textarea,summary,[tabindex]'))
+    .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length > 0);
+}
 function useFocusTrap(open: boolean, containerRef: RefObject<HTMLElement>, onClose: () => void) {
   const previousFocus = useRef<HTMLElement | null>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   useEffect(() => {
     if (!open) return;
-    focusTrapStack.push(containerRef);
     previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const covered = focusTrapStack[focusTrapStack.length - 1]?.current;
+    if (covered) covered.inert = true;
+    focusTrapStack.push(containerRef);
     const container = containerRef.current;
     const existingFocus = document.activeElement instanceof HTMLElement && container?.contains(document.activeElement) ? document.activeElement : null;
     const focusTarget = existingFocus ?? container?.querySelector<HTMLElement>('[data-initial-focus="true"]') ?? (container ? focusableElements(container)[0] ?? container : null);
-    const frame = requestAnimationFrame(() => focusTarget?.focus());
+    const frame = requestAnimationFrame(() => {
+      if (!container?.contains(document.activeElement)) focusTarget?.focus();
+    });
     const onKeyDown = (event: KeyboardEvent) => {
       if (focusTrapStack[focusTrapStack.length - 1] !== containerRef) return;
       if (event.key === 'Escape') { event.preventDefault(); closeRef.current(); return; }
@@ -202,14 +210,28 @@ function useFocusTrap(open: boolean, containerRef: RefObject<HTMLElement>, onClo
       const elements = focusableElements(container);
       if (elements.length === 0) { event.preventDefault(); container.focus(); return; }
       const first = elements[0]; const last = elements[elements.length - 1];
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      if (!elements.some(element => element === document.activeElement)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+      else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     };
     document.addEventListener('keydown', onKeyDown);
     return () => {
       const index = focusTrapStack.lastIndexOf(containerRef);
+      const wasTop = index === focusTrapStack.length - 1;
       if (index >= 0) focusTrapStack.splice(index, 1);
-      cancelAnimationFrame(frame); document.removeEventListener('keydown', onKeyDown); previousFocus.current?.focus(); previousFocus.current = null;
+      cancelAnimationFrame(frame);
+      document.removeEventListener('keydown', onKeyDown);
+      if (wasTop) {
+        const parent = focusTrapStack[focusTrapStack.length - 1]?.current;
+        if (parent) parent.inert = false;
+        const trigger = previousFocus.current;
+        if (trigger?.isConnected && (!parent || parent.contains(trigger))) trigger.focus({ preventScroll: true });
+        else parent?.focus({ preventScroll: true });
+      }
+      previousFocus.current = null;
     };
   }, [containerRef, open]);
 }

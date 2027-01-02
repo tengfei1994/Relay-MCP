@@ -25,6 +25,9 @@ test("opening and switching server details preserve list filters and replace leg
   assert.deepEqual(next.getAll("expand"), ["2"]);
   assert.equal(next.get("q"), "Lab");
   assert.equal(next.get("status"), "Ready");
+  const shortcut = new URLSearchParams("expand=windows&q=Lab&serverId=windows");
+  assert.equal(serverDetailParams(shortcut).toString(), "q=Lab");
+  assert.equal(serverDetailParams(shortcut, 4).toString(), "expand=4&q=Lab");
 });
 
 test("editing a search preserves the status even when a failed refresh hides the filter", () => {
@@ -75,6 +78,11 @@ test("SSH feedback cannot contradict the refreshed connection or outlive its cre
   assert.equal(currentSshTest(server, passed), passed);
   assert.equal(currentSshTest(server, failed), undefined);
   assert.equal(currentSshTest(server, failed, true), failed);
+  assert.equal(currentSshTest({ ...server, status: "failed" }, passed, true), passed);
+  assert.equal(currentSshTest({ ...server, status: "pending" }, passed, true), passed);
+  const pending = { pending: true, setupRef: "old" };
+  assert.equal(currentSshTest(server, pending), pending);
+  assert.equal(currentSshTest({ ...server, setupRef: "new" }, pending), undefined);
   assert.equal(currentSshTest({ ...server, setupRef: "new" }, failed, true), undefined);
   const interrupted = { ...failed, requestFailed: true };
   assert.equal(currentSshTest(server, interrupted), interrupted);

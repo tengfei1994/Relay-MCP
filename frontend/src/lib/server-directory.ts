@@ -29,8 +29,8 @@ export type SshTest = {
 
 export function currentSshTest(server: DirectoryServer, result?: SshTest, stale = false) {
   if (!result || server.connectionMode === "agent" || result.setupRef !== server.setupRef) return;
-  // Only a successful refresh can supersede an explicit failure from the SSH endpoint.
-  if (result.pending || result.requestFailed || (stale && result.error)) return result;
+  // A stale list cannot supersede a timestamped result or establish readiness.
+  if (stale || result.pending || result.requestFailed) return result;
   if (result.error ? server.status !== "connected" : server.status === "connected") return result;
 }
 
@@ -51,10 +51,11 @@ export function serverLabeler(servers: DirectoryServer[]) {
   return (server: DirectoryServer) => duplicates.has(server.name) ? server.name + " · #" + server.id : server.name;
 }
 
-export function serverDetailParams(params: URLSearchParams, id: number) {
+export function serverDetailParams(params: URLSearchParams, id?: number) {
   const next = new URLSearchParams(params);
   next.delete("serverId");
-  next.set("expand", String(id));
+  if (id === undefined) next.delete("expand");
+  else next.set("expand", String(id));
   return next;
 }
 

@@ -72,7 +72,8 @@ export default function ServersPage() {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const requested = params.get("expand") || params.get("serverId");
+  const selector = params.get("expand") || params.get("serverId");
+  const requested = selector === "windows" ? null : selector;
   const previousSelection = useRef<string | null>(null);
   const [editingInstance, setEditingInstance] = useState<InstanceEdit | null>(null);
   const [deleteInstance, setDeleteInstance] = useState<InstanceRecord | null>(null);
@@ -95,6 +96,13 @@ export default function ServersPage() {
   const [loadingServers, setLoadingServers] = useState(true);
   const [serverAttempt, setServerAttempt] = useState(0);
   const [sshTests, setSshTests] = useState<Record<number, SshTest>>({});
+
+  // Resolve the legacy /instances shortcut once. No Windows host means the normal directory.
+  useLayoutEffect(() => {
+    if (selector !== "windows" || loadingServers || listError) return;
+    const first = servers.find(server => server.os === "windows");
+    setParams(serverDetailParams(params, first?.id), { replace: true, state: location.state, preventScrollReset: true });
+  }, [selector, loadingServers, listError, servers, params, setParams, location.state]);
 
   // Terminal modal
   const [terminal, setTerminal] = useState<{ serverId: number; password: string; expectedSetupRef: string; newlyAdded?: boolean } | null>(null);
@@ -292,32 +300,35 @@ export default function ServersPage() {
     }
   };
 
-  const testLocks = useRef(new Set<number>());
+  const testRequests = useRef(new Map<number, SshTest>());
   const testServer = async (id: number) => {
-    if (testLocks.current.has(id)) return;
-    testLocks.current.add(id);
-    const setupRef = servers.find(server => server.id === id)?.setupRef;
-    setSshTests((tests) => ({ ...tests, [id]: { pending: true, setupRef } }));
+    const server = servers.find(item => item.id === id);
+    if (!server || server.connectionMode === "agent" || currentSshTest(server, sshTests[id])?.pending) return;
+    const { setupRef } = server;
+    const pending = { pending: true, setupRef };
+    testRequests.current.set(id, pending);
+    setSshTests(tests => ({ ...tests, [id]: pending }));
     let failure: string | undefined;
     let requestFailed = false;
     try {
       const result = await api.testServer(id, setupRef);
       if (typeof result?.ok !== "boolean") throw new Error("Invalid SSH test response.");
-      if (!result.ok) {
-        failure = result.error || "SSH test failed.";
-        // Stop offering connected-only actions immediately, even if the next list request fails.
-        setServers(items => items.map(server =>
-          server.id === id && server.connectionMode !== "agent" && server.setupRef === setupRef
-            ? { ...server, status: "failed" } : server));
-      }
+      if (!result.ok) failure = result.error || "SSH test failed.";
     } catch (reason) {
       failure = messageFrom(reason) || "SSH test request failed.";
       requestFailed = true;
-    } finally {
-      testLocks.current.delete(id);
-      setServerAttempt(attempt => attempt + 1);
-      setSshTests((tests) => ({ ...tests, [id]: { pending: false, setupRef, at: new Date().toISOString(), error: failure, requestFailed } }));
     }
+    // A replacement host can be tested immediately. Late replies must not finish its test.
+    if (testRequests.current.get(id) !== pending) return;
+    testRequests.current.delete(id);
+    if (!requestFailed) {
+      setServers(items => items.map(item =>
+        item.id === id && item.connectionMode !== "agent" && item.setupRef === setupRef
+          ? { ...item, status: failure ? "failed" : "connected" } : item));
+    }
+    const result = { pending: false, setupRef, at: new Date().toISOString(), error: failure, requestFailed };
+    setSshTests(tests => tests[id] === pending ? { ...tests, [id]: result } : tests);
+    refresh();
   };
 
   const deleteServer = (id: number) => {
@@ -350,10 +361,7 @@ export default function ServersPage() {
       navigate(-1);
       return;
     }
-    const next = new URLSearchParams(params);
-    next.delete("expand");
-    next.delete("serverId");
-    setParams(next, { replace: true });
+    setParams(serverDetailParams(params), { replace: true });
   }
   function showDetails(id: number) {
     if (requested === String(id)) return;

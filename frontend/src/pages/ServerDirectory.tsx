@@ -47,8 +47,7 @@ export function ServerDirectory({ requested, servers, onClose, onSwitch, ...acti
   // Keep typing synchronous while the router updates the search parameters.
   const [input, setInput] = useState(query);
   useLayoutEffect(() => setInput(query), [query]);
-  const selected = requested === "windows" ? servers.find(server => server.os === "windows")
-    : requested ? servers.find(server => server.id === Number(requested)) : undefined;
+  const selected = requested ? servers.find(server => server.id === Number(requested)) : undefined;
   const group = filters.find(value => value === params.get("status")) ?? "All";
   const matches = findServers(servers, query);
   const visible = actions.stale || group === "All" ? matches : matches.filter(server => connectionFor(server).group === group);
@@ -190,7 +189,7 @@ function ServerDetails({ server, revision, stale, loading, onReload, onRefresh, 
           {agent && seen && <span>Last seen <time dateTime={seen} title={new Date(seen).toLocaleString()}>{heartbeatAge(seen)}</time></span>}
         </div>
         {hint && <p className="server-hint">{hint}</p>}
-        {!agent && test?.at && (!stale || test.error) && <p className="server-test" role={test.error ? "alert" : "status"}>
+        {!agent && test?.at && <p className="server-test" role={test.error ? "alert" : "status"}>
           <time dateTime={test.at}>{new Date(test.at).toLocaleTimeString()}</time> ·{" "}
           {test.requestFailed && server.status !== "failed" && "Could not complete the SSH test. "}
           {test.error || "SSH test passed."}
@@ -203,7 +202,7 @@ function ServerDetails({ server, revision, stale, loading, onReload, onRefresh, 
             <Plug size={15}/>{state.action || "Continue setup"}
           </Button>}
           {ready && dismiss && <button className="server-dismiss" type="button" onClick={() => { dismiss(); onRefresh(); }}>Dismiss</button>}
-          {!agent && <Button size="sm" variant={ready || resume ? "ghost" : "primary"} loading={tests[server.id]?.pending}
+          {!agent && <Button size="sm" variant={ready || resume ? "ghost" : "primary"} loading={test?.pending}
             disabled={stale} onClick={() => onTest(server.id)}>{test?.error ? "Retry SSH" : "Test SSH"}</Button>}
           <Button variant="ghost" size="sm" aria-expanded={settings} aria-controls="server-settings" onClick={() => setSettings(!settings)}>
             <Settings2 size={15}/>Settings<ChevronDown size={14}/>
@@ -226,7 +225,7 @@ function ServerDetails({ server, revision, stale, loading, onReload, onRefresh, 
         <div className="server-controls">
           <Button size="sm" variant="ghost" onClick={() => onEdit(server)}><Pencil size={15}/>Edit server</Button>
           {agent ? ready && <Button size="sm" variant="ghost" onClick={() => onSetup(server)}>Manage connection</Button>
-            : <Button size="sm" variant="ghost" disabled={stale || tests[server.id]?.pending} onClick={() => onPushKey(server)}><Key size={15}/>Set up SSH key</Button>}
+            : <Button size="sm" variant="ghost" disabled={stale || test?.pending} onClick={() => onPushKey(server)}><Key size={15}/>Set up SSH key</Button>}
           <Button size="sm" variant="ghost" className="server-delete" onClick={() => onDelete(server.id)}><Trash2 size={15}/>Delete server</Button>
         </div>
       </div>

@@ -40,6 +40,7 @@ test("content proof tolerates template changes but protects parameters, literals
     ['Allow <input type="checkbox" checked>','Allow <input type="checkbox">'],
     ['Pick <select><option selected>A</option></select>','Pick <select><option>A</option></select>'],
     ["one parameter","one parameter (required)"],['<img src="a.png">','<img src="b.png">'],
+    ['<img src="a.png" srcset="b.png 2x">','<img src="a.png" srcset="c.png 2x">'],
     ['<a href="https://a">help</a>','<a href="https://b">help</a>'],
     ["<table><tr><td>A</td><td>B</td></tr></table>","<table><tr><td>AB</td></tr></table>"],
     ["<ol><li>Open</li><li>Save</li></ol>","<ol reversed><li>Open</li><li>Save</li></ol>"],
@@ -268,6 +269,15 @@ test("a change in topic binding prevents publishing a staged shared edition",asy
   controller.publish((await stage([b],"owner")).id,1);
   const shared=await stage([a],"alias");
   store.db.prepare("DELETE FROM knowledge_product_document_bindings WHERE document_id=?").run(a);
+  assert.throws(()=>controller.publish(shared.id,1),/Shared Product/);
+});
+
+test("losing the owner's original topic invalidates its staged dependent",async t => {
+  const {store,controller,ingest,stage} = fixture(t);
+  const a=ingest("21.1",help(1)), b=ingest("21.3",help(2));
+  controller.publish((await stage([b],"owner")).id,1);
+  const shared=await stage([a],"alias");
+  store.db.prepare("DELETE FROM knowledge_product_document_bindings WHERE document_id=?").run(b);
   assert.throws(()=>controller.publish(shared.id,1),/Shared Product/);
 });
 

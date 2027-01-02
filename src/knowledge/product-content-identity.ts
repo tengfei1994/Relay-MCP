@@ -72,7 +72,7 @@ export function helpContentIdentity(html: string, sourcePath = "") {
       return;
     }
     if (hasClass(node,"i-page-title") && compact(text(node)) === titles[0]) return;
-    if (controls.has(tag)) {
+    if (controls.has(tag) || ["picture","source","map","area","track","canvas"].includes(tag)) {
       // Values, selected options and embedded examples need their complete
       // markup, including Boolean attributes absent from descendant text.
       flush(true);
@@ -92,9 +92,9 @@ export function helpContentIdentity(html: string, sourcePath = "") {
     }
     if (tag === "img") {
       const src = attr(node, "src");
-      if (!/(?:^|\/)template\/packages\//i.test(src)) {
+      if (attr(node,"srcset") || !/(?:^|\/)template\/packages\//i.test(src)) {
         hasImage = true;
-        flush(true); tokens.push(["image",src,attr(node,"alt"),attr(node,"title")]);
+        flush(true); tokens.push(["image",src,attr(node,"alt"),attr(node,"title"),attr(node,"srcset"),attr(node,"sizes"),attr(node,"usemap")]);
       }
       return;
     }

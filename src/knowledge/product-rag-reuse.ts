@@ -40,6 +40,8 @@ const pair = `
     AND w.raw_sha256=o.source_sha256 AND w.product_version=o.version AND w.source_path=o.source_path
     AND w.language=o.language AND w.solution IS o.solution AND w.module IS o.module
     AND w.project_id IS NULL AND w.environment IS NULL AND w.parser_version=owner.parser_version
+    AND w.topic_id IS (SELECT topic_id FROM knowledge_product_document_bindings WHERE document_id=o.document_id)
+    AND (SELECT count(*) FROM knowledge_product_document_bindings WHERE document_id=o.document_id)<=1
     AND w.upstream_verified_at<>'' AND w.upstream_parse_status='completed'`;
 const published = "publication.status='published' AND owner.status='published' AND w.status='published'";
 const staged = "publication.status IN ('created','staged') AND owner.status='staged' AND w.status IN ('staged','published')";

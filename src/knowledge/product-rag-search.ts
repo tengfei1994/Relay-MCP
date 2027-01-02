@@ -78,7 +78,7 @@ export function withPublishedEditions(store: KnowledgeStore, kb: string, rows: R
     present.add(String(a.document_id));
     // publishedRagEditions already rules out a verified direct mapping in
     // this generation or a newer one. Replace historical global indexes.
-    current.set(JSON.stringify([String(a.document_id),null,null]),{ ...owner, local_document_id:a.document_id, rag_alias:true, product_version:a.version,
+    current.set(JSON.stringify([String(a.document_id),null,null]),{ ...owner, local_document_id:a.document_id, rag_alias:true, rag_owner:owner, product_version:a.version,
       title:a.title, raw_sha256:a.source_sha256, source_path:a.source_path, source_locator:a.source_locator,
       topic_id:a.topic_id, legacy:{ localDocumentId:a.document_id, project_name_snapshot:a.product, source_commit:a.source_commit,
         document_type:a.document_type, document_family_id:a.document_family_id, authority:a.authority, diff_review_status:a.diff_review_status } });
@@ -102,8 +102,9 @@ export function engineCandidates(store: KnowledgeStore, rows: Row[], query: stri
     group.push(row);
     // Only an owner already in the same authorized, version-filtered group
     // can supply a citation when its preferred alias cannot prove the span.
-    const owner = row.rag_alias ? owners.get(row.id) : undefined;
-    if (owner && row.versionSources?.some(s => s.documentId === engineLocalId(owner))) {
+    const owner = row.rag_alias ? owners.get(row.id) ?? row.rag_owner as Row | undefined : undefined;
+    if (owner && row.versionSources?.some(s => s.documentId === engineLocalId(owner) &&
+        s.version === owner.product_version && s.sourceSha256 === owner.raw_sha256)) {
       group.push({...owner,...editionInfo(row),fallbackFor:engineLocalId(row)});
     }
     result.set(id,group);
@@ -193,8 +194,8 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
     // A whole-document match does not identify a section. Rank only passages
     // with query evidence in both renderings, even for a one-result request.
     if (createHash("sha256").update(match).digest("hex") === row.normalized_content_sha256) {
-      if (ranges.length===1 && valid.length===1 && (body.trim()===passage ||
-          visibleSpan(body).value.trim()===visibleSpan(passage).value.trim())) return valid;
+      if (ranges.length===valid.length && (body.trim()===passage ||
+          visibleSpan(body).value.trim()===visibleSpan(passage).value.trim())) return ranked(valid);
       return ranked(valid,true);
     }
     const span = visibleSpan(passage).value.trim();

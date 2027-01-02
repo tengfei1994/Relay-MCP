@@ -8,7 +8,7 @@ import { ServerGraphic } from "../components/SetupProgress";
 import { Button, Dialog, StatusPill } from "../components/ui";
 import { readSetup, setupWriter, type SetupTarget } from "../lib/server-setup";
 import { confirmedMachine, connectionFor, currentSshTest, findServers, heartbeatAge, projectsById, serverDetailParams, serverLabeler, serverListParams, type DirectoryServer, type SshTest } from "../lib/server-directory";
-import { ServerInstances } from "./Instances";
+import { ServerInstances, type InstanceEdit } from "./Instances";
 import type { InstanceRecord } from "../lib/instances";
 
 type Actions = {
@@ -19,7 +19,7 @@ type Actions = {
   onRefresh: () => void;
   onSetup: (server: DirectoryServer, start?: SetupTarget) => void;
   onEdit: (server: DirectoryServer) => void;
-  onEditInstance: (instance: InstanceRecord) => void;
+  onEditInstance: (edit: InstanceEdit) => void;
   onDeleteInstance: (instance: InstanceRecord) => void;
   onDelete: (id: number) => void;
   onPushKey: (server: DirectoryServer) => void;
@@ -165,7 +165,7 @@ function ServerDetails({ server, revision, stale, loading, onReload, onRefresh, 
   const machine = confirmedMachine(server);
   const state = connectionFor(server, stale);
   const ready = state.group === "Ready";
-  const test = stale ? undefined : currentSshTest(server, tests[server.id]);
+  const test = currentSshTest(server, tests[server.id]);
   const resume = user && readSetup(user.id, server);
   const dismiss = user && resume && setupWriter(user.id, server);
   const endpoint = (server.sshUser ? server.sshUser + "@" : "") + (server.host ?? "") + ":" + (server.port ?? 22);
@@ -190,8 +190,10 @@ function ServerDetails({ server, revision, stale, loading, onReload, onRefresh, 
           {agent && seen && <span>Last seen <time dateTime={seen} title={new Date(seen).toLocaleString()}>{heartbeatAge(seen)}</time></span>}
         </div>
         {hint && <p className="server-hint">{hint}</p>}
-        {!agent && test?.at && <p className="server-test" role={test.error ? "alert" : "status"}>
-          <time dateTime={test.at}>{new Date(test.at).toLocaleTimeString()}</time> · {test.error || "SSH test passed."}
+        {!agent && test?.at && (!stale || test.error) && <p className="server-test" role={test.error ? "alert" : "status"}>
+          <time dateTime={test.at}>{new Date(test.at).toLocaleTimeString()}</time> ·{" "}
+          {test.requestFailed && server.status !== "failed" && "Could not complete the SSH test. "}
+          {test.error || "SSH test passed."}
         </p>}
         <div className="server-controls">
           <Button size="sm" variant="ghost" loading={loading} onClick={onReload}>

@@ -12,9 +12,14 @@ type EditForm = InstanceRecord & {
   targetFramework: string;
 };
 
+export type InstanceEdit = {
+  instance: InstanceRecord;
+  apply: (updated: InstanceRecord) => void;
+};
+
 export function ServerInstances({ serverId, onLink, onDelete, onEdit, onLoaded }: {
   serverId: number;
-  onEdit: (instance: InstanceRecord) => void;
+  onEdit: (edit: InstanceEdit) => void;
   onLoaded: () => void;
   onLink?: (instance: InstanceRecord) => void;
   onDelete: (instance: InstanceRecord) => void;
@@ -34,6 +39,10 @@ export function ServerInstances({ serverId, onLink, onDelete, onEdit, onLoaded }
       .finally(() => { if (active) { setLoading(false); onLoaded(); } });
     return () => { active = false; };
   }, [serverId, listAttempt, onLoaded]);
+
+  function apply(updated: InstanceRecord) {
+    setInstances(items => items.map(item => item.id === updated.id ? updated : item));
+  }
 
   return (
     <div className="server-instances">
@@ -70,7 +79,7 @@ export function ServerInstances({ serverId, onLink, onDelete, onEdit, onLoaded }
             {instance.warnings?.map((warning, i) => <p className="text-sun" key={i}>{warning}</p>)}
             <div className="server-controls">
               {onLink && <Button size="sm" variant="ghost" onClick={() => onLink(instance)}><Link2 size={15} />Link this instance</Button>}
-              <Button onClick={() => onEdit(instance)} variant="ghost" size="sm"><Pencil size={15} />Edit instance</Button>
+              <Button onClick={() => onEdit({ instance, apply })} variant="ghost" size="sm"><Pencil size={15} />Edit instance</Button>
               <Button onClick={() => onDelete(instance)} variant="ghost" size="sm" className="server-delete"><Trash2 size={15}/>Delete instance</Button>
             </div>
           </details>
@@ -87,17 +96,17 @@ export function ServerInstances({ serverId, onLink, onDelete, onEdit, onLoaded }
 
 // The editor lives on the Servers page so popping the detail entry cannot discard a draft.
 export function InstanceEditor({ editing, onClose, onSaved }: {
-  editing: InstanceRecord;
+  editing: InstanceEdit;
   onClose: () => void;
   onSaved: () => void;
 }) {
   const toast = useToast();
   const [initial] = useState<EditForm>(() => ({
-    ...editing,
-    serviceNames: editing.services?.map((service) => service.name).join("\n") ?? "",
-    buildKind: editing.buildProfile?.kind ?? "unknown",
-    buildPath: editing.buildProfile?.selectedPath ?? "",
-    targetFramework: editing.buildProfile?.targetFramework ?? "",
+    ...editing.instance,
+    serviceNames: editing.instance.services?.map((service) => service.name).join("\n") ?? "",
+    buildKind: editing.instance.buildProfile?.kind ?? "unknown",
+    buildPath: editing.instance.buildProfile?.selectedPath ?? "",
+    targetFramework: editing.instance.buildProfile?.targetFramework ?? "",
   }));
   const [editForm, setEditForm] = useState(initial);
   const [savingEdit, setSavingEdit] = useState(false);
@@ -126,7 +135,10 @@ export function InstanceEditor({ editing, onClose, onSaved }: {
       };
       const result = await api.updateInstance(initial.id, payload);
       const instance = instanceFrom(typeof result === "object" && result !== null && "instance" in result ? result.instance : null);
-      if (!instance) throw new Error("The server returned an invalid instance.");
+      if (!instance || instance.id !== initial.id || instance.serverId !== initial.serverId) {
+        throw new Error("The server returned an invalid instance.");
+      }
+      editing.apply(instance);
       onSaved();
       toast.success("Instance saved.");
     } catch (reason: unknown) {

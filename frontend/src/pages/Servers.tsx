@@ -4,7 +4,7 @@ import { AgentSetupDialog } from "../components/AgentSetupDialog";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { ServerDirectory } from "./ServerDirectory";
-import { InstanceEditor } from "./Instances";
+import { InstanceEditor, type InstanceEdit } from "./Instances";
 import type { InstanceRecord } from "../lib/instances";
 import { serverDetailParams, type DirectoryServer as Server, type SshTest } from "../lib/server-directory";
 import { api } from "../api/client";
@@ -74,7 +74,7 @@ export default function ServersPage() {
   const navigate = useNavigate();
   const requested = params.get("expand") || params.get("serverId");
   const previousSelection = useRef<string | null>(null);
-  const [editingInstance, setEditingInstance] = useState<InstanceRecord | null>(null);
+  const [editingInstance, setEditingInstance] = useState<InstanceEdit | null>(null);
   const [deleteInstance, setDeleteInstance] = useState<InstanceRecord | null>(null);
   const [revision, setRevision] = useState(0);
   const [servers, setServers] = useState<Server[]>([]);
@@ -289,17 +289,20 @@ export default function ServersPage() {
     const setupRef = servers.find(server => server.id === id)?.setupRef;
     setSshTests((tests) => ({ ...tests, [id]: { pending: true, setupRef } }));
     let failure: string | undefined;
+    let requestFailed = false;
     try {
       const result = await api.testServer(id, setupRef);
       if (!result || typeof result !== "object" || !("ok" in result) || result.ok !== true) {
         failure = result && typeof result === "object" && "error" in result && typeof result.error === "string"
           ? result.error : "SSH test failed.";
       }
-    } catch (reason) { failure = messageFrom(reason); }
-    finally {
+    } catch (reason) {
+      failure = messageFrom(reason) || "SSH test request failed.";
+      requestFailed = true;
+    } finally {
       testLocks.current.delete(id);
       setServerAttempt(attempt => attempt + 1);
-      setSshTests((tests) => ({ ...tests, [id]: { pending: false, setupRef, at: new Date().toISOString(), error: failure } }));
+      setSshTests((tests) => ({ ...tests, [id]: { pending: false, setupRef, at: new Date().toISOString(), error: failure, requestFailed } }));
     }
   };
 
@@ -388,14 +391,14 @@ export default function ServersPage() {
       {(!!servers.length || !!requested) && <ServerDirectory
         requested={deferDetails ? null : requested} servers={servers} loading={loadingServers} stale={listError} revision={revision}
         onClose={closeDetails} onSwitch={showDetails} onReload={reload}
-        onEditInstance={instance => setEditingInstance(current => current ?? instance)}
+        onEditInstance={edit => setEditingInstance(current => current ?? edit)}
         onDeleteInstance={setDeleteInstance}
         onRefresh={refresh} onSetup={setup} onEdit={openEdit} onDelete={deleteServer}
         onPushKey={openSetup} onTest={testServer} tests={sshTests}
       />}
 
       {editingInstance && <InstanceEditor editing={editingInstance} onClose={() => setEditingInstance(null)}
-        onSaved={() => { setEditingInstance(null); reload(); }}/>}
+        onSaved={() => { setEditingInstance(null); refresh(); }}/>}
       <ConfirmDialog open={deleteInstance !== null} onClose={() => setDeleteInstance(null)}
         title="Delete instance" description={`Delete LIMS instance '${deleteInstance?.name ?? ""}' from Relay configuration?`}
         confirmLabel="Delete instance" tone="danger" onConfirm={async () => {

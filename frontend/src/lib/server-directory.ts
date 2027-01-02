@@ -24,11 +24,13 @@ export type SshTest = {
   pending: boolean;
   at?: string;
   error?: string;
+  requestFailed?: boolean;
 };
 
 export function currentSshTest(server: DirectoryServer, result?: SshTest) {
   if (!result || server.connectionMode === "agent" || result.setupRef !== server.setupRef) return;
-  if (result.pending) return result;
+  // A failed HTTP request can leave the last verified status unchanged.
+  if (result.pending || result.requestFailed) return result;
   if (result.error ? server.status !== "connected" : server.status === "connected") return result;
 }
 

@@ -109,6 +109,14 @@ export function helpContentIdentity(html: string, sourcePath = "") {
     }
     const block = ["div","p","section","article"].includes(tag);
     const inline = ["a","del","s","strike","ins","sub","sup"].includes(tag);
+    // Treat unknown elements as opaque. Ignoring a horizontal rule, form
+    // boundary or a new vendor widget can silently join neighboring values.
+    if (!block && !structure.has(tag) && !["a","span","b","i","em","strong","u","small","font"].includes(tag)) {
+      flush(true);
+      tokens.push(["element",tag,node.attrs,serialize(node)]);
+      hasText ||= !!compact(text(node));
+      return;
+    }
     if (block) pending += " ";
     if (structure.has(tag)) {
       flush(inline);

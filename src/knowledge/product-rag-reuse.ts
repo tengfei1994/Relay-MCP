@@ -122,7 +122,7 @@ export function findSharedIndex(store: KnowledgeStore, doc: SourceManifestDocume
         (${staged} AND publication.rowid <= (SELECT rowid FROM knowledge_migrations WHERE id=?)
           AND NOT EXISTS (SELECT 1 FROM knowledge_migration_documents retired
             WHERE retired.migration_id=publication.id AND retired.status='withdrawn')))
-    ORDER BY w.status='published' DESC,owner.migration_id=? DESC,w.published_at DESC,w.id,publication.rowid`)
+    ORDER BY (${published}) DESC,owner.migration_id=? DESC,publication.published_at DESC,w.id,publication.rowid`)
     .all(doc.localDocumentId,doc.sourceSha256,doc.bodySha256,doc.productVersion,doc.sourcePath,JSON.stringify(model),migrationId,migrationId) as Row[];
   const owners = new Map<unknown,unknown>();
   for (const row of candidates) {

@@ -48,6 +48,7 @@ test("content proof tolerates template changes but protects parameters, literals
     ["Feature <span hidden>not </span>supported","Feature <span>not </span>supported"],
     ['<span style="text-decoration: line-through">30</span>','<span>30</span>'],
     ["<strike>retired</strike>","retired"],
+    ["<div>Limit 1<hr>0</div>","<div>Limit 10</div>"],
     ['<span style="white-space: pre">A  B</span>','<span style="white-space: pre">A B</span>'],
     ["<table><tr><td>A</td></tr></table><table><tr><td>B</td></tr></table>","<table><tr><td>A</td></tr><tr><td>B</td></tr></table>"],
   ]) assert.notEqual(key(help(1,a)),key(help(2,b)));
@@ -614,6 +615,7 @@ test("the same index in a later batch cannot silently take over an earlier depen
   const a=ingest("21.1",help(1)),b=ingest("21.2",help(2));
   const first=await stage([a],"first");
   controller.publish(first.id,1);
+  store.db.prepare("UPDATE knowledge_migrations SET published_at='2026-03-01' WHERE id=?").run(first.id);
   const shared=await stage([b],"other");
   controller.publish(shared.id,1);
   const later=await stage([a],"duplicate");
@@ -621,6 +623,7 @@ test("the same index in a later batch cannot silently take over an earlier depen
   assert.throws(()=>controller.rollback(first.id,1,"early"),/dependent Product migration/);
   controller.rollback(later.id,1,"duplicate");
   assert.equal(store.db.prepare("SELECT status FROM knowledge_weknora_documents").pluck().get(),"published");
+  assert.equal(store.db.prepare("SELECT published_at FROM knowledge_weknora_documents").pluck().get(),"2026-03-01");
   controller.rollback(shared.id,1,"dependent");
   controller.rollback(first.id,1,"original");
   assert.equal(store.db.prepare("SELECT status FROM knowledge_weknora_documents").pluck().get(),"staged");
@@ -649,4 +652,22 @@ test("regrouping graph neighbors retains other authorized editions only",t=>{
   assert.deepEqual(group(expanded,[ids[0],ids[2]])[0].availableVersions,["21.3","21.1"]);
   store.db.prepare("UPDATE knowledge_product_classifications SET classification='project' WHERE document_id=?").run(ids[1]);
   assert.deepEqual(group(expanded)[0].availableVersions,["21.3","21.1"]);
+});
+
+test("a published mapping wins over a staged duplicate and tied article hits do not guess a chunk",async t=>{
+  const {store,controller,ingest,stage,control,writes}=fixture(t);
+  const text="Calibration limit " + "background ".repeat(250) + " Calibration limit";
+  const a=ingest("21.1",help(1,text)),b=ingest("21.2",help(2,text));
+  await stage([a],"unpublished");
+  const live=await stage([a],"live");
+  controller.publish(live.id,1);
+  const shared=await stage([b],"other");
+  assert.equal(shared.report.reused,1);
+  controller.publish(shared.id,1);
+  assert.equal(store.db.prepare("SELECT owner_migration_id FROM knowledge_product_rag_reuse").pluck().get(),live.id);
+  control.client.getChunk=async chunkId=>({documentId:"remote1",chunkId,content:writes[0],isEnabled:true,indexStatus:"ready"});
+  const [hit]=(await searchPublicProductChunks(store,{query:"Calibration limit",productVersion:"21.2"},control as never)).references;
+  assert.equal(hit.documentId,b);
+  assert.equal(hit.chunkId,undefined);
+  assert.equal(hit.snippet,(await readPublicProduct(store,{documentId:b},control as never)).body);
 });

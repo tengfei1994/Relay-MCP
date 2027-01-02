@@ -394,6 +394,14 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
       if (dependent) throw new Error("Roll back dependent Product migration first: " + dependent);
       this.store.db.prepare(`UPDATE knowledge_weknora_documents SET status='staged',published_at=NULL,updated_at=?
         WHERE status='published' AND id IN (${retiring})`).run(now,id);
+      // A repeated publish refreshes the physical timestamp. Undo that
+      // change too so an older parser cannot outrank a surviving publication.
+      this.store.db.prepare(`UPDATE knowledge_weknora_documents AS w SET updated_at=?,published_at=(
+        SELECT MAX(m.published_at) FROM knowledge_migration_documents d
+        JOIN knowledge_migrations m ON m.id=d.migration_id AND m.status='published'
+        WHERE d.document_id=w.id AND d.status='published' AND d.migration_id<>?)
+        WHERE w.status='published' AND w.id IN (SELECT document_id FROM knowledge_migration_documents
+          WHERE migration_id=? AND status='published' AND document_id IS NOT NULL)`).run(now,id,id);
       this.store.db.prepare("UPDATE knowledge_migration_documents SET status='staged',updated_at=? WHERE migration_id=? AND status='published'").run(now, id);
       // Only the migration that switched routing to WeKnora switches it back.
       const setting = this.store.db.prepare("SELECT value,migration_id FROM knowledge_integration_settings WHERE key=?").get(PRODUCT_PROVIDER_SETTING_KEY) as Record<string, unknown> | undefined;

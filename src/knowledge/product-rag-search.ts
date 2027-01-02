@@ -218,7 +218,7 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
       }).filter(hit=>hit.score>=0).sort((a,b)=>b.score-a.score);
       // Semantic article hits can lack any lexical anchor. A document-only
       // citation reads back the same body without inventing a chunk ordinal.
-      if (kind==="identical" && ranked.length>1 && ranked[0].score===ranked[1].score)
+      if (kind!=="partial" && ranked.length>1 && ranked[0].score===ranked[1].score)
         return [{id:undefined,content:body,ordinal:undefined}];
       return (kind==="partial" ? ranked : ranked.slice(0,1)).map(hit=>hit.chunk);
     }

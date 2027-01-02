@@ -102,7 +102,7 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
   const byExternal = engineCandidates(store,rows,query,!!images);
   const metadata = Object.fromEntries([...byExternal].map(([id,editions]) => [id, sourceMetadata(editions[0])]));
   const shared = [...byExternal.values()].some(group=>group.some(row=>row.rag_alias));
-  const result = await engine(() => control.client.search({ query, knowledgeIds: [...byExternal.keys()], documentMetadata: metadata, limit:shared ? 200 : Math.min(200,limit*3), distinctDocuments: false }));
+  const result = await engine(() => control.client.search({ query, knowledgeIds: [...byExternal.keys()], documentMetadata: metadata, limit:shared ? 200 : limit, distinctDocuments: false }));
   if (result.degraded) throw new Error("Product Knowledge engine is unavailable");
   const collected = [];
   let confirmed = 0;

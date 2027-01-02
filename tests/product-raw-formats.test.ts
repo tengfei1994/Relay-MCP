@@ -183,7 +183,8 @@ test('compiled help indexes extracted pages only and guards rendered revision id
     assert.equal(store.db.prepare('SELECT count(*) FROM knowledge_documents').pluck().get(), 0);
     const folder = join(root, 'topics', 'guide.chm.expanded-1234567890ab');
     mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, 'code.html'), '<h1>Example 1 � Syntax</h1><p>Use List&lt;Sample&gt; where a &lt; b</p>');
+    writeFileSync(join(folder, 'code.html'), Buffer.concat([Buffer.from('<h1>Example 1 '),Buffer.from([0x95]),
+      Buffer.from(' Syntax</h1><p>Use List&lt;Sample&gt; where a &lt; b</p>')]));
     const result = await importKnowledgeProductsAsync(store, { root: join(root, 'topics'), sampleManagerVersion: '21.1' });
     assert.equal(result.imported, 1);
     const row = store.db.prepare('SELECT * FROM knowledge_documents').get() as any;
@@ -206,6 +207,10 @@ test('compiled help indexes extracted pages only and guards rendered revision id
     assert.equal(again.unchanged,1);
     assert.deepEqual(proof(),saved);
     assert.equal(store.db.prepare('SELECT body FROM knowledge_documents WHERE id=?').pluck().get(row.id),historical);
+    writeFileSync(join(folder,'example.html'),'<h1>Unicode example</h1><p>Demonstrate how a replacement character is represented in strings.</p><pre>const replacement = " � ";</pre>');
+    const example=await importKnowledgeProductsAsync(store,{root:dir,sampleManagerVersion:'21.1',idempotencyKey:'literal'});
+    assert.equal(example.imported,1);
+    assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_chunks WHERE instr(content,?)>0").pluck().get('const replacement = " � ";'),1);
   } finally {
     if (prev === undefined) delete process.env.RELAY_CHM_EXTRACTOR; else process.env.RELAY_CHM_EXTRACTOR = prev;
     store.close(); rmSync(root, { recursive:true, force:true });

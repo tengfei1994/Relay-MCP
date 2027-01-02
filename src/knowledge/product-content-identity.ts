@@ -73,9 +73,13 @@ export function helpContentIdentity(html: string, sourcePath = "") {
     const tag = node.tagName;
     if (["script","style","template","noscript"].includes(tag) || hasClass(node,"i-in-this-topic-container")) return;
     if (attr(node,"id") === "i-footer-content") return;
-    if (node.attrs.some(a => ["hidden","inert","aria-hidden","style"].includes(a.name))) {
+    if (node.attrs.some(a => ["hidden","inert","style","title","lang","dir","role","translate","value","label","abbr","datetime"].includes(a.name) ||
+        a.name.startsWith("aria-") || a.name.startsWith("data-"))) {
       flush(true);
-      tokens.push(["visibility",tag,node.attrs,serialize(node)]);
+      if (!madcap) normalizeExampleLinks(node);
+      tokens.push(["attributes",tag,node.attrs,serialize(node)]);
+      hasText ||= !!compact(text(node));
+      hasImage ||= tag==="img";
       return;
     }
     if (hasClass(node,"i-page-title") && compact(text(node)) === titles[0] &&
@@ -96,7 +100,7 @@ export function helpContentIdentity(html: string, sourcePath = "") {
       // Text alone erases <br>, block boundaries and nested markup in examples.
       const nested = node.childNodes.some(child => "tagName" in child);
       if (nested && !madcap) normalizeExampleLinks(node);
-      tokens.push(nested ? [tag, literal, serialize(node)] : [tag, literal]);
+      tokens.push([tag,literal,node.attrs,nested ? serialize(node) : null]);
       hasText ||= !!literal.trim();
       return;
     }

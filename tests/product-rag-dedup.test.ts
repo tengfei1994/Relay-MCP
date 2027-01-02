@@ -37,6 +37,9 @@ test("content proof tolerates template changes but protects parameters, literals
   assert.notEqual(key(help(1,parameter(2939))),key(help(2,parameter(2952).replace("chartType","seriesName"))));
   for (const [a,b] of [
     ["21.1","21.3"],["yes","no"],["<pre>if (a)  b()</pre>","<pre>if (a) b()</pre>"],
+    ['<span title="30 seconds">Timeout</span>','<span title="60 seconds">Timeout</span>'],
+    ['<pre class="language-sql">DELETE</pre>','<pre class="language-js">DELETE</pre>'],
+    ['<code lang="en">yes</code>','<code lang="de">yes</code>'],
     ["<code>SELECT<br>1</code>","<code>SELECT1</code>"],
     ["<code>git</code> <code>status</code>","<code>git</code><code>status</code>"],
     ["Run <code>git</code> status","Run<code>git</code>status"],
@@ -493,6 +496,7 @@ test("a failed reuse check is checkpointed before the failure hook and can retry
   assert.equal(failed.mappingCounts.failed,1);
   assert.equal(failures,1);
   ingestor.modelForReuse=model;
+  await assert.rejects(controller.createFromLocal(input,ingestor,undefined,{reuseOnly:true}),new RegExp("Unresolved reuse-only checkpoint for "+alias));
   const retried=await controller.createFromLocal({...input,retry:true},ingestor,undefined,{reuseOnly:true});
   assert.equal(retried.report.reused,1);
   assert.equal(writes.length,1);
@@ -732,6 +736,8 @@ test("rolling back an unpublished owner retires staged proofs and permits a new 
   const first=await stage([a],"original"), shared=await stage([b],"staged");
   controller.rollback(first.id,1,"cancel");
   assert.equal(controller.get(shared.id)?.mappingCounts.withdrawn,1);
+  await assert.rejects(controller.createFromLocal({actorId:1,localDocumentIds:[b],parserVersion:"v1",idempotencyKey:"staged",retry:true},
+    new WeKnoraIngestor(store,{async upsertDocument(){throw Error("unexpected upload");}}),undefined,{reuseOnly:true}),/Unresolved reuse-only/);
   assert.equal(store.db.prepare("SELECT withdrawal_reason FROM knowledge_migration_documents WHERE migration_id=?").pluck().get(shared.id),"shared_owner_rolled_back");
   assert.throws(()=>controller.publish(shared.id,1),/withdrawn/);
   controller.publish((await stage([b],"replacement")).id,1);
@@ -790,6 +796,18 @@ test("a current direct edition can supply evidence when the former owner is now 
   assert.deepEqual([hit.documentId,hit.chunkId],[c,"c2"]);
   assert.equal((await searchProductBackend(store,{...input,userId:1},control as never))[0].id,c);
   assert.deepEqual((await searchPublicProductChunks(store,{...input,productVersion:"21.3"},control as never)).references,[]);
+});
+
+test("direct-only chunk searches keep the requested upstream limit",async t=>{
+  const {store,controller,ingest,stage,control}=fixture(t);
+  const a=ingest("21.1",help(1));
+  controller.publish((await stage([a],"direct")).id,1);
+  const search=control.client.search;
+  control.client.search=async input=>{
+    assert.equal((input as {limit?:number}).limit,1);
+    return search(input);
+  };
+  assert.equal((await searchPublicProductChunks(store,{query:"Calibration",limit:1},control as never)).references[0].documentId,a);
 });
 
 test("shared editions do not crowd out distinct matching documents",async t=>{

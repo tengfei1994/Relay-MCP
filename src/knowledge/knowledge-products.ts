@@ -468,7 +468,7 @@ export async function backfillProductContent(store:KnowledgeStore, rootPath:stri
       // Some html-3 originals predate separator cleanup. Prove the stored
       // extraction exactly and preserve its existing chunks and receipts.
       if (html && doc.parser_version === HTML_PARSER_VERSION && /\.chm\.expanded-[a-f0-9]{12}[\\/]/i.test(path) &&
-          !verify.get(doc.id,sourceSha,body,doc.title)) body = cleanChmText(body);
+          !verify.get(doc.id,sourceSha,body,doc.title)) body = cleanChmText(body,raw);
       // html-2 inferred the title from the first heading, meta or basename.
       // Use the same title derivation as the original import for each parser.
       const title = infer(sourcePath,body,undefined,undefined,undefined,html,parsed).title;
@@ -604,7 +604,7 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       let historicalChm: string | undefined;
       if (htmlParsed && /\.chm\.expanded-[a-f0-9]{12}[\\/]/i.test(path)) {
         const original = htmlParsed.text;
-        htmlParsed.text = cleanChmText(htmlParsed.text);
+        htmlParsed.text = cleanChmText(htmlParsed.text,raw);
         if (original !== htmlParsed.text) historicalChm = original;
         const issue = productTextIssue(htmlParsed.text);
         if (issue) throw new Error("Invalid CHM topic: " + issue);

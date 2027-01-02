@@ -10,8 +10,11 @@ export function productTextIssue(body: string): string | undefined {
   return undefined;
 }
 
-/** Some compiled help has an undecodable separator between words. Keep the
- * gap, without guessing at missing code or changing the original source. */
-export function cleanChmText(body: string): string {
+/** Only remove a broken separator from undecodable prose. Preserve valid
+ * UTF-8 literals and leave code-bearing pages untouched when in doubt. */
+export function cleanChmText(body: string, raw: Buffer): string {
+  if (!body.includes("\ufffd") || raw.includes("\ufffd") ||
+      /<\s*(?:pre|code|kbd|samp|textarea)\b|codeSnippetBody|&#(?:65533|xfffd);/i.test(raw.toString("utf8")) ||
+      /[\x60]|^ {0,3}~~~|^(?: {4}|\t)/m.test(body)) return body;
   return body.replace(/(?<=[ \t])\ufffd(?=[ \t])/g, "");
 }

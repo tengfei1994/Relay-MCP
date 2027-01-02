@@ -111,7 +111,12 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
     };
     if (options.reuseOnly && existing) {
       const prior = parse(existing.source_manifest_json);
-      if (Array.isArray(prior.documents)) checkExactBatch(prior.documents as SourceManifestDocument[]);
+      if (!Array.isArray(prior.documents)) throw new Error("Reuse-only reconciliation requires a source manifest");
+      checkExactBatch(prior.documents as SourceManifestDocument[]);
+      const unresolved=this.store.db.prepare("SELECT local_document_id FROM knowledge_migration_documents WHERE migration_id=? AND (status='withdrawn' OR (status='failed' AND ?=0)) LIMIT 1")
+        .pluck().get(existing.id,Number(!!input.retry));
+      if (unresolved) throw new Error("Unresolved reuse-only checkpoint for " + unresolved);
+      if (existing.status==="rolled_back") throw new Error("Cannot reconcile a rolled-back migration");
     }
     if (existing && ["published", "rolled_back"].includes(String(existing.status))) return fromRow(existing, this.store);
 
@@ -190,7 +195,11 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
       const prior = mapped.get(document.localDocumentId);
       // Already mapped documents are never re-staged; failed ones wait for an
       // explicit retry so a re-run cannot hammer a failing upstream.
-      if (!eligible(document)) continue;
+      if (!eligible(document)) {
+        if (options.reuseOnly && (prior?.status==="failed" || prior?.status==="withdrawn"))
+          throw new Error("Unresolved reuse-only checkpoint for " + document.localDocumentId);
+        continue;
+      }
       if (attempted >= (options.maxDocumentsPerPass ?? Infinity)) return yieldPass("max_documents");
       if (this.clock().getTime() - startedAt >= (options.maxDurationMs ?? Infinity)) return yieldPass("max_duration");
       const deferral = await options.beforeDocument?.(document);

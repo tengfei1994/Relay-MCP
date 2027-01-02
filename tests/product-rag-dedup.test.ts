@@ -792,7 +792,7 @@ test("shared editions do not crowd out distinct matching documents",async t=>{
 
 test("whole hits compare the alias's indexed Markdown while reading the untouched source",async t=>{
   const {root,store,controller,stage,control,writes}=fixture(t);
-  const markdown="Calibration limit\n\n<!-- internal comment -->\n\nCheck the field.";
+  const markdown="<!-- internal comment Calibration limit -->\n\nCheck the field. " + "step ".repeat(500) + "Calibration limit";
   function source(version:string) {
     const dir=join(root,version);
     mkdirSync(dir);
@@ -810,6 +810,8 @@ test("whole hits compare the alias's indexed Markdown while reading the untouche
   const [ref]=(await searchPublicProductChunks(store,{query:"adjust threshold",productVersion:"21.2"},control as never)).references;
   assert.equal(ref.documentId,alias);
   assert.match(String(ref.snippet),/internal comment/);
+  const [visible]=(await searchPublicProductChunks(store,{query:"Calibration limit",productVersion:"21.2"},control as never)).references;
+  assert.equal(visible.chunkId,undefined);
   const readDocument=async()=>({documentId:"remote1",parseStatus:"completed",content:writes[0],
     chunks:[{chunkId:"c1",documentId:"remote1",content:writes[0],isEnabled:true,seq:0}]});
   const diff=await diffProductBackend(store,{userId:1,leftId:owner,rightId:alias},{...control,client:{...control.client,readDocument}} as never);
@@ -844,4 +846,19 @@ test("a delayed lookup failure cannot overwrite a concurrent shared proof",async
   assert.equal(finished.report.reused,1);
   assert.equal(finished.report.failed,0);
   controller.publish(success.id,1);
+});
+
+test("a provisional result skips unrelated reads but can still be replaced by its preferred edition",async t=>{
+  const {store,controller,ingest,stage,control}=fixture(t);
+  const a=ingest("21.1",help(1)), b=ingest("21.3",help(2)), other=ingest("22.1",help(3,"Calibration other"));
+  for(const [id,key] of [[a,"owner"],[b,"shared"],[other,"unrelated"]]) controller.publish((await stage([id],key)).id,1);
+  store.db.prepare("UPDATE knowledge_weknora_documents SET external_chunk_ids_json=? WHERE external_document_id='remote1'").run('["c1","c3"]');
+  control.client.search=async()=>({retrievalRunId:"run",references:["c1","c2","c3"].map(chunkId=>
+    ({provider:"weknora" as const,documentId:chunkId==="c2"?"remote2":"remote1",chunkId,snippet:"Calibration limit",retrievalRunId:"run"}))});
+  control.client.getChunk=async chunkId=>{
+    assert.notEqual(chunkId,"c2");
+    return {documentId:"remote1",chunkId,content:chunkId==="c1"?"Unmatched menu":"Calibration limit",isEnabled:true,indexStatus:"ready"};
+  };
+  const [ref]=(await searchPublicProductChunks(store,{query:"Calibration",limit:1},control as never)).references;
+  assert.equal(ref.documentId,b);
 });

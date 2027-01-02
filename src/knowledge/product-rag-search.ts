@@ -219,6 +219,7 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
     if (!source || !passage) return [];
     const {body,ranges,valid} = source;
     const start = body.indexOf(passage);
+    const article = (): LocalEvidence[] => [{id:undefined,content:body.slice(0,2000),ordinal:undefined}];
     function ranked(chunks:LocalChunk[],kind:"partial"|"identical"|"different",from=0,to=body.length): LocalEvidence[] {
       if (kind==="partial" && chunks.length<=remaining) return chunks;
       const original = visibleSpan(match).value.toLowerCase();
@@ -241,8 +242,7 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
       }).filter(hit=>hit.score>=0).sort((a,b)=>b.score-a.score);
       // A document-only hit carries a bounded preview. The full original is
       // available through a read without a chunk ID.
-      if (kind!=="partial" && ranked.length>1 && ranked[0].score===ranked[1].score)
-        return [{id:undefined,content:body.slice(0,2000),ordinal:undefined}];
+      if (kind!=="partial" && ranked.length>1 && ranked[0].score===ranked[1].score) return article();
       return (kind==="partial" ? ranked : ranked.slice(0,1)).map(hit=>hit.chunk);
     }
     function intersect(start:number,end:number) {
@@ -259,13 +259,18 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
       // Use the published edition's own parser contract. A generic Markdown
       // index can omit comments that remain present in the local original.
       const indexed = isRenderedProductParser(String(row.alias_parser)) ? body : normalizeProductMarkup(body);
+      // A comment or other omitted markup can contain the only occurrence
+      // of the query in a local chunk. Without a verified offset map, cite
+      // the article instead of scoring chunks that differ from the index.
+      if (valid.length>1 && indexed.trim()!==body.trim())
+        return indexed===match || body.trim()===passage ? article() : [];
       const identical = indexed===match || body.trim()===passage || visibleSpan(body).value.trim()===visibleSpan(passage).value.trim();
       return ranked(valid,identical ? "identical" : "different");
     }
     if (start>=0) return start===body.lastIndexOf(passage) ? intersect(start,start+passage.length) : [];
     // A partial engine span can begin inside code, without its opening
     // delimiter. Do not erase apparent HTML and match unrelated prose.
-    if (/<\/?[a-z][^<>]*>/i.test(passage)) return [];
+    if (/<\/?(?:a|span|pre|code|b|i|em|strong|div|p|tr|td|th|table|tbody|thead|br)(?:\s[^<>]*)?\/?>/i.test(passage)) return [];
     const span = visibleSpan(passage).value.trim();
     if (span.length < 8) return [];
     const rendered = visibleSpan(body);

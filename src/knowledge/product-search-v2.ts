@@ -6,7 +6,7 @@ import { WeKnoraError, type WeKnoraChunk, type WeKnoraClient, type WeKnoraRefere
 import { productImageLookup, type ImageSelection } from "./product-images.js";
 import { publicSourceLocation } from "./source-display.js";
 import { imageSignatures, uniqueSearchImages } from "./product-image-similarity.js";
-import { comparePublications, editionEvidence, editionInfo, engineCandidates, engineLocalId, withPublishedEditions } from "./product-rag-search.js";
+import { comparePublications, editionEvidence, editionInfo, engineCandidates, engineLocalId, sharedChunkReader, withPublishedEditions } from "./product-rag-search.js";
 import { publishedRagEditions, readyIndex, republishedCitation } from "./product-rag-reuse.js";
 import { localChunkRanges } from "./product-chunks.js";
 
@@ -111,12 +111,14 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
   const provisionalRank = new Map<string,number>();
   const seen = new Set<string>();
   const evidence = editionEvidence(store,query);
-  for (const ref of result.references) {
+  const readShared=sharedChunkReader(result.references,id=>control.client.getChunk(id));
+  for (const [index,ref] of result.references.entries()) {
     if (confirmed >= limit && !pending.size) break;
     const editions = byExternal.get(ref.documentId);
     if (confirmed+pending.size >= limit && !editions?.some(row=>pending.has(engineLocalId(row)))) continue;
     if (!editions || !ref.chunkId || !chunks(editions[0]).includes(ref.chunkId)) throw new Error("Product Knowledge returned an unverified chunk");
-    const chunk = await engine(() => control.client.getChunk(ref.chunkId!));
+    const chunk = await engine(() => editions.some(row=>row.rag_alias)
+      ? readShared(index,chunks(editions[0])) : control.client.getChunk(ref.chunkId!));
     if (chunk.chunkId !== ref.chunkId || chunk.documentId !== ref.documentId || chunk.isEnabled === false || (chunk.indexStatus && chunk.indexStatus !== "ready")) throw new Error("Product Knowledge returned an invalid chunk");
     for (const {row,local} of evidence(editions,chunk.content,limit-confirmed)) {
       const documentId = engineLocalId(row);

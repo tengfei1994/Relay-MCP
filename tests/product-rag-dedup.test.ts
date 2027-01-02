@@ -324,6 +324,20 @@ test("a common word cannot ground a different rendering's missing procedure",asy
   const query="Calibration dilution procedure";
   assert.deepEqual((await searchPublicProductChunks(store,{productVersion:"21.3",query},control as never)).references,[]);
   assert.equal((await searchPublicProductChunks(store,{query},control as never)).references[0].documentId,owner);
+  const [semantic]=(await searchPublicProductChunks(store,{productVersion:"21.3",query:"adjust threshold"},control as never)).references;
+  assert.equal(semantic.documentId,alias);
+  assert.equal(semantic.chunkId,undefined);
+});
+
+test("a stale rendered extraction cannot become a reuse checkpoint",async t=>{
+  const {store,controller,ingest,ingestor}=fixture(t);
+  const a=ingest("21.1",help(1)),b=ingest("21.3",help(2));
+  const run=(id:string,reuseOnly=false)=>controller.createFromLocal({actorId:1,localDocumentIds:[id],idempotencyKey:id,
+    parserVersion:RENDERED_PRODUCT_PARSER},ingestor,undefined,{reuseOnly});
+  controller.publish((await run(a)).id,1);
+  store.db.prepare("UPDATE knowledge_product_documents SET normalized_content_sha256=? WHERE id=?").run("f".repeat(64),a);
+  await assert.rejects(run(b,true),/No verified shared index/);
+  assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_product_rag_reuse").pluck().get(),0);
 });
 
 test("an earlier open migration never depends on a newer unpublished owner",async t => {
@@ -868,6 +882,19 @@ test("shared editions do not crowd out distinct matching documents",async t=>{
   const [citation]=(await searchPublicProductChunks(store,{query:"Calibration",productVersion:"21.3",limit:1},control as never)).references;
   assert.equal(citation.documentId,b);
   assert.equal(reads,4);
+  let active=0,peak=0;
+  reads=0;
+  control.client.getChunk=async chunkId=>{
+    reads++;
+    peak=Math.max(peak,++active);
+    await new Promise(resolve=>setImmediate(resolve));
+    active--;
+    return {documentId:"remote1",chunkId,content:chunkId==="first11"?"Calibration limit":"irrelevant navigation",isEnabled:true,indexStatus:"ready"};
+  };
+  const [preferred]=await searchPublicProductChunks(store,{query:"Calibration",limit:1},control as never).then(r=>r.references);
+  assert.equal(preferred.documentId,b);
+  assert.equal(peak,4);
+  assert.equal(reads,12);
 });
 
 test("whole hits compare the alias's indexed Markdown while reading the untouched source",async t=>{

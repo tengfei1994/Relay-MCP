@@ -9,7 +9,7 @@ import { WeKnoraError, type WeKnoraClient, type WeKnoraReferenceMetadata, type K
 import { loadProductDocumentDomainObject, productDocumentEngineView, productDocumentPublicView, type ProductDocumentEngineState } from "./product-document.js";
 
 import { routeProductSearchIntent } from "./search-intent.js";
-import { comparePublications, distinctProductEditions, editionEvidence, editionInfo, engineCandidates, engineLocalId, withPublishedEditions } from "./product-rag-search.js";
+import { comparePublications, distinctProductEditions, editionEvidence, editionInfo, engineCandidates, engineLocalId, sharedChunkReader, withPublishedEditions } from "./product-rag-search.js";
 import { liveProductSources, publishedRagEditions, readyIndex } from "./product-rag-reuse.js";
 import { compareDocumentImages, type ImageChange } from "./product-image-diff.js";
 import { queryAndAugmentProductCandidates, type ProductGraphCandidate } from "./product-graph-augment.js";
@@ -262,7 +262,8 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
   const documents = new Map<string,Awaited<ReturnType<typeof control.client.readDocument>>>();
   // Only a grounded hit occupies a result slot. A provisional owner keeps
   // its slot open for later passages from the preferred edition.
-  for (const ref of result.references) {
+  const readShared=sharedChunkReader(result.references,id=>control.client.getChunk!(id));
+  for (const [index,ref] of result.references.entries()) {
     if (resolved.size>=limit) break;
     const original = byExternalId.get(ref.documentId);
     if (!original) throw new WeKnoraError("invalid_response", "Product Knowledge returned a reference outside the authorized scope");
@@ -280,7 +281,7 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
     let passage=ref.snippet ?? "";
     if (wanted.some(r=>r.rag_alias)) {
       const chunk = await engine(async () => {
-        if (control.client.getChunk) return control.client.getChunk(chunkId);
+        if (control.client.getChunk) return readShared(index,chunkIds(original[0]));
         let doc=documents.get(ref.documentId);
         if (!doc) {
           doc=await control.client.readDocument(ref.documentId,{expectedNormalizedSha256:String(original[0].normalized_content_sha256)});

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { KnowledgeStore } from "./store.js";
 import type { SourceManifestDocument } from "./migration-control.js";
-import { isVerifiedWeKnoraDocument, productIndexText, weKnoraDocumentFromRow, type WeKnoraModelProvenance } from "./weknora-ingest.js";
+import { isVerifiedWeKnoraDocument, productIndexText, weKnoraDocumentFromRow, WeKnoraIngestError, type WeKnoraModelProvenance } from "./weknora-ingest.js";
 import { isRenderedProductParser } from "./weknora-markdown.js";
 
 type Row = Record<string, unknown>;
@@ -138,6 +138,14 @@ export function findSharedIndex(store: KnowledgeStore, doc: SourceManifestDocume
     const record = weKnoraDocumentFromRow(row);
     if (!isVerifiedWeKnoraDocument(record)) continue;
     if (!compatibleParser(parser,record.parserVersion,row.owner_sha,record.normalizedContentSha256)) continue;
+    const original=store.db.prepare("SELECT body FROM knowledge_documents WHERE id=?").pluck().get(row.owner_id);
+    if (typeof original!=="string" || hash(original)!==row.owner_sha) continue;
+    try {
+      if (hash(productIndexText(store,String(row.owner_id),original,record))!==record.normalizedContentSha256) continue;
+    } catch (error) {
+      if (error instanceof WeKnoraIngestError) continue;
+      throw error;
+    }
     productIndexText(store,doc.localDocumentId,doc.body,{...doc,parserVersion:parser,rawSha256:doc.sourceSha256});
     return { ownerId: String(row.owner_id), ownerMigrationId:String(row.owner_migration_id), engineId: record.id, externalId: record.externalDocumentId,
       contentKey: String(row.content_key), model: JSON.stringify(model), indexSha: record.normalizedContentSha256 };

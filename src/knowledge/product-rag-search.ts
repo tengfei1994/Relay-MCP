@@ -4,6 +4,7 @@ import { localChunkRanges } from "./product-chunks.js";
 import { liveProductSources, publishedRagEditions } from "./product-rag-reuse.js";
 import { routeProductSearchIntent } from "./search-intent.js";
 import { isRenderedProductParser, normalizeProductMarkup } from "./weknora-markdown.js";
+import type { KnowledgeReference, WeKnoraChunk } from "./weknora.js";
 
 type Row = Record<string,unknown>;
 export type EditionInfo = {
@@ -164,6 +165,33 @@ export function editionInfo(row: EditionInfo) {
   return row.versionSources ? { availableVersions:row.availableVersions,versionSources:row.versionSources } : {};
 }
 
+/** Read the first match on demand. For repeated hits in the same shared
+ * manual, fetch small batches of verified IDs and consume in engine order.
+ * Never speculate across documents or surface errors from unused hits. */
+export function sharedChunkReader(refs:KnowledgeReference[],read:(id:string)=>Promise<WeKnoraChunk>) {
+  let batch=new Map<number,PromiseSettledResult<WeKnoraChunk>>();
+  let previous:string|undefined;
+  return async (index:number,allowed:string[])=>{
+    if (!batch.has(index)) {
+      const documentId=refs[index].documentId;
+      const ids:string[]=[];
+      const end=previous===documentId ? Math.min(refs.length,index+4-index%4) : index+1;
+      for (let i=index;i<end;i++) {
+        const ref=refs[i];
+        if (ref.documentId!==documentId || !ref.chunkId || !allowed.includes(ref.chunkId)) break;
+        ids.push(ref.chunkId);
+      }
+      if (!ids.length) throw new Error("Unverified shared Product chunk");
+      previous=documentId;
+      const loaded=await Promise.allSettled(ids.map(async id=>read(id)));
+      batch=new Map(loaded.map((entry,i)=>[index+i,entry]));
+    }
+    const result=batch.get(index)!;
+    if (result.status==="rejected") throw result.reason;
+    return result.value;
+  };
+}
+
 // The remote chunk proves the match, not the position in another edition.
 // Return a real chunk from the requested original, including its own ordinal.
 type LocalChunk = { id:string;content:string;ordinal:number };
@@ -248,6 +276,9 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
       if (kind==="partial" && chunks.length<=remaining) return chunks;
       const original = visibleSpan(match).value.toLowerCase();
       const shared = terms.filter(term => original.includes(term));
+      // A complete semantic hit with no lexical anchor proves the article
+      // only. A conflicting anchor missing from the target still fails below.
+      if (kind==="different" && !shared.length) return article();
       const ranked = chunks.map(chunk => {
         const range=ranges[chunk.ordinal];
         const value = visibleSpan(body.slice(Math.max(range.start,from),Math.min(range.end,to))).value.toLowerCase();

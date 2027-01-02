@@ -144,15 +144,21 @@ export function projectsById(links: ServerLinkSummary[]) {
 export function findServers(servers: DirectoryServer[], query: string, label = serverLabeler(servers)) {
   const text = displayText(query).toLowerCase();
   if (!text) return servers;
-  const matches = (value?: string | null) => value && displayText(value).toLowerCase().includes(text);
   const endsWithId = /#\d+$/.test(text);
+  // Use the same numeric boundary in display labels, literal names and linked project metadata.
+  function matches(value?: string | null) {
+    if (!value) return false;
+    const field = displayText(value).toLowerCase();
+    if (!endsWithId) return field.includes(text);
+    for (let i = field.indexOf(text); i !== -1; i = field.indexOf(text, i + 1)) {
+      if (!/\d/.test(field.charAt(i + text.length))) return true;
+    }
+    return false;
+  }
   return servers.filter(server => {
     const endpoint = server.connectionMode === "agent"
       ? matches(confirmedMachine(server)) || matches(server.agentId) : matches(server.host);
-    const title = label(server).toLowerCase();
-    // A pasted label ending in #1 should not also match the generated suffix #18.
-    const byLabel = endsWithId ? title.endsWith(text) : title.includes(text);
-    return byLabel || matches(server.name) || text === "#" + server.id || endpoint ||
+    return matches(label(server)) || text === "#" + server.id || endpoint ||
       server.links.some(link => [link.projectName, link.environment, link.instanceName].some(matches));
   });
 }

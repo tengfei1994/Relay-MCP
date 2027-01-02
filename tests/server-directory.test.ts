@@ -125,6 +125,20 @@ test("duplicate names remain distinguishable even when only one matches the acti
   assert.deepEqual(findServers(servers, label(other)), [other]);
 });
 
+test("pasted labels and short IDs cannot match a longer number in a literal name or project", () => {
+  const duplicate = { ...host, id: 10 };
+  const literal = { ...host, id: 3, name: "Lab · #18" };
+  const project = { ...host, id: 4, name: "QA", links: [{ ...host.links[0], projectName: "Lab · #19" }] };
+  const servers = [host, duplicate, literal, project];
+  const label = serverLabeler(servers);
+  assert.deepEqual(findServers(servers, label(host)), [host]);
+  assert.deepEqual(findServers(servers, "#1"), [host]);
+  assert.deepEqual(findServers(servers, label(literal)), [literal]);
+  assert.deepEqual(findServers(servers, "#19"), [project]);
+  const repeated = { ...literal, name: "Lab · #18 and Lab · #1 backup" };
+  assert.deepEqual(findServers([repeated], "Lab · #1"), [repeated]);
+});
+
 test("generated labels cannot collide with literal server names containing ID suffixes", () => {
   const duplicates = [host, { ...host, id: 2 }];
   const literal = [{ ...host, id: 3, name: "Lab · #1" }, { ...host, id: 4, name: "“Lab” · #1" }];

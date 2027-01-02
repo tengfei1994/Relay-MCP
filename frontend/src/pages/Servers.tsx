@@ -1,36 +1,16 @@
 import { useState, useEffect, useRef } from "react";
-import { ChevronDown, Folder, Link2, ScanLine, Plus, RefreshCw, Server as ServerIcon, CheckCircle, XCircle, Clock, Trash2, Key, Pencil } from "lucide-react";
+import { Plus, RefreshCw, Server as ServerIcon } from "lucide-react";
 import { AgentSetupDialog } from "../components/AgentSetupDialog";
-import { Link, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { useProjectScope } from "../context/ProjectScope";
-import { api, type ServerLinkSummary } from "../api/client";
-import { readSetup, recordScanReview, saveSetup, setupEntry, setupWriter, type SetupTarget } from "../lib/server-setup";
+import { ServerDirectory } from "./ServerDirectory";
+import { serverDetailParams, type DirectoryServer as Server, type SshTest } from "../lib/server-directory";
+import { api } from "../api/client";
+import { recordScanReview, saveSetup, setupEntry, setupWriter, type SetupTarget } from "../lib/server-setup";
 import "./servers.css";
-import { ServerInstances } from "./Instances";
-import { Button, ConfirmDialog, CopyButton, Dialog, Field, Input, PageHeader, Select, Skeleton, StatusPill, useToast } from "../components/ui";
+import { Button, ConfirmDialog, CopyButton, Dialog, Field, Input, PageHeader, Select, Skeleton, useToast } from "../components/ui";
 import { AppPageFrame } from "../components/shell/AppPageFrame";
 
-type ServerStatus = "connected" | "failed" | "pending" | string;
-type Server = {
-  userId: number;
-  setupRef?: string;
-  instanceCount: number;
-  links: ServerLinkSummary[];
-  id: number;
-  name: string;
-  host?: string;
-  port?: number;
-  sshUser?: string;
-  os?: "linux" | "windows" | string;
-  connectionMode?: "ssh" | "agent" | string;
-  agentId?: string;
-  heartbeat?: string;
-  setupState?: string;
-  machine?: string;
-  lastSeenAt?: string;
-  status: ServerStatus;
-};
 type ServerFormKey = "name" | "host" | "port" | "sshUser" | "os" | "password" | "connectionMode" | "agentId";
 type EditFormKey = Exclude<ServerFormKey, "password">;
 type ServerForm = Record<ServerFormKey, string>;
@@ -63,7 +43,6 @@ function serverFrom(value: unknown): Server | null {
     os: optionalString(record.os),
     connectionMode: optionalString(record.connectionMode),
     agentId: optionalString(record.agentId),
-    heartbeat: optionalString(record.heartbeat),
     setupState: optionalString(record.setupState),
     machine: optionalString(record.machine),
     lastSeenAt: optionalString(record.lastSeenAt),
@@ -82,29 +61,16 @@ function addedServerFrom(value: unknown): { server: Server; publicKey: string } 
   return { server, publicKey: "publicKey" in value && typeof value.publicKey === "string" ? value.publicKey : "" };
 }
 
-const STATUS_ICON: Record<string, JSX.Element> = {
-  connected: <CheckCircle size={13} className="text-mint" />,
-  failed: <XCircle size={13} className="text-coral" />,
-  pending: <Clock size={13} className="text-sun" />,
-};
-
-function heartbeatAge(value: string) {
-  const seconds = Math.max(0, Math.round((Date.now() - Date.parse(value)) / 1000));
-  if (!Number.isFinite(seconds)) return "Unknown heartbeat time";
-  if (seconds < 60) return seconds + " s ago";
-  if (seconds < 3600) return Math.floor(seconds / 60) + " min ago";
-  if (seconds < 86400) return Math.floor(seconds / 3600) + " h ago";
-  return Math.floor(seconds / 86400) + " d ago";
-}
-
 const emptyNewServer: ServerForm = { name: "", host: "", port: "22", sshUser: "root", os: "linux", password: "", connectionMode: "ssh", agentId: "" };
 const emptyEditForm: EditForm = { name: "", host: "", port: "22", sshUser: "", os: "linux", connectionMode: "ssh", agentId: "" };
 
 export default function ServersPage() {
   const toast = useToast();
   const { user } = useAuth();
-  const scope = useProjectScope();
   const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const requested = params.get("expand") || params.get("serverId");
   const [revision, setRevision] = useState(0);
   const [servers, setServers] = useState<Server[]>([]);
   const [confirm, setConfirm] = useState<ConfirmState>(null);
@@ -199,7 +165,8 @@ export default function ServersPage() {
       });
       const added = addedServerFrom(r);
       if (!added) throw new Error("The server returned an invalid server.");
-      setServers((s) => [...s, added.server]);
+      setServers((s) => [...s.filter(item => item.id !== added.server.id), added.server]);
+      refresh();
       setShowAdd(false);
       toast.success("Server added");
       const pwd = newServer.password.trim();
@@ -269,7 +236,7 @@ export default function ServersPage() {
       });
       const server = serverFrom(typeof r === "object" && r !== null && "server" in r ? r.server : null);
       if (!server) throw new Error("The server returned an invalid server.");
-      setServers((s) => s.map((sv) => (sv.id === serverId ? server : sv)));
+      setServers((s) => s.map(sv => sv.id === serverId ? { ...server, links: sv.links, instanceCount: sv.instanceCount } : sv));
       setServerAttempt((attempt) => attempt + 1);
       setEditServer(null);
       if (r.publicKey) setAddedKey({ id: serverId, key: r.publicKey });
@@ -282,14 +249,15 @@ export default function ServersPage() {
   };
 
   const testLocks = useRef(new Set<number>());
-  const [sshTests, setSshTests] = useState<Record<number, { pending: boolean; at?: string; error?: string }>>({});
+  const [sshTests, setSshTests] = useState<Record<number, SshTest>>({});
   const testServer = async (id: number) => {
     if (testLocks.current.has(id)) return;
     testLocks.current.add(id);
-    setSshTests((tests) => ({ ...tests, [id]: { pending: true } }));
+    const setupRef = servers.find(server => server.id === id)?.setupRef;
+    setSshTests((tests) => ({ ...tests, [id]: { pending: true, setupRef } }));
     let failure: string | undefined;
     try {
-      const result = await api.testServer(id, servers.find(server => server.id === id)?.setupRef);
+      const result = await api.testServer(id, setupRef);
       if (!result || typeof result !== "object" || !("ok" in result) || result.ok !== true) {
         failure = result && typeof result === "object" && "error" in result && typeof result.error === "string"
           ? result.error : "SSH test failed.";
@@ -298,11 +266,11 @@ export default function ServersPage() {
     finally {
       testLocks.current.delete(id);
       setServerAttempt(attempt => attempt + 1);
-      setSshTests((tests) => ({ ...tests, [id]: { pending: false, at: new Date().toISOString(), error: failure } }));
+      setSshTests((tests) => ({ ...tests, [id]: { pending: false, setupRef, at: new Date().toISOString(), error: failure } }));
     }
   };
 
-  const deleteServer = async (id: number) => {
+  const deleteServer = (id: number) => {
     setConfirm({ kind: "server", id });
   };
 
@@ -315,17 +283,40 @@ export default function ServersPage() {
     }
     setServers((s) => s.filter((sv) => sv.id !== confirm.id));
     setConfirm(null);
+    closeDetails();
+    refresh();
     toast.success("Server deleted");
   };
 
-  const expanded = params.get("expand") === "windows" ? servers.find(server => server.os === "windows")?.id : Number(params.get("expand"));
-  function expand(id: number) {
+  const refresh = () => { setServerAttempt(value => value + 1); };
+  function reload() {
+    setLoadingServers(true);
+    setRevision(n => n + 1);
+    refresh();
+  }
+  function closeDetails() {
+    if (location.state?.serverList) {
+      navigate(-1);
+      return;
+    }
     const next = new URLSearchParams(params);
+    next.delete("expand");
     next.delete("serverId");
-    if (id === expanded) next.delete("expand"); else next.set("expand", String(id));
     setParams(next, { replace: true });
   }
-  const refresh = () => { setServerAttempt(value => value + 1); };
+  function showDetails(id: number) {
+    if (requested === String(id)) return;
+    setParams(serverDetailParams(params, id), {
+      replace: !!requested, state: requested ? location.state : { serverList: true }, preventScrollReset: true,
+    });
+  }
+  // For a new SSH host, let the user finish with the key or setup output before opening its details.
+  function finishSsh() {
+    const id = terminal?.serverId ?? addedKey?.id;
+    setTerminal(null);
+    setAddedKey(null);
+    if (id !== undefined && !requested) showDetails(id);
+  }
   function openSsh() {
     setPairing(null);
     addInitialRef.current = JSON.stringify(emptyNewServer);
@@ -344,114 +335,33 @@ export default function ServersPage() {
 
   return (
     <AppPageFrame>
-      <PageHeader
+      <PageHeader className="servers-header"
         title="Servers"
-        description={!loadingServers && !listError ? (servers.length ? servers.length + " configured" : "Connect with Relay Agent for Windows or SSH.") : undefined}
+        description={!requested && !loadingServers && !listError && !servers.length ? "Connect with Relay Agent for Windows or SSH." : undefined}
         actions={<>
-          <Button variant="ghost" loading={loadingServers} onClick={() => { setLoadingServers(true); setRevision(n => n + 1); refresh(); }}><RefreshCw size={15} aria-hidden="true" />Refresh</Button>
+          <Button variant="ghost" aria-label="Refresh" title="Refresh" loading={loadingServers} onClick={reload}>{!loadingServers && <RefreshCw size={15} aria-hidden="true" />}<span>Refresh</span></Button>
           <Button onClick={() => setPairing({})}><Plus size={15} aria-hidden="true" />Add server</Button>
         </>}
       />
 
       {listError && <p className="mb-4 rounded-field border border-coral/40 bg-coral/10 p-3 text-sm text-coral" role="alert">Could not refresh servers. Use Refresh to try again.</p>}
       {loadingServers && !servers.length && <div role="status" aria-label="Loading servers"><Skeleton className="h-16 w-full" /></div>}
-      {!servers.length && !loadingServers && !listError && <div className="server-empty">
+      {!requested && !servers.length && !loadingServers && !listError && <div className="server-empty">
         <span className="server-badge"><ServerIcon size={24}/></span>
         <h2>Connect your first server</h2>
         <p>Select Add server to pair a Windows agent, discover SampleManager and link a project.</p>
       </div>}
-      {!!servers.length && <div className="server-directory">
-        {servers.map(s => {
-          const agent = s.connectionMode === "agent";
-          const open = expanded === s.id;
-          const resume = user && readSetup(user.id, s);
-          const dismiss = user && resume && setupWriter(user.id, s);
-          const projects = new Map<number, ServerLinkSummary[]>();
-          for (const link of s.links) {
-            const environments = projects.get(link.projectId) ?? [];
-            environments.push(link);
-            projects.set(link.projectId, environments);
-          }
-          const pending = agent && (s.setupState === "approved" || s.setupState === "waiting" || s.setupState === "unpaired");
-          const ready = agent ? s.setupState === "online" : s.status === "connected";
-          const endpoint = agent ? [s.machine !== s.name && s.machine, s.agentId].filter(Boolean).join(" · ")
-            : [s.sshUser, "@", s.host, ":", s.port].join("");
-          const status = listError ? "Status unavailable" : s.setupState === "approved" ? "Pairing approved" :
-            s.setupState === "waiting" ? "Awaiting heartbeat" : s.setupState === "unpaired" ? "Not paired" :
-            ready ? "Online" : "Offline";
-          return <section className="server-entry" key={s.id}>
-            <button type="button" className="server-summary" aria-expanded={open} onClick={() => expand(s.id)}>
-              <span className="server-badge"><ServerIcon size={19}/></span>
-              <span className="server-name"><strong>{s.name}</strong>
-                <small>{s.os === "windows" ? "Windows" : "Linux"} · {agent ? "Relay Agent" : "SSH"}
-                  {s.os === "windows" && " · " + s.instanceCount + (s.instanceCount === 1 ? " instance" : " instances")}
-                  {" · " + s.links.length + (s.links.length === 1 ? " link" : " links")}</small>
-              </span>
-              {agent ? <StatusPill status={status} tone={listError ? "neutral" : ready ? "ok" : pending ? "neutral" : "warn"}/> :
-                <span className="server-ssh">{STATUS_ICON[s.status] ?? STATUS_ICON.pending}{s.status}</span>}
-              <ChevronDown size={17} aria-hidden="true"/>
-            </button>
-            {(resume || agent && !ready) && <div className="server-resume">
-              <span>{!ready ? agent ? "Check the Windows service or resume pairing" : "Test SSH to resume" : resume?.stage === "link" ? "Ready to link" :
-                resume?.stage === "scan" ? "Resume discovery" : "Select an instance"}</span>
-              {ready && dismiss && <button type="button" className="server-dismiss" onClick={() => { dismiss(); refresh(); }}>Dismiss</button>}
-              <Button size="sm" onClick={() => {
-                const latest = user && readSetup(user.id, s);
-                if (resume && !latest) { refresh(); return; }
-                setup(s, latest || { stage: "choose" });
-              }}>
-                {s.setupState === "offline" ? "Reconnect" : "Continue setup"}
-              </Button>
-            </div>}
-            {open && <div className="server-details">
-              <div className="server-tools">
-                <div className="min-w-0"><p>{endpoint}</p>
-                  {agent && s.lastSeenAt && <time dateTime={s.lastSeenAt} title={s.lastSeenAt}>Heartbeat {heartbeatAge(s.lastSeenAt)}</time>}
-                </div>
-                <div className="server-actions">
-                  {agent ? ready && <Button variant="ghost" size="sm" onClick={() => setup(s)}>Manage connection</Button> :
-                    <>
-                      <Button variant="ghost" size="sm" loading={sshTests[s.id]?.pending} onClick={() => void testServer(s.id)}>
-                        {sshTests[s.id]?.error ? "Retry SSH" : "Test SSH"}
-                      </Button>
-                      <button onClick={() => openSetup(s)} title="Push key and set up" aria-label={"Push key and set up " + s.name}><Key size={16}/></button>
-                    </>}
-                  <button onClick={() => openEdit(s)} title="Edit" aria-label={"Edit " + s.name}><Pencil size={16}/></button>
-                  <button onClick={() => deleteServer(s.id)} title="Delete" aria-label={"Delete " + s.name}><Trash2 size={16}/></button>
-                </div>
-              </div>
-              {!agent && sshTests[s.id]?.at && <time dateTime={sshTests[s.id].at}>{new Date(sshTests[s.id].at!).toLocaleTimeString()}</time>}
-              {!agent && sshTests[s.id]?.error && <p className="text-sm text-coral" role="alert">{sshTests[s.id]?.error}</p>}
-              {s.os === "windows" && <>
-                <div className="setup-between"><h3>SampleManager instances</h3>
-                  <Button size="sm" variant="ghost" disabled={!ready} onClick={() => setup(s, { stage: "scan" })}><ScanLine size={16}/>Scan instances</Button>
-                </div>
-                <ServerInstances key={revision} serverId={s.id} onChange={refresh}
-                  onLink={instance => setup(s, { stage: "link", instanceId: instance.id, instanceRevision: instance.revision })}/>
-              </>}
-              <div className="setup-between"><h3>Linked projects</h3>
-                <Button variant="ghost" size="sm" onClick={() => setup(s, { stage: s.instanceCount ? "link" : "choose" })}>
-                  <Link2 size={15}/>{s.instanceCount ? "Link server only" : "Link project"}
-                </Button>
-              </div>
-              {!s.links.length && <p className="text-sm text-muted">No projects linked.</p>}
-              {Array.from(projects, ([id, links]) => <Link className="server-project" key={id} to={"/projects?project=" + id + "&view=servers"}
-                onClick={() => { if (!scope.projects.some(project => project.id === id)) scope.refresh(); }}>
-                <span className="server-badge"><Folder size={17}/></span>
-                <span><strong>{links[0].projectName}</strong>
-                  {links.map(link => <small key={link.environment}>{link.environment} · {link.instanceName || "Server only"}</small>)}
-                </span>
-              </Link>)}
-            </div>}
-          </section>;
-        })}
-      </div>}
+      {(!!servers.length || !!requested) && <ServerDirectory
+        requested={requested} servers={servers} loading={loadingServers} stale={listError} revision={revision}
+        onClose={closeDetails} onSwitch={showDetails} onReload={reload}
+        onRefresh={refresh} onSetup={setup} onEdit={openEdit} onDelete={deleteServer}
+        onPushKey={openSetup} onTest={testServer} tests={sshTests}
+      />}
 
       {pairing && <AgentSetupDialog {...pairing} onSsh={openSsh} onClose={server => {
         setPairing(null);
-        if (server) setParams({ expand: String(server.id) }, { replace: true });
-        setRevision(n => n + 1);
-        refresh();
+        if (server) showDetails(server.id);
+        reload();
       }}/>}
       <Dialog
         open={showAdd}
@@ -599,10 +509,10 @@ export default function ServersPage() {
 
       <Dialog
         open={addedKey !== null}
-        onClose={() => setAddedKey(null)}
+        onClose={finishSsh}
         title="SSH key generated"
         description="Add this public key to the server's ~/.ssh/authorized_keys file."
-        footer={<Button onClick={() => setAddedKey(null)}>Done</Button>}
+        footer={<Button onClick={finishSsh}>Done</Button>}
         wide
       >
         {addedKey && (
@@ -617,12 +527,12 @@ export default function ServersPage() {
 
       <Dialog
         open={terminal !== null}
-        onClose={() => setTerminal(null)}
+        onClose={finishSsh}
         title="Server setup"
         description={termRunning ? "Setup is running…" : "Setup output"}
         wide
         busy={termRunning}
-        footer={<Button variant="ghost" disabled={termRunning} onClick={() => setTerminal(null)}>{termRunning ? "Running…" : "Close"}</Button>}
+        footer={<Button variant="ghost" disabled={termRunning} onClick={finishSsh}>{termRunning ? "Running…" : "Close"}</Button>}
       >
         <div ref={termRef} className="max-h-80 overflow-y-auto rounded-field border border-line bg-[var(--bg-0)] p-4 font-mono text-xs space-y-1">
           {termLines.map((l, i) => (

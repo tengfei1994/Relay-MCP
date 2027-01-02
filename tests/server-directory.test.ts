@@ -1,0 +1,67 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { connectionFor, findServers, projectsById, serverDetailParams, type DirectoryServer } from "../frontend/src/lib/server-directory.js";
+
+const host: DirectoryServer = {
+  name: "Lab", machine: "WS-10", agentId: "lab-agent", connectionMode: "agent",
+  status: "pending", os: "windows", setupState: "online", userId: 99, id: 1, instanceCount: 1,
+  links: [
+    { projectId: 2, projectName: "Atlas", environment: "test", instanceName: "sm21" },
+    { projectId: 2, projectName: "Atlas", environment: "training", instanceName: null },
+    { projectId: 3, projectName: "Atlas", environment: "qa", instanceName: "sm21" },
+  ],
+};
+const ssh = { ...host, name: "Build", machine: undefined, agentId: undefined, connectionMode: "ssh",
+  id: 2, os: "linux", host: "build.example.test", links: [], instanceCount: 0 };
+
+test("opening and switching server details preserve list filters and replace legacy selection", () => {
+  const list = new URLSearchParams("q=Lab&status=Ready&serverId=12");
+  const first = serverDetailParams(list, 1);
+  const next = serverDetailParams(first, 2);
+  assert.equal(list.get("serverId"), "12");
+  assert.equal(first.get("expand"), "1");
+  assert.equal(next.has("serverId"), false);
+  assert.deepEqual(next.getAll("expand"), ["2"]);
+  assert.equal(next.get("q"), "Lab");
+  assert.equal(next.get("status"), "Ready");
+});
+
+test("server status uses pairing state and only offers ready actions after an agent connects", () => {
+  for (const [setupState, group, action] of [
+    ["unpaired", "Setup", "Pair agent"], ["approved", "Setup", "Continue setup"],
+    ["waiting", "Setup", "Continue setup"], ["offline", "Issues", "Reconnect"],
+    ["online", "Ready", undefined], [undefined, "Issues", "Check connection"],
+  ] as const) {
+    const state = connectionFor({ ...host, setupState, status: "connected" });
+    assert.equal(state.group, group);
+    assert.equal(state.action, action);
+  }
+  assert.notEqual(connectionFor({ ...host, setupState: "waiting" }).hint, connectionFor({ ...host, setupState: "approved" }).hint);
+});
+
+test("SSH readiness follows the last test, and a stale list cannot suggest a live connection", () => {
+  assert.equal(connectionFor(ssh).group, "Setup");
+  assert.equal(connectionFor({ ...ssh, status: "failed" }).group, "Issues");
+  assert.equal(connectionFor({ ...ssh, status: "connected" }).group, "Ready");
+  for (const server of [host, { ...ssh, status: "connected" }]) {
+    assert.equal(connectionFor(server, true).group, "Unknown");
+    assert.equal(connectionFor(server, true).action, undefined);
+  }
+});
+
+test("count distinct projects by ID and keep every environment with its own instance", () => {
+  const groups = projectsById(host.links);
+  assert.equal(groups.size, 2);
+  assert.deepEqual(groups.get(2), host.links.slice(0, 2));
+  assert.deepEqual(groups.get(3), [host.links[2]]);
+  assert.equal(projectsById([]).size, 0);
+});
+
+test("search matches server identities, hosts and linked project data without duplicating rows", () => {
+  for (const query of ["  LAB ", "WS-10", "AGENT", "atlas", "SM21", "TRaining"]) {
+    assert.deepEqual(findServers([host, ssh], query), [host]);
+  }
+  assert.deepEqual(findServers([host, ssh], "example.test"), [ssh]);
+  assert.deepEqual(findServers([host, ssh], "  "), [host, ssh]);
+  assert.deepEqual(findServers([host, ssh], "missing"), []);
+});

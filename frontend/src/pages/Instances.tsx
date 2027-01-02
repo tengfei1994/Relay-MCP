@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Boxes, Database, Pencil, Server, Trash2, Wrench, Link2 } from "lucide-react";
+import { Boxes, ChevronDown, Pencil, Trash2, Link2 } from "lucide-react";
+import { requiresReview } from "../lib/server-setup";
 import { api } from "../api/client";
 import { Button, ConfirmDialog, Drawer, Field, Input, Select, Skeleton, StatusPill, Textarea, useToast } from "../components/ui";
 import { errorMessage, instanceFrom, instancesFrom, runtimeLabel, type InstanceRecord } from "../lib/instances";
@@ -13,7 +14,7 @@ type EditForm = InstanceRecord & {
 
 export function ServerInstances({ serverId, onLink, onChange }: {
   serverId: number;
-  onLink: (instance: InstanceRecord) => void;
+  onLink?: (instance: InstanceRecord) => void;
   onChange: () => void;
 }) {
   const toast = useToast();
@@ -109,59 +110,50 @@ export function ServerInstances({ serverId, onLink, onChange }: {
 
   return (
     <div className="server-instances">
+      {instances.length > 0 && <div className="server-instance-columns" aria-hidden="true">
+        <span>Instance</span><span><span>Version</span><span>Database</span></span>
+      </div>}
       {instances.map(instance => (
         <div key={instance.id} className="server-instance">
-          <div className="server-instance-body">
-            <Boxes size={18} className="mt-1 shrink-0 text-iris" />
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-medium text-fg">{instance.name}</span>
-                <span className="text-sm text-muted">{instance.version || "Version unknown"}</span>
-                <StatusPill status={runtimeLabel(instance.runtimeKind)} />
-                <StatusPill status={instance.status || "unknown"} />
-              </div>
-              <details className="mt-2">
-                <summary className="cursor-pointer text-sm font-medium text-mint">Technical details</summary>
-                <p className="mt-2 break-all font-mono text-[13px] text-muted">{instance.rootPath}</p>
-                <div className="mt-4 grid gap-4 sm:grid-cols-3 text-[13px]">
-                  <div className="flex items-start gap-2">
-                    <Server size={14} className="mt-0.5 shrink-0 text-muted" />
-                    <div className="min-w-0">
-                      <p className="text-muted">Services</p>
-                      <p>{instance.services?.map(service => service.name).join(", ") || "None configured"}</p>
-                    </div>
-                  </div>
-                  <div className="flex items-start gap-2">
-                    <Database size={14} className="mt-0.5 shrink-0 text-muted" />
-                    <div className="min-w-0">
-                      <p className="text-muted">{instance.databaseName || "Database not configured"}</p>
-                      <p>{instance.databaseHost || instance.databaseAuthType || "No target"}</p>
-                      {instance.databaseConfigSource && <p className="text-xs text-muted">{instance.databaseConfigSource}</p>}
-                    </div>
-                  </div>
-                  <div className="flex items-start gap-2">
-                    <Wrench size={14} className="mt-0.5 shrink-0 text-muted" />
-                    <div className="min-w-0">
-                      <p className="text-muted">{instance.buildProfile?.kind || "Builder unknown"}</p>
-                      <p>{instance.buildProfile?.selectedPath || "No tool selected"}</p>
-                    </div>
-                  </div>
-                </div>
-              </details>
+          <details>
+            <summary className="server-instance-body">
+              <span className="server-instance-label">
+                <Boxes size={18} aria-hidden="true" />
+                <span className="server-instance-name">
+                  <strong>{instance.name}</strong>
+                  {requiresReview(instance) && <StatusPill tone="warn" status={instance.status === "unavailable" ? "Unavailable" : "Needs review"} />}
+                </span>
+              </span>
+              <span className="server-instance-spec">
+                <span><span className="sr-only">Version </span>{instance.version || "Unknown"} · {runtimeLabel(instance.runtimeKind)}</span>
+                <span><span className="sr-only">Database </span>{instance.databaseName || "Not configured"}</span>
+              </span>
+              <span className="server-disclosure"><span>Technical details</span><ChevronDown size={15}/></span>
+            </summary>
+            <dl className="server-facts">
+              <div><dt>Installation path</dt><dd>{instance.rootPath}</dd></div>
+              <div><dt>Saved status</dt><dd>{instance.status || "Unknown"}</dd></div>
+              <div><dt>Services</dt><dd>{instance.services?.map(service => service.name).join(", ") || "None configured"}</dd></div>
+              <div><dt>Database</dt><dd>{instance.databaseName || "Not configured"}</dd></div>
+              <div><dt>Database server</dt><dd>{instance.databaseHost || instance.databaseAuthType || "No target"}</dd></div>
+              {instance.databaseConfigSource && <div><dt>Configuration source</dt><dd>{instance.databaseConfigSource}</dd></div>}
+              <div><dt>Build tool</dt><dd>{instance.buildProfile?.kind || "Unknown"}</dd></div>
+              <div><dt>Tool path</dt><dd>{instance.buildProfile?.selectedPath || "No tool selected"}</dd></div>
+            </dl>
+            {instance.warnings?.map((warning, i) => <p className="text-sun" key={i}>{warning}</p>)}
+            <div className="server-controls">
+              {onLink && <Button size="sm" variant="ghost" onClick={() => onLink(instance)}><Link2 size={15} />Link this instance</Button>}
+              <Button onClick={() => openEdit(instance)} variant="ghost" size="sm"><Pencil size={15} />Edit instance</Button>
+              <Button onClick={() => setDeleteTarget(instance)} variant="ghost" size="sm" className="server-delete"><Trash2 size={15}/>Delete instance</Button>
             </div>
-            <div className="flex shrink-0 items-center flex-wrap gap-1">
-              <Button size="sm" variant="ghost" onClick={() => onLink(instance)}><Link2 size={14} />Link project</Button>
-              <Button onClick={() => openEdit(instance)} variant="ghost" aria-label={`Edit ${instance.name}`}><Pencil size={15} /></Button>
-              <Button onClick={() => setDeleteTarget(instance)} variant="ghost" aria-label={`Delete ${instance.name}`}><Trash2 size={15} /></Button>
-            </div>
-          </div>
+          </details>
         </div>
       ))}
       {loading && <Skeleton className="m-3 h-16" role="status" aria-label="Loading instances" />}
       {listError && <p className="p-3" role="alert">
         {listError} <Button variant="ghost" onClick={() => setListAttempt(value => value + 1)}>Retry</Button>
       </p>}
-      {!loading && !listError && !instances.length && <p className="text-sm text-muted py-2">No instances imported on this server.</p>}
+      {!loading && !listError && !instances.length && <p className="server-note">No saved instances.{onLink && " Scan this server to find installations."}</p>}
       {editing && editForm && (
         <Drawer open busy={savingEdit} dirty={JSON.stringify(editForm) !== editInitialRef.current} onClose={() => { setEditing(null); setEditForm(null); }} title={`Edit instance, ${editing.name}`}>
           <form onSubmit={saveEdit} className="space-y-4">

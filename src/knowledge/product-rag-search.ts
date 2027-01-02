@@ -19,10 +19,19 @@ export function compareEditions(a: string, b: string) {
 /** Collapse only already authorized candidates. Keep separate steps from the
  * chosen edition. Different pictures remain discoverable in visual searches. */
 export function distinctProductEditions<T extends object>(store: KnowledgeStore, rows: T[], idOf: (row: T) => string,
-    query: string, visual = false): (T & EditionInfo)[] {
-  if (!query.trim() || rows.length < 2 || routeProductSearchIntent({ query }).intent === "version_comparison") return rows;
-  const ids = [...new Set(rows.map(idOf).filter(Boolean))];
-  if (ids.length < 2) return rows;
+    query: string, visual = false, publishedIds?:Set<string>): (T & EditionInfo)[] {
+  if (!query.trim() || !rows.length || routeProductSearchIntent({ query }).intent === "version_comparison") return rows;
+  const selected = new Set(rows.map(idOf).filter(Boolean));
+  // Graph expansion may reintroduce a suppressed edition. Recheck the
+  // complete authorized membership before grouping the augmented results.
+  const previous = new Map<string,string>();
+  for (const row of rows as (T & EditionInfo)[]) {
+    for (const source of row.versionSources ?? []) {
+      if (!publishedIds || publishedIds.has(source.documentId)) previous.set(source.documentId,source.sourceSha256);
+    }
+  }
+  const ids = [...new Set([...selected,...previous.keys()])];
+  if (ids.length < 2 && !rows.some(row=>(row as EditionInfo).versionSources)) return rows;
   const sources = store.db.prepare(`SELECT document_id,content_key,source_sha256,version,product,solution,module,language,authority
     FROM ${liveProductSources} WHERE document_id IN (SELECT value FROM json_each(?))`)
     .all(JSON.stringify(ids)) as Row[];
@@ -39,6 +48,7 @@ export function distinctProductEditions<T extends object>(store: KnowledgeStore,
     }
   }
   for (const s of sources) {
+    if (!selected.has(String(s.document_id)) && previous.get(String(s.document_id))!==s.source_sha256) continue;
     const key = JSON.stringify([s.content_key,s.product,s.solution,s.module,s.language,s.authority,images.get(s.document_id)]);
     const group = groups.get(key) ?? [];
     group.push(s);
@@ -51,12 +61,19 @@ export function distinctProductEditions<T extends object>(store: KnowledgeStore,
     if (group.length < 2 || new Set(group.map(s => s.version)).size !== group.length) continue;
     const versionSources = group.map(s => ({ version:String(s.version),documentId:String(s.document_id),sourceSha256:String(s.source_sha256) }))
       .sort((a,b) => compareEditions(a.version,b.version));
-    for (const other of versionSources.slice(1)) skip.add(other.documentId);
-    metadata.set(versionSources[0].documentId,{versionSources,availableVersions:versionSources.map(s => s.version)});
+    const winner = versionSources.find(s=>selected.has(s.documentId));
+    if (!winner) continue;
+    for (const other of versionSources) if (other !== winner) skip.add(other.documentId);
+    metadata.set(winner.documentId,{versionSources,availableVersions:versionSources.map(s => s.version)});
   }
   return rows.filter(row => !skip.has(idOf(row))).map(row => {
     const info = metadata.get(idOf(row));
-    return info ? { ...row, ...info } : row;
+    if (info) return { ...row, ...info };
+    if (!(row as EditionInfo).versionSources) return row;
+    const clean = {...row} as T & EditionInfo;
+    delete clean.versionSources;
+    delete clean.availableVersions;
+    return clean;
   });
 }
 

@@ -34,7 +34,7 @@ Count `report.mapped` as covered sources, `report.reused` as shared mappings and
 
 Normal searches return the preferred or latest numeric edition with `availableVersions` and `versionSources` when multiple authorized matches collapse. Use the returned document ID and chunk ID together. To read another edition, use its document ID or search with `productVersion`. Explicit version comparisons and visually different screenshots can show separate results. Admin listings keep every source.
 
-Rollback checks published dependencies. Roll back dependent batches before the last migration holding their shared index. Withdrawal of a shared edition is audited with the original index and local source IDs. When multiple physical publications cover a source, search prefers the highest embedding generation and then the latest publication within it. An unambiguous article-level match without a specific passage may cite the document without a chunk ID.
+Each shared edition records the exact migration that supplied its index. Roll back dependent batches before that migration, even if a later batch also holds the same index. Withdrawal of a shared edition is audited with the original index and local source IDs. When multiple physical publications cover a source, search prefers the highest embedding generation and then the latest publication within it. An unambiguous article-level match without a specific passage may cite the document without a chunk ID.
 
 ## Wiki source grounding
 

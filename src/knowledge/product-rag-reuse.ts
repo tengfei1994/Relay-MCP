@@ -64,6 +64,7 @@ const proof = `
   JOIN ${liveProductSources} a ON a.document_id=r.local_document_id AND a.content_key=r.content_key AND a.body_sha256=md.content_sha256
   ${pair}
   WHERE md.document_id IS NULL AND md.external_document_id IS NULL AND r.owner_local_id=o.document_id
+    AND owner.migration_id=r.owner_migration_id
     AND ${currentTopic("a.document_id","r.topic_id")}
     AND r.owner_engine_id=w.id AND r.external_id=w.external_document_id AND r.index_sha256=w.normalized_content_sha256
     AND r.model_json=w.model_provenance_json AND json_extract(r.model_json,'$.knowledgeBaseId')=w.external_knowledge_base_id`;
@@ -114,14 +115,14 @@ export function findSharedIndex(store: KnowledgeStore, doc: SourceManifestDocume
   if (doc.projectId || doc.environment || !doc.sourceSha256 || !doc.productVersion) return;
   // Unpublished dependencies can only point backwards in insertion order.
   // Parallel, resumable passes cannot stage aliases that wait on one another.
-  const candidates = store.db.prepare(`SELECT w.*,o.document_id owner_id,o.body_sha256 owner_sha,a.content_key
+  const candidates = store.db.prepare(`SELECT w.*,owner.migration_id owner_migration_id,o.document_id owner_id,o.body_sha256 owner_sha,a.content_key
     FROM ${liveProductSources} a ${pair}
     WHERE a.document_id=? AND a.source_sha256=? AND a.body_sha256=? AND a.version=? AND a.source_path=?
       AND w.model_provenance_json=? AND ((${published}) OR
         (${staged} AND publication.rowid <= (SELECT rowid FROM knowledge_migrations WHERE id=?)
           AND NOT EXISTS (SELECT 1 FROM knowledge_migration_documents retired
             WHERE retired.migration_id=publication.id AND retired.status='withdrawn')))
-    ORDER BY w.status='published' DESC,owner.migration_id=? DESC,w.published_at DESC,w.id`)
+    ORDER BY w.status='published' DESC,owner.migration_id=? DESC,w.published_at DESC,w.id,publication.rowid`)
     .all(doc.localDocumentId,doc.sourceSha256,doc.bodySha256,doc.productVersion,doc.sourcePath,JSON.stringify(model),migrationId,migrationId) as Row[];
   const owners = new Map<unknown,unknown>();
   for (const row of candidates) {
@@ -133,7 +134,7 @@ export function findSharedIndex(store: KnowledgeStore, doc: SourceManifestDocume
     if (!isVerifiedWeKnoraDocument(record)) continue;
     if (!compatibleParser(parser,record.parserVersion,row.owner_sha,record.normalizedContentSha256)) continue;
     productIndexText(store,doc.localDocumentId,doc.body,{...doc,parserVersion:parser,rawSha256:doc.sourceSha256});
-    return { ownerId: String(row.owner_id), engineId: record.id, externalId: record.externalDocumentId,
+    return { ownerId: String(row.owner_id), ownerMigrationId:String(row.owner_migration_id), engineId: record.id, externalId: record.externalDocumentId,
       contentKey: String(row.content_key), model: JSON.stringify(model), indexSha: record.normalizedContentSha256 };
   }
 }

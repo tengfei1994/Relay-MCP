@@ -271,7 +271,8 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
     passages.set(key,chunk.content);
   }
   assertScope(store, input);
-  const current = engineCandidates(store,publishedRows(store,input,control.knowledgeBaseId),input.query);
+  const authorized = publishedRows(store,input,control.knowledgeBaseId);
+  const current = engineCandidates(store,authorized,input.query);
   const found = new Map<string, Row>();
   const evidence = editionEvidence(store,input.query);
   for (const ref of result.references) {
@@ -289,8 +290,12 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
       else found.set(id, { ...dto(store, row, match), ...editionInfo(row), citations: [citation(row, match.chunkId, match.sourceLocators)] });
     }
   }
-  const augmented = await augmentProductRows(store, input, [...found.values()], injected);
-  return distinctProductEditions(store,augmented,row => String(row.id),input.query).slice(0, limit);
+  const hits = [...found.values()];
+  const augmented = await augmentProductRows(store, input, hits, injected);
+  if (augmented === hits) return hits.slice(0,limit);
+  assertScope(store,input);
+  const visible = new Set(publishedRows(store,input,control.knowledgeBaseId).map(engineLocalId));
+  return distinctProductEditions(store,augmented.filter(row=>visible.has(String(row.id))),row => String(row.id),input.query,false,visible).slice(0, limit);
 }
 
 export async function getProductBackend(store: KnowledgeStore, input: ProductBackendScope & { documentId: string }, injected?: ProductBackendControlPlane): Promise<Row> {

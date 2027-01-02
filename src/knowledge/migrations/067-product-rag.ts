@@ -23,12 +23,14 @@ CREATE TRIGGER rag_invalidate_path AFTER UPDATE OF source_path,parser_version,so
 CREATE TABLE knowledge_product_rag_reuse (
   migration_id TEXT NOT NULL, local_document_id TEXT NOT NULL, topic_id TEXT,
   owner_local_id TEXT NOT NULL, owner_engine_id TEXT NOT NULL REFERENCES knowledge_weknora_documents(id),
+  owner_migration_id TEXT NOT NULL REFERENCES knowledge_migrations(id),
   content_key TEXT NOT NULL, model_json TEXT NOT NULL, index_sha256 TEXT NOT NULL, external_id TEXT NOT NULL,
   PRIMARY KEY(migration_id,local_document_id),
   FOREIGN KEY(migration_id,local_document_id) REFERENCES knowledge_migration_documents(migration_id,local_document_id) ON DELETE CASCADE,
   CHECK(owner_local_id<>local_document_id)
 );
 CREATE INDEX idx_rag_reuse_owner ON knowledge_product_rag_reuse(owner_engine_id,owner_local_id);
+CREATE INDEX idx_rag_reuse_publication ON knowledge_product_rag_reuse(owner_migration_id);
 CREATE INDEX idx_rag_reuse_local ON knowledge_product_rag_reuse(local_document_id);
 CREATE TRIGGER rag_audit_withdrawal AFTER UPDATE OF status,withdrawal_reason ON knowledge_migration_documents
   WHEN NEW.document_id IS NULL AND NEW.status='withdrawn'

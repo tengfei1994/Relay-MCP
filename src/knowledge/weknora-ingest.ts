@@ -14,6 +14,7 @@ export interface WeKnoraDocumentWriter {
   upsertDocument(input: NormalizedWeKnoraInput, options?: WeKnoraWriteOptions): Promise<ExternalDocumentResult>;
   resumeDocument?(externalDocumentId: string, input: NormalizedWeKnoraInput, options?: WeKnoraWriteOptions): Promise<ExternalDocumentResult>;
   getModelProvenance?(): Promise<WeKnoraModelProvenance | undefined>;
+  assertReuseConfiguration?(expected: WeKnoraModelProvenance): Promise<void>;
 }
 export type NormalizedWeKnoraInput = WeKnoraDocumentInput & { normalizedContent: string; normalizedContentSha256: string };
 export interface WeKnoraWriteOptions { onAccepted?: (document: ExternalDocumentResult) => void | Promise<void>; }
@@ -162,6 +163,11 @@ export class WeKnoraClientDocumentWriter implements WeKnoraDocumentWriter {
   async getModelProvenance(): Promise<WeKnoraModelProvenance | undefined> {
     return validateProvenance(typeof this.options.modelProvenance === "function" ? await this.options.modelProvenance() : this.options.modelProvenance);
   }
+  async assertReuseConfiguration(expected: WeKnoraModelProvenance): Promise<void> {
+    if (expected.knowledgeBaseId!==this.knowledgeBaseId)
+      throw new WeKnoraIngestError("model_provenance_mismatch","Embedding model binding differs from the target knowledge base");
+    await this.assertConfiguration(expected);
+  }
   private async assertConfiguration(expected?: WeKnoraModelProvenance): Promise<void> {
     try {
       await this.options.assertCurrentConfiguration?.();
@@ -224,7 +230,11 @@ export class WeKnoraClientDocumentWriter implements WeKnoraDocumentWriter {
 
 export class WeKnoraIngestor {
   constructor(private readonly store: KnowledgeStore, private readonly writer: WeKnoraDocumentWriter, private readonly clock: () => Date = () => new Date()) {}
-  async modelForReuse() { return validateProvenance(await this.writer.getModelProvenance?.()); }
+  async modelForReuse() {
+    const model = validateProvenance(await this.writer.getModelProvenance?.());
+    if (model) await this.writer.assertReuseConfiguration?.(model);
+    return model;
+  }
   async stage(input: WeKnoraDocumentInput, options?: { retry?: boolean }): Promise<StagedWeKnoraDocument> { return (await this.stageInternal(input, options)).document; }
   async stageBatch(inputs: WeKnoraDocumentInput[], options?: { retry?: boolean }): Promise<WeKnoraIngestBatchReport> {
     const items: WeKnoraIngestBatchItem[] = [];

@@ -146,8 +146,8 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
 
     const mapped = new Map<string, Record<string, unknown>>();
     const reuse = this.store.db.prepare(`INSERT INTO knowledge_product_rag_reuse
-      (migration_id,local_document_id,owner_local_id,owner_engine_id,content_key,model_json,index_sha256,external_id,topic_id)
-      VALUES (?,?,?,?,?,?,?,?,?)`);
+      (migration_id,local_document_id,owner_local_id,owner_engine_id,content_key,model_json,index_sha256,external_id,topic_id,owner_migration_id)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`);
     for (const row of this.store.db.prepare("SELECT * FROM knowledge_migration_documents WHERE migration_id=?").all(migrationId) as Array<Record<string, unknown>>) mapped.set(String(row.local_document_id), row);
     const upsertMapping = this.store.db.prepare(`INSERT INTO knowledge_migration_documents(migration_id,local_document_id,document_id,idempotency_key,external_document_id,status,failure_code,failure_message,content_sha256,parser_version,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
@@ -214,9 +214,9 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
       if (shared) {
         this.store.db.transaction(() => {
           upsertMapping.run(migrationId,document.localDocumentId,null,documentKey,null,"staged",null,null,document.bodySha256,parserVersion,now(),now());
-          reuse.run(migrationId,document.localDocumentId,shared.ownerId,shared.engineId,shared.contentKey,shared.model,shared.indexSha,shared.externalId,document.topicId ?? null);
+          reuse.run(migrationId,document.localDocumentId,shared.ownerId,shared.engineId,shared.contentKey,shared.model,shared.indexSha,shared.externalId,document.topicId ?? null,shared.ownerMigrationId);
           this.store.audit({ actorId: input.actorId, action: "knowledge.migration.reuse_document", entityType: "migration", entityId: migrationId,
-            details: { localDocumentId: document.localDocumentId, ownerLocalId: shared.ownerId, externalDocumentId: shared.externalId } });
+            details: { localDocumentId: document.localDocumentId, ownerLocalId: shared.ownerId, ownerMigrationId: shared.ownerMigrationId, externalDocumentId: shared.externalId } });
         })();
         mapped.set(document.localDocumentId, { status: "staged" });
         retryPending.delete(document.localDocumentId);
@@ -378,8 +378,8 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
     if (current.status === "rolled_back") return current;
     if (!["published", "staged"].includes(current.status)) throw new Error("Migration cannot be rolled back");
     this.store.db.transaction(() => {
-      // A physical publication survives while another published migration
-      // owns it. Its last owner cannot strand a published dependent batch.
+      // Pin dependencies to the batch that supplied the proof. Reassigning
+      // to a later owner of the same index could create a rollback cycle.
       const retiring = `SELECT d.document_id FROM knowledge_migration_documents d
         WHERE d.migration_id=? AND d.status='published' AND d.document_id IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM knowledge_migration_documents other
@@ -389,7 +389,7 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
       const dependent = this.store.db.prepare(`SELECT r.migration_id FROM knowledge_product_rag_reuse r
         JOIN knowledge_migration_documents d ON d.migration_id=r.migration_id AND d.local_document_id=r.local_document_id
         JOIN knowledge_migrations m ON m.id=r.migration_id
-        WHERE r.owner_engine_id IN (${retiring}) AND r.migration_id<>?
+        WHERE r.owner_migration_id=? AND r.migration_id<>?
           AND m.status='published' AND d.status='published' LIMIT 1`).pluck().get(id,id);
       if (dependent) throw new Error("Roll back dependent Product migration first: " + dependent);
       this.store.db.prepare(`UPDATE knowledge_weknora_documents SET status='staged',published_at=NULL,updated_at=?

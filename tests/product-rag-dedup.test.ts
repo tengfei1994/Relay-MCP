@@ -262,6 +262,15 @@ test("an earlier open migration never depends on a newer unpublished owner",asyn
   controller.publish(newer.id,1);
 });
 
+test("a change in topic binding prevents publishing a staged shared edition",async t => {
+  const {store,controller,ingest,stage} = fixture(t);
+  const a=ingest("21.1",help(1)), b=ingest("21.3",help(2));
+  controller.publish((await stage([b],"owner")).id,1);
+  const shared=await stage([a],"alias");
+  store.db.prepare("DELETE FROM knowledge_product_document_bindings WHERE document_id=?").run(a);
+  assert.throws(()=>controller.publish(shared.id,1),/Shared Product/);
+});
+
 test("a query match cannot substitute for an absent or ambiguous passage in a shared edition",async t => {
   const {store,controller,ingest,stage,control} = fixture(t);
   const body = "Calibration limit " + "More instructions for calibration. ".repeat(150) + " Calibration limit";

@@ -836,13 +836,13 @@ export function searchKnowledgeProducts(store: KnowledgeStore, request: ProductD
     params.match = tokens.join(" OR ");
     // Group lightweight authorized matches before limiting. Hydrate sections
     // and produce snippets only for the winning row of each returned source.
-    type Candidate = {id:string;match_rowid?:number;rank:number};
+    type Candidate = {id:string;match_rowid?:number;rank:number;position:number};
     const compare = routeProductSearchIntent({query:request.query}).intent === "version_comparison";
     // Only aggregate small IDs and scores. Even a very broad search sends
     // at most the winning groups (with every matching edition) to JS.
     const groups = (sql:string) => {
       const selected = store.db.prepare(`WITH best AS (${sql})
-        SELECT json_group_array(json_object('id',best.id,'match_rowid',best.match_rowid,'rank',best.rank)) AS members
+        SELECT json_group_array(json_object('id',best.id,'match_rowid',best.match_rowid,'rank',best.rank,'position',best.position)) AS members
         FROM best LEFT JOIN ${liveProductSources} s ON s.document_id=best.id
         GROUP BY ${compare ? "best.id" : "COALESCE(s.content_key,best.id),s.product,s.language,s.authority,s.solution,s.module"}
         ORDER BY MIN(best.position),MIN(best.id) LIMIT ${limit}`).all(params) as {members:string}[];
@@ -868,7 +868,13 @@ export function searchKnowledgeProducts(store: KnowledgeStore, request: ProductD
         FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id
         WHERE (${like}) AND ${conditions.join(" AND ")}`) : [];
     }
-    const selected = distinctProductEditions(store,candidates,c => c.id,request.query).slice(0,limit);
+    // A same-version ambiguity prevents collapse. Rank those documents by
+    // their own scores, never by the position of another member of the group.
+    const positions = new Map(candidates.map(c=>[c.id,c.position]));
+    const selected = distinctProductEditions(store,candidates,c => c.id,request.query).map(c => {
+      const position = c.versionSources?.reduce((p,s)=>Math.min(p,positions.get(s.documentId) ?? p),c.position) ?? c.position;
+      return {...c,position};
+    }).sort((a,b)=>a.position-b.position || a.id.localeCompare(b.id)).slice(0,limit);
     const snippet = useFts ? `(SELECT snippet(knowledge_fts,2,'<mark>','</mark>','…',36)
       FROM knowledge_fts WHERE knowledge_fts MATCH @match AND knowledge_fts.rowid=CAST(@rowid AS INTEGER) AND document_id=d.id)` : "d.body";
     const details = store.db.prepare(`SELECT d.id,d.title,d.lifecycle,d.samplemanager_version,d.solution,d.module,d.project_name_snapshot,
@@ -876,7 +882,7 @@ export function searchKnowledgeProducts(store: KnowledgeStore, request: ProductD
       p.authority,p.source_path,p.version,p.sections_json,p.metadata_json,p.diff_review_status,
       ${snippet} AS snippet
       FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id WHERE d.id=@id`);
-    rows = selected.map(({match_rowid,...candidate}) => ({
+    rows = selected.map(({match_rowid,position:_position,...candidate}) => ({
       ...candidate,...details.get({id:candidate.id,rowid:match_rowid ?? null,match:params.match}) as Record<string,unknown>
     }));
   } else rows = store.db.prepare(`SELECT d.id,d.title,d.lifecycle,d.samplemanager_version,d.solution,d.module,d.project_name_snapshot,d.source_locator,d.source_commit,d.source_sha256,d.created_at,d.updated_at,p.document_family_id,p.document_type,p.language,p.authority,p.source_path,p.version,p.sections_json,p.metadata_json,p.diff_review_status FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id WHERE ${conditions.join(" AND ")} ORDER BY d.updated_at DESC LIMIT ${limit}`).all(params) as Array<Record<string, unknown>>;

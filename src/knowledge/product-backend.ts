@@ -78,14 +78,14 @@ function legacyMetadataByDocument(store: KnowledgeStore): Map<string, Row> {
   }
   return result;
 }
-function publishedRows(store: KnowledgeStore, input: ProductBackendSearchInput, knowledgeBaseId: string): Row[] {
+function publishedRows(store: KnowledgeStore, input: ProductBackendSearchInput, knowledgeBaseId: string, physicalOnly=false): Row[] {
   const projectId = text(input.projectId), environment = text(input.environment);
   const conditions = ["status='published'", "upstream_verified_at IS NOT NULL", "upstream_verified_at<>''", "external_knowledge_base_id=?"];
   const params: Array<string | null> = [knowledgeBaseId];
   const legacy = legacyMetadataByDocument(store);
   const physical = (store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE " + conditions.join(" AND ") + " ORDER BY updated_at DESC,id").all(...params) as Row[])
     .map(row => ({ ...row, legacy: legacy.get(String(row.id)) ?? {} }));
-  return withPublishedEditions(store,knowledgeBaseId,physical)
+  return (physicalOnly ? physical : withPublishedEditions(store,knowledgeBaseId,physical))
     .filter(row => {
       const source = row as Row, metadata = source.legacy as Row;
       const key = text(metadata.localDocumentId) ?? String(source.id);
@@ -242,7 +242,8 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
   // Unqueried listings are control-plane summaries; content is always read from the selected engine.
   if (!input.query?.trim()) return rows.slice(0, limit).map(row => dto(store, row));
   const byExternalId = engineCandidates(store,rows,input.query);
-  const result = await engine(() => control.client.search({ query: input.query!.trim(), knowledgeIds: [...byExternalId.keys()], limit: Math.min(200, limit), distinctDocuments: true,
+  const budget = Math.min(200, rows.some(r=>r.rag_alias) ? 3*limit : limit);
+  const result = await engine(() => control.client.search({ query: input.query!.trim(), knowledgeIds: [...byExternalId.keys()], limit: budget, distinctDocuments: true,
     documentMetadata: Object.fromEntries([...byExternalId].map(([id,group]) => [id,metadata(group[0])])) }));
   if (result.degraded) throw new WeKnoraError("unavailable", "Product Knowledge search is degraded; no local fallback was used");
   const passages = new Map<string,string>();
@@ -314,7 +315,9 @@ export async function getProductBackend(store: KnowledgeStore, input: ProductBac
   })();
   if (original) return original;
   if (!control) throw new Error("Product document not found or access denied");
-  const rows = publishedRows(store, input, control.knowledgeBaseId).filter(row => !row.rag_alias);
+  // Explicit engine IDs are permanent citations while the physical publication
+  // remains authorized, even if search now prefers a newer generation.
+  const rows = publishedRows(store, input, control.knowledgeBaseId,true);
   let row = rows.find(item => item.id === input.documentId || item.external_document_id === input.documentId);
   if (!row) {
     const mappings = store.db.prepare(`SELECT md.document_id FROM knowledge_migration_documents md JOIN knowledge_migrations m ON m.id=md.migration_id
@@ -327,7 +330,7 @@ export async function getProductBackend(store: KnowledgeStore, input: ProductBac
   if (!expectedHash || !/^[a-f0-9]{64}$/.test(expectedHash)) throw new WeKnoraError("invalid_response", "Product normalized source hash is invalid");
   const remote = await engine(() => control.client.readDocument(String(row!.external_document_id), { expectedNormalizedSha256: expectedHash }));
   assertScope(store, input);
-  const refreshed = publishedRows(store, input, control.knowledgeBaseId).find(item => item.id === row!.id);
+  const refreshed = publishedRows(store, input, control.knowledgeBaseId,true).find(item => item.id === row!.id);
   if (!refreshed) throw new Error("Product publication changed or access denied during the read");
   row = { ...refreshed, legacy: row.legacy };
   if (remote.documentId !== row.external_document_id) throw new WeKnoraError("invalid_response", "Product Knowledge returned a mismatched document reference");

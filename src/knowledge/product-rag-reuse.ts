@@ -125,6 +125,8 @@ export function findSharedIndex(store: KnowledgeStore, doc: SourceManifestDocume
 export function validateSharedIndex(store: KnowledgeStore, mapping: Row, manifest: Row, parser: unknown) {
   const row = store.db.prepare(`SELECT w.*,a.title source_title,a.source_sha256 source_sha,a.version source_version,
     a.source_path alias_path,a.body_sha256 alias_sha,o.document_id owner_id,o.body_sha256 owner_sha,
+    (SELECT topic_id FROM knowledge_product_document_bindings WHERE document_id=a.document_id) alias_topic,
+    (SELECT count(*) FROM knowledge_product_document_bindings WHERE document_id=a.document_id) alias_topic_count,
     (SELECT body FROM knowledge_documents WHERE id=o.document_id) owner_body,
     (SELECT body FROM knowledge_documents WHERE id=a.document_id) alias_body
     ${proof} AND md.migration_id=? AND md.local_document_id=?
@@ -133,6 +135,7 @@ export function validateSharedIndex(store: KnowledgeStore, mapping: Row, manifes
   if (!row || mapping.parser_version !== parser || manifest.bodySha256 !== row.alias_sha ||
       manifest.sourceSha256 !== row.source_sha || manifest.productVersion !== row.source_version ||
       manifest.sourcePath !== row.alias_path || manifest.title !== row.source_title ||
+      Number(row.alias_topic_count)>1 || manifest.topicId !== (row.alias_topic ?? undefined) ||
       manifest.projectId || manifest.environment || manifest.module !== (row.module ?? undefined) ||
       manifest.solution !== (row.solution ?? undefined) || manifest.language !== row.language ||
       hash(String(row.alias_body)) !== row.alias_sha || hash(String(row.owner_body)) !== row.owner_sha)

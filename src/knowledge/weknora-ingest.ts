@@ -99,6 +99,9 @@ function sanitizeFailureMessage(error: unknown): string {
   return raw.replace(/sk-[A-Za-z0-9_-]{8,}/g, "[redacted]").replace(/(?:Bearer|X-API-Key[:=]?)\s+\S+/gi, "[redacted]").slice(0, 300);
 }
 function failureCode(error: unknown): string { return error instanceof WeKnoraError || error instanceof WeKnoraIngestError ? error.code : "writer_error"; }
+export function failedIngestItem(idempotencyKey:string,error:unknown): WeKnoraIngestBatchItem {
+  return { idempotencyKey, status:"failed", failureCode:failureCode(error), error:sanitizeFailureMessage(error) };
+}
 function parseJson(value: unknown): unknown { try { return JSON.parse(String(value)); } catch { return undefined; } }
 function chunkIds(value: unknown): string[] {
   return Array.isArray(value) && value.every((id) => typeof id === "string" && id.trim()) ? [...new Set(value as string[])] : [];
@@ -227,7 +230,7 @@ export class WeKnoraIngestor {
     const items: WeKnoraIngestBatchItem[] = [];
     for (const input of inputs) {
       try { const outcome = await this.stageInternal(input, options); items.push({ idempotencyKey: input.idempotencyKey, documentId: outcome.document.id, status: outcome.deduplicated ? "skipped" : "staged" }); }
-      catch (error) { items.push({ idempotencyKey: input.idempotencyKey, status: "failed", failureCode: failureCode(error), error: sanitizeFailureMessage(error) }); }
+      catch (error) { items.push(failedIngestItem(input.idempotencyKey,error)); }
     }
     return { total: items.length, staged: items.filter((i) => i.status === "staged").length, skipped: items.filter((i) => i.status === "skipped").length, failed: items.filter((i) => i.status === "failed").length, items };
   }

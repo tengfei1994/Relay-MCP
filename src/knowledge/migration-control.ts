@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { KnowledgeStore } from "./store.js";
-import { isVerifiedWeKnoraDocument, productIndexText, weKnoraDocumentFromRow, type WeKnoraDocumentInput, type WeKnoraIngestor } from "./weknora-ingest.js";
+import { failedIngestItem, isVerifiedWeKnoraDocument, productIndexText, weKnoraDocumentFromRow, type WeKnoraDocumentInput, type WeKnoraIngestor } from "./weknora-ingest.js";
 import { INTEGRATION_ROUTING_MIGRATION } from "./migrations/038-integration-routing.js";
 import { findSharedIndex, validateSharedIndex } from "./product-rag-reuse.js";
 export type MigrationStatus = "created" | "staged" | "published" | "rolled_back" | "failed";
@@ -188,9 +188,17 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
       const documentKey = `${key}:${document.localDocumentId}`;
       // Keep retries of accepted or failed uploads on the original identity.
       // No provenance means we cannot prove the target KB and model generation.
-      const model = !prior && (input.kind ?? "product_knowledge") === "product_knowledge"
-        && !findStagedByKey.get(documentKey) ? await ingestor.modelForReuse?.() : undefined;
-      const shared = model && findSharedIndex(this.store,document,parserVersion,model,migrationId);
+      let shared: ReturnType<typeof findSharedIndex>;
+      let lookupFailure: ReturnType<typeof failedIngestItem> | undefined;
+      if (!prior?.document_id && (input.kind ?? "product_knowledge") === "product_knowledge" && !findStagedByKey.get(documentKey)) {
+        try {
+          const model = await ingestor.modelForReuse?.();
+          if (model) shared = findSharedIndex(this.store,document,parserVersion,model,migrationId);
+        } catch (error) {
+          if (options.reuseOnly) throw error;
+          lookupFailure = failedIngestItem(documentKey,error);
+        }
+      }
       if (!shared && options.reuseOnly) throw new Error("No verified shared index for " + document.localDocumentId);
       if (shared) {
         this.store.db.transaction(() => {
@@ -200,6 +208,7 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
             details: { localDocumentId: document.localDocumentId, ownerLocalId: shared.ownerId, externalDocumentId: shared.externalId } });
         })();
         mapped.set(document.localDocumentId, { status: "staged" });
+        retryPending.delete(document.localDocumentId);
         attempted++;
         checkpoint();
         continue;
@@ -220,10 +229,9 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
         parserVersion,
         rawSha256: document.sourceSha256,
       };
-      const batch = await ingestor.stageBatch([weknoraInput], { retry: Boolean(prior) });
+      const item = lookupFailure ?? (await ingestor.stageBatch([weknoraInput], { retry: Boolean(prior) })).items[0];
       attempted++;
       retryPending.delete(document.localDocumentId);
-      const item = batch.items[0];
       // Identity dedupe may return an existing control-plane row whose
       // idempotency key belongs to an earlier migration. Resolve that row by
       // the returned document id before writing the migration mapping.

@@ -27,6 +27,8 @@ test("content proof tolerates template changes but protects parameters, literals
   for (const [a,b] of [
     ["21.1","21.3"],["yes","no"],["<pre>if (a)  b()</pre>","<pre>if (a) b()</pre>"],
     ["<code>SELECT<br>1</code>","<code>SELECT1</code>"],
+    ["<code>git</code> <code>status</code>","<code>git</code><code>status</code>"],
+    ["Run <code>git</code> status","Run<code>git</code>status"],
     ["<pre><div>one</div><div>two</div></pre>","<pre><div>onetwo</div></pre>"],
     ['Timeout: <input readonly value="30">','Timeout: <input readonly value="60">'],
     ['Allow <input type="checkbox" checked>','Allow <input type="checkbox">'],
@@ -240,6 +242,47 @@ test("a local citation remains readable when a direct index becomes available",a
   for (const hit of [shared,direct]) {
     assert.equal((await readPublicProduct(store,{documentId:alias,chunkId:String(hit.chunkId)},control as never)).body,hit.snippet);
   }
+});
+
+test("a unique remote passage spans two real chunks, survives missing snippets and supersedes provisional owner hits",async t => {
+  const {store,controller,ingest,stage,control} = fixture(t);
+  const body = "Start " + "X".repeat(1980) + " unique boundary " + "Y".repeat(500);
+  const owner = ingest("21.1",help(1,body)), alias = ingest("21.3",help(2,body));
+  controller.publish((await stage([owner],"owner")).id,1);
+  controller.publish((await stage([alias],"alias")).id,1);
+  const chunks = store.db.prepare("SELECT id,content FROM knowledge_chunks WHERE document_id=? ORDER BY ordinal")
+    .all(alias) as {id:string;content:string}[];
+  assert.equal(chunks.length,2);
+  const span = chunks[0].content.slice(-100) + chunks[1].content.slice(0,100);
+  store.db.prepare("UPDATE knowledge_weknora_documents SET external_chunk_ids_json=?").run(JSON.stringify(["c1","c2"]));
+  control.client.getChunk = async chunkId => ({documentId:"remote1",chunkId,content:chunkId==="c2" ? span : "Absent navigation",isEnabled:true,indexStatus:"ready"});
+  control.client.search = async () => ({retrievalRunId:"run",references:["c1","c2"].map(chunkId =>
+    ({provider:"weknora" as const,documentId:"remote1",chunkId,snippet:"",retrievalRunId:"run"}))});
+  const input = {query:"Calibration"};
+  const hits = (await searchPublicProductChunks(store,input,control as never)).references;
+  assert.deepEqual(hits.map(r=>[r.documentId,r.chunkId]),chunks.map(c=>[alias,c.id]));
+  assert.equal((await searchPublicProductChunks(store,{...input,limit:1},control as never)).references[0].documentId,alias);
+  const [match] = await searchProductBackend(store,{...input,productVersion:"21.3",userId:1},control as never);
+  assert.equal(match.id,alias);
+  assert.equal((match.citations as unknown[]).length,2);
+});
+
+test("a failed reuse check is checkpointed before the failure hook and can retry without uploading",async t => {
+  const {controller,ingest,ingestor,stage,writes} = fixture(t);
+  const owner=ingest("21.1",help(1)),alias=ingest("21.3",help(3));
+  controller.publish((await stage([owner],"owner")).id,1);
+  const input={localDocumentIds:[alias],idempotencyKey:"retry-lookup",parserVersion:"v1",actorId:1};
+  let failures=0;
+  const model=ingestor.modelForReuse.bind(ingestor);
+  ingestor.modelForReuse=async()=>{throw new Error("provenance unavailable");};
+  const failed=await controller.createFromLocal(input,ingestor,undefined,{afterDocumentFailure:async()=>{failures++;}});
+  assert.equal(failed.mappingCounts.failed,1);
+  assert.equal(failures,1);
+  ingestor.modelForReuse=model;
+  const retried=await controller.createFromLocal({...input,retry:true},ingestor,undefined,{reuseOnly:true});
+  assert.equal(retried.report.reused,1);
+  assert.equal(writes.length,1);
+  controller.publish(retried.id,1);
 });
 
 test("different scope, language, parameter values and index generations are never reused",async t => {

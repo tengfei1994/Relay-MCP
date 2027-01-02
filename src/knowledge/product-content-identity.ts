@@ -35,9 +35,16 @@ export function helpContentIdentity(html: string, sourcePath = "") {
   find(parse(html));
   if (roots.length !== 1 || titles.length !== 1 || !titles[0] || trails.length !== 1 || !trails[0]) return;
   const tokens: unknown[] = [];
-  let pending = "", hasText = false, hasImage = false;
-  const flush = () => {
-    if (compact(pending)) { tokens.push(compact(pending)); hasText = true; }
+  let pending = "", hasText = false, hasImage = false, afterInline = false;
+  const flush = (inline = false) => {
+    const value = compact(pending);
+    if (value) {
+      const leading = afterInline && /^\s/.test(pending) ? " " : "";
+      const trailing = inline && /\s$/.test(pending) ? " " : "";
+      tokens.push(leading + value + trailing);
+      hasText = true;
+    } else if (afterInline && inline && pending) tokens.push(" ");
+    afterInline = inline;
     pending = "";
   };
   function visit(node: Tree.Node) {
@@ -50,13 +57,13 @@ export function helpContentIdentity(html: string, sourcePath = "") {
     if (controls.has(tag)) {
       // Values, selected options and embedded examples need their complete
       // markup, including Boolean attributes absent from descendant text.
-      flush();
+      flush(true);
       tokens.push([tag,node.attrs,serialize(node)]);
       hasText ||= !!compact(text(node));
       return;
     }
     if (tag === "pre" || tag === "code" || hasClass(node,"codeSnippetBody")) {
-      flush();
+      flush(tag === "code");
       const literal = text(node);
       // Text alone erases <br>, block boundaries and nested markup in examples.
       const nested = node.childNodes.some(child => "tagName" in child);
@@ -68,7 +75,7 @@ export function helpContentIdentity(html: string, sourcePath = "") {
       const src = attr(node, "src");
       if (!/(?:^|\/)template\/packages\//i.test(src)) {
         hasImage = true;
-        flush(); tokens.push(["image",src,attr(node,"alt"),attr(node,"title")]);
+        flush(true); tokens.push(["image",src,attr(node,"alt"),attr(node,"title")]);
       }
       return;
     }
@@ -77,25 +84,26 @@ export function helpContentIdentity(html: string, sourcePath = "") {
       // Numbered sibling links move between releases. Keep their visible label
       // and fragment; other destinations, including external URLs, are evidence.
       if (href) {
-        flush();
+        flush(true);
         tokens.push(["link",compact(text(node)) ? href.replace(/^(?:\.\/)?topic\d+\.html?(?=#|$)/i,"<topic>") : href]);
       }
     }
     const block = ["div","p","section","article"].includes(tag);
+    const inline = ["a","del","s","sub","sup"].includes(tag);
     if (block) pending += " ";
     if (structure.has(tag)) {
-      flush();
+      flush(inline);
       tokens.push([tag,attr(node,"start"),attr(node,"rowspan"),attr(node,"colspan"),attr(node,"value")]);
     }
     node.childNodes.forEach(visit);
-    if (structure.has(tag) || (tag === "a" && attr(node,"href"))) { flush(); tokens.push(["end",tag]); }
+    if (structure.has(tag) || (tag === "a" && attr(node,"href"))) { flush(inline); tokens.push(["end",tag]); }
     if (block) pending += " ";
   }
   visit(roots[0]); flush();
   // Some exports put the vendor feedback notice inside the body. Only
   // strip the fixed, terminal notice, including its own contact link.
   const contact = "https://resource.digital.thermofisher.com/contacts";
-  if (/^© \d{4} Thermo Fisher Scientific\. All rights reserved\. Thermo Fisher Scientific is interested in receiving any comments you have regarding this documentation\. Contact details can be found at:$/.test(String(tokens.at(-5))) &&
+  if (/^© \d{4} Thermo Fisher Scientific\. All rights reserved\. Thermo Fisher Scientific is interested in receiving any comments you have regarding this documentation\. Contact details can be found at:$/.test(String(tokens.at(-5)).trim()) &&
       JSON.stringify(tokens.slice(-4)) === JSON.stringify([["link",contact],contact,["end","a"],"."])) tokens.splice(-5);
   // A generated field label can repeat the C# attribute verbatim. Keep a
   // missing or conflicting identifier, and never edit the declaration.

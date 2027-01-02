@@ -15,7 +15,7 @@ import { compareDocumentImages, type ImageChange } from "./product-image-diff.js
 import { queryAndAugmentProductCandidates, type ProductGraphCandidate } from "./product-graph-augment.js";
 export interface ProductBackendControlPlane {
   knowledgeBaseId: string;
-  client: Pick<WeKnoraClient, "search" | "readDocument">;
+  client: Pick<WeKnoraClient, "search" | "readDocument"> & Partial<Pick<WeKnoraClient,"getChunk">>;
 }
 export interface ProductBackendScope { userId: number; isAdmin?: boolean; projectId?: string; environment?: string; }
 export type ProductBackendSearchInput = ProductDocumentSearchRequest & ProductBackendScope & {engineOnly?: boolean; productVersion?: string; intent?: Partial<IntentEnvelope>};
@@ -245,6 +245,25 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
   const result = await engine(() => control.client.search({ query: input.query!.trim(), knowledgeIds: [...byExternalId.keys()], limit: Math.min(200, limit), distinctDocuments: true,
     documentMetadata: Object.fromEntries([...byExternalId].map(([id,group]) => [id,metadata(group[0])])) }));
   if (result.degraded) throw new WeKnoraError("unavailable", "Product Knowledge search is degraded; no local fallback was used");
+  const passages = new Map<string,string>();
+  for (const ref of result.references) {
+    const original = byExternalId.get(ref.documentId);
+    if (!original) throw new WeKnoraError("invalid_response", "Product Knowledge returned a reference outside the authorized scope");
+    const chunkId = ref.chunkId;
+    if (!chunkId || !chunkIds(original[0]).includes(chunkId))
+      throw new WeKnoraError("invalid_response", "Product Knowledge returned an unverified chunk reference");
+    if (!original.some(r => r.rag_alias) || (!control.client.getChunk && ref.snippet?.trim())) continue;
+    const key = JSON.stringify([ref.documentId,chunkId]);
+    if (passages.has(key)) continue;
+    const chunk = await engine(async () => {
+      if (control.client.getChunk) return control.client.getChunk(chunkId);
+      const doc = await control.client.readDocument(ref.documentId,{expectedNormalizedSha256:String(original[0].normalized_content_sha256)});
+      return doc.documentId === ref.documentId && doc.parseStatus === "completed" ? doc.chunks.find(c => c.chunkId === chunkId) : undefined;
+    });
+    if (!chunk || chunk.chunkId !== chunkId || chunk.documentId !== ref.documentId || chunk.isEnabled === false ||
+        (chunk.indexStatus && chunk.indexStatus !== "ready")) throw new WeKnoraError("invalid_response","Invalid shared Product chunk");
+    passages.set(key,chunk.content);
+  }
   assertScope(store, input);
   const current = engineCandidates(store,publishedRows(store,input,control.knowledgeBaseId),input.query);
   const found = new Map<string, Row>();
@@ -252,7 +271,8 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
   for (const ref of result.references) {
     const candidates = current.get(ref.documentId);
     if (!candidates || !byExternalId.has(ref.documentId)) throw new WeKnoraError("invalid_response", "Product Knowledge returned a reference outside the authorized scope");
-    for (const {row,local:chunk} of evidence(candidates,ref.snippet ?? "")) {
+    const passage = passages.get(JSON.stringify([ref.documentId,ref.chunkId])) ?? ref.snippet ?? "";
+    for (const {row,local:chunk} of evidence(candidates,passage)) {
       const id = engineLocalId(row);
       if (!byExternalId.get(ref.documentId)?.some(old => engineLocalId(old) === id && old.raw_sha256 === row.raw_sha256))
         throw new WeKnoraError("invalid_response", "Product publication changed during search");

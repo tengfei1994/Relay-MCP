@@ -108,12 +108,12 @@ export function editionInfo(row: EditionInfo) {
 // Return a real chunk from the requested original, including its own ordinal.
 type LocalChunk = { id:string;content:string;ordinal:number };
 export function editionEvidence(store: KnowledgeStore) {
-  const cache = new Map<string,LocalChunk[]>();
+  const cache = new Map<string,{body:string;ranges:ReturnType<typeof localChunkRanges>;valid:LocalChunk[]}>();
   function load(id:string) {
     const cached = cache.get(id);
     if (cached) return cached;
     const body = store.db.prepare("SELECT body FROM knowledge_documents WHERE id=?").pluck().get(id);
-    if (typeof body !== "string") return [];
+    if (typeof body !== "string") return;
     const ranges = localChunkRanges(body);
     const rows = store.db.prepare("SELECT id,content,ordinal FROM knowledge_chunks WHERE document_id=? ORDER BY ordinal")
       .all(id) as LocalChunk[];
@@ -121,24 +121,38 @@ export function editionEvidence(store: KnowledgeStore) {
       const range = ranges[ordinal];
       return range && content === body.slice(range.start,range.end);
     });
-    cache.set(id,valid);
-    return valid;
+    const source = {body,ranges,valid};
+    cache.set(id,source);
+    return source;
   }
-  // Query terms alone cannot locate a quotation. Require an actual span of
-  // the retrieved evidence in one unique chunk, preserving code whitespace.
+  // The two splitters have different boundaries. Locate the entire quotation
+  // exactly once, then cite the local chunks it intersects in source order.
+  function locate(id:string,passage:string) {
+    const source = load(id);
+    if (!source || !passage) return [];
+    const {body,ranges,valid} = source;
+    const start = body.indexOf(passage);
+    if (start >= 0) {
+      if (body.indexOf(passage,start+1) >= 0) return [];
+      const end = start + passage.length;
+      const matches = valid.filter(({ordinal}) => {
+        const range = ranges[ordinal];
+        return range.start < end && range.end > start;
+      });
+      return matches.length === ranges.filter(r => r.start < end && r.end > start).length ? matches : [];
+    }
+    // Different navigation can surround the same complete section.
+    const matches = valid.filter(({content}) => content.length >= 32 && passage.includes(content));
+    return matches.length === 1 && body.indexOf(matches[0].content) === body.lastIndexOf(matches[0].content) ? matches : [];
+  }
   return (editions:(Row & EditionInfo)[],match:string) => {
     const passage = match.trim();
-    const found = new Map<string,{row:Row & EditionInfo; local?:LocalChunk}>();
+    const found: {row:Row & EditionInfo; local?:LocalChunk}[] = [];
     for (const row of editions) {
-      if (row.fallbackFor && found.has(String(row.fallbackFor))) continue;
-      const id = engineLocalId(row);
-      if (!row.rag_alias) { found.set(id,{row}); continue; }
-      if (!passage) continue;
-      const matches = load(id).filter(({content}) => content.trim() === passage ||
-        (passage.length >= 8 && content.includes(passage)) ||
-        (content.trim().length >= 32 && passage.includes(content.trim())));
-      if (matches.length === 1) found.set(id,{row,local:matches[0]});
+      if (row.fallbackFor && found.some(hit => engineLocalId(hit.row) === row.fallbackFor)) continue;
+      if (!row.rag_alias) { found.push({row}); continue; }
+      for (const local of locate(engineLocalId(row),passage)) found.push({row,local});
     }
-    return found.values();
+    return found;
   };
 }

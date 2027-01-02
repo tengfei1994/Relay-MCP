@@ -101,13 +101,16 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
   const metadata = Object.fromEntries([...byExternal].map(([id,editions]) => [id, sourceMetadata(editions[0])]));
   const result = await engine(() => control.client.search({ query, knowledgeIds: [...byExternal.keys()], documentMetadata: metadata, limit:Math.min(200,limit*3), distinctDocuments: false }));
   if (result.degraded) throw new Error("Product Knowledge engine is unavailable");
-  const hits = [];
+  const collected = [];
+  let confirmed = 0;
+  const preferred = new Set<string>();
+  const pending = new Set<string>();
   const seen = new Set<string>();
   const evidence = editionEvidence(store);
   for (const ref of result.references) {
     const editions = byExternal.get(ref.documentId);
     if (!editions || !ref.chunkId || !chunks(editions[0]).includes(ref.chunkId)) throw new Error("Product Knowledge returned an unverified chunk");
-    if (hits.length >= limit) continue;
+    if (confirmed >= limit && !pending.size) continue;
     const chunk = await engine(() => control.client.getChunk(ref.chunkId!));
     if (chunk.chunkId !== ref.chunkId || chunk.documentId !== ref.documentId || chunk.isEnabled === false || (chunk.indexStatus && chunk.indexStatus !== "ready")) throw new Error("Product Knowledge returned an invalid chunk");
     for (const {row,local} of evidence(editions,chunk.content)) {
@@ -124,10 +127,14 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
         ...editionInfo(row), ...sourceMetadata(row), snippet:source.chunk, sourceLocators, score:ref.score, retrievalRunId:result.retrievalRunId,
         citation:{documentId,chunkId,sourceLocators,ordinal:local?.ordinal,sourceLocator:local && publicSourceLocation(row.source_locator)},
         ...figures };
-      hits.push({ reference, source, row });
-      if (hits.length >= limit) break;
+      if (row.rag_alias) { preferred.add(documentId); pending.delete(documentId); }
+      if (row.fallbackFor && !preferred.has(String(row.fallbackFor))) pending.add(String(row.fallbackFor));
+      if (!row.fallbackFor) confirmed++;
+      collected.push({ reference, source, row });
     }
   }
+  // Decide across all chunks of a shared article before applying the user limit.
+  const hits = collected.filter(hit => !hit.row.fallbackFor || !preferred.has(String(hit.row.fallbackFor))).slice(0,limit);
   const references = hits.map(hit => hit.reference);
   if (images) {
     const signatures = await imageSignatures(store, references.flatMap(r => r.images ?? []));

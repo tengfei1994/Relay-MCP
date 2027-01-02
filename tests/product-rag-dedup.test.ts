@@ -40,6 +40,7 @@ test("content proof tolerates template changes but protects parameters, literals
     ["<code>SELECT<br>1</code>","<code>SELECT1</code>"],
     ["<code>git</code> <code>status</code>","<code>git</code><code>status</code>"],
     ["Run <code>git</code> status","Run<code>git</code>status"],
+    ['Run <span class="codeSnippetBody">git</span> status','Run<span class="codeSnippetBody">git</span>status'],
     ["<pre>read topic42.html</pre>","<pre>read topic83.html</pre>"],
     ['<pre><a href="topic1.html#a">F</a></pre>','<pre><a href="topic1.html#b">F</a></pre>'],
     ["<pre><div>one</div><div>two</div></pre>","<pre><div>onetwo</div></pre>"],
@@ -835,6 +836,36 @@ test("overlapping retries of an identical proof produce one shared checkpoint an
   assert.equal(writes.length,1);
   assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_audit WHERE action='knowledge.migration.reuse_document' AND entity_id=?").pluck().get(one.id),1);
   controller.publish(one.id,1);
+});
+
+test("late upload errors and callbacks cannot undo an independently verified physical checkpoint",async t=>{
+  const {store,controller,ingest,stage,model}=fixture(t);
+  for (const callback of [false,true]) {
+    const id=ingest(callback ? "21.2" : "21.1",help(1,"Calibration "+String(callback)));
+    const key="direct-"+String(callback);
+    let started!:()=>void, finish!:()=>void;
+    const pending=new Promise<void>(resolve=>{started=resolve;});
+    const gate=new Promise<void>(resolve=>{finish=resolve;});
+    const slow=new WeKnoraIngestor(store,{
+      async getModelProvenance(){return model;},
+      async upsertDocument(_input,options) {
+        started();
+        await gate;
+        if (callback) await options?.onAccepted?.({externalDocumentId:"remote2",knowledgeBaseId:"kb",parseStatus:"pending"});
+        throw Error("late timeout");
+      }
+    });
+    const delayed=controller.createFromLocal({actorId:1,localDocumentIds:[id],idempotencyKey:key,parserVersion:"v1"},slow);
+    await pending;
+    const success=await stage([id],key);
+    const state=()=>store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE idempotency_key=?").get(key+":"+id);
+    const before=state();
+    finish();
+    assert.equal((await delayed).report.failed,0);
+    assert.deepEqual(state(),before);
+    assert.equal(store.db.prepare("SELECT engine_status FROM knowledge_product_documents WHERE id=?").pluck().get(id),"staged");
+    controller.publish(success.id,1);
+  }
 });
 
 test("a delayed lookup failure cannot overwrite a concurrent shared proof",async t=>{

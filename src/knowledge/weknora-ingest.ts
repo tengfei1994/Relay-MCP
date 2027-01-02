@@ -56,25 +56,28 @@ export function productIndexText(store: KnowledgeStore, id: string | undefined, 
     SELECT p.source_path,p.parser_version,p.document_type,p.normalized_content_sha256,
       json_extract(p.metadata_json,'$.pdfExtraction') AS pdf_extraction,
       json_extract(p.metadata_json,'$.normalizedContentSha256') AS metadata_sha,
-      (SELECT r.normalized_content_sha256 FROM knowledge_product_revisions r WHERE r.id=p.revision_id
-        AND r.parser_version=p.parser_version AND r.body=d.body) AS revision_sha
+      json_extract(p.metadata_json,'$.parserVersion') AS metadata_parser,
+      r.normalized_content_sha256 AS revision_sha,r.parser_version AS revision_parser
     FROM knowledge_documents d
     JOIN knowledge_product_documents p ON p.id=d.id AND p.source_sha256=d.source_sha256 AND p.version=d.samplemanager_version
+    LEFT JOIN knowledge_product_revisions r ON r.id=p.revision_id AND r.body=d.body
     JOIN knowledge_product_classifications c ON c.document_id=d.id AND
       (c.classification='product' OR (c.classification='project' AND ?=0))
     WHERE d.id=? AND d.kind='product_document' AND d.lifecycle IN ('approved','verified')
       AND d.source_sha256=? AND d.samplemanager_version=? AND d.body=?`).get(Number(rendered), id, source.rawSha256, source.productVersion, body) as
       { source_path:string; parser_version:string; document_type:string; normalized_content_sha256:string; pdf_extraction:string|null;
-        metadata_sha:string|null; revision_sha:string|null } | undefined : undefined;
+        metadata_sha:string|null; revision_sha:string|null; metadata_parser:string|null; revision_parser:string|null } | undefined : undefined;
   const html = revision && /\.html?$/i.test(revision.source_path) && revision.document_type !== "pdf";
   const legacy = source.parserVersion === RENDERED_HTML2_PARSER;
-  // Legacy asynchronous PDF repairs updated the revision and metadata but could leave the fallback digest in the column.
+  // Legacy PDF repairs updated the revision and metadata but could leave the fallback digest and parser in the columns.
   const historicalPdf = replayPublishedPdf && !rendered && revision?.pdf_extraction === "pdf-parse" &&
     /\.pdf$/i.test(revision.source_path) && /^html-[23]$/.test(revision.parser_version);
   const verified = revision && (source.sourcePath === undefined || source.sourcePath === revision.source_path) && (
     legacy ? html && revision.parser_version === "html-2" :
       revision.revision_sha === hash(body) &&
-      (revision.normalized_content_sha256 === revision.revision_sha || (historicalPdf && revision.metadata_sha === revision.revision_sha)) && (
+      ((revision.parser_version === revision.revision_parser && revision.normalized_content_sha256 === revision.revision_sha) ||
+        (historicalPdf && revision.metadata_sha === revision.revision_sha && revision.metadata_parser === revision.revision_parser &&
+          (revision.parser_version === revision.revision_parser || (revision.parser_version === "html-2" && revision.revision_parser === "html-3")))) && (
         (html && revision.parser_version === "html-3") ||
         (/\.pdf$/i.test(revision.source_path) && revision.pdf_extraction === "pdf-parse" &&
           (revision.parser_version === PDF_PARSER_VERSION || historicalPdf))
@@ -364,6 +367,8 @@ export class WeKnoraIngestor {
       if (provenance && (provenance.knowledgeBaseId !== external.knowledgeBaseId || (input.modelProvenance && JSON.stringify(provenance) !== JSON.stringify(input.modelProvenance)))) throw new WeKnoraIngestError("model_provenance_mismatch", "Accepted upload does not match the frozen model binding");
       const collision = this.assertExternalIdentity(external.externalDocumentId, identityHash, id);
       if (collision && collision.id !== id) throw new WeKnoraIngestError("external_identity_conflict", "Accepted upload belongs to another mapping");
+      // A concurrent attempt can finish while this writer is still polling.
+      if (isVerifiedWeKnoraDocument(current)) return;
       this.store.db.prepare("UPDATE knowledge_weknora_documents SET external_document_id=?,external_knowledge_base_id=?,upstream_parse_status=?,model_provenance_json=?,upstream_verified_at=NULL,external_chunk_ids_json='[]',status='staged',failure_code=NULL,failure_message=NULL,attempt_count=?,updated_at=? WHERE id=?")
         .run(external.externalDocumentId, external.knowledgeBaseId ?? null, external.parseStatus ?? "pending", JSON.stringify(provenance ?? {}), attempts, this.clock().toISOString(), id);
     }).immediate();
@@ -379,19 +384,28 @@ export class WeKnoraIngestor {
       const external = verifiedExternal(result, input.modelProvenance);
       const collision = this.assertExternalIdentity(external.externalDocumentId, identityHash, id);
       if (collision && collision.id !== id) throw new WeKnoraIngestError("external_identity_conflict", "Retry returned another document identity");
-      const now = this.clock().toISOString();
-      const updated = this.store.db.prepare("UPDATE knowledge_weknora_documents SET external_document_id=?,external_knowledge_base_id=?,external_chunk_ids_json=?,upstream_parse_status='completed',upstream_verified_at=?,model_provenance_json=?,status='staged',failure_code=NULL,failure_message=NULL,attempt_count=?,updated_at=? WHERE id=? AND status='staged' AND external_document_id=?")
-        .run(external.externalDocumentId, external.knowledgeBaseId ?? null, JSON.stringify(external.externalChunkIds), now, JSON.stringify(external.modelProvenance ?? {}), attempts, now, id, external.externalDocumentId);
-      if (updated.changes !== 1) throw new WeKnoraIngestError("ingest_state_conflict", "Document state changed before readiness was recorded");
-      const staged = this.get(id)!;
-      if (input.productDocumentId) syncProductDocumentEngineProjection(this.store, input.productDocumentId, staged);
-      this.store.audit({ projectId: input.projectId, action: "knowledge.weknora.stage", entityType: "weknora_document", entityId: id, details: { externalDocumentId: external.externalDocumentId, normalizedContentSha256, identityHash, status: "staged", retry: true, attemptCount: attempts } });
-      return staged;
+      return this.store.db.transaction(() => {
+        const now = this.clock().toISOString();
+        const updated = this.store.db.prepare("UPDATE knowledge_weknora_documents SET external_document_id=?,external_knowledge_base_id=?,external_chunk_ids_json=?,upstream_parse_status='completed',upstream_verified_at=?,model_provenance_json=?,status='staged',failure_code=NULL,failure_message=NULL,attempt_count=?,updated_at=? WHERE id=? AND status='staged' AND external_document_id=? AND upstream_verified_at IS NULL")
+          .run(external.externalDocumentId, external.knowledgeBaseId ?? null, JSON.stringify(external.externalChunkIds), now, JSON.stringify(external.modelProvenance ?? {}), attempts, now, id, external.externalDocumentId);
+        if (updated.changes !== 1) throw new WeKnoraIngestError("ingest_state_conflict", "Document state changed before readiness was recorded");
+        const staged = this.get(id)!;
+        if (input.productDocumentId) syncProductDocumentEngineProjection(this.store, input.productDocumentId, staged);
+        this.store.audit({ projectId: input.projectId, action: "knowledge.weknora.stage", entityType: "weknora_document", entityId: id, details: { externalDocumentId: external.externalDocumentId, normalizedContentSha256, identityHash, status: "staged", retry: true, attemptCount: attempts } });
+        return staged;
+      }).immediate();
     } catch (error) {
       const code = failureCode(error); const message = sanitizeFailureMessage(error);
-      const failed = this.store.db.prepare("UPDATE knowledge_weknora_documents SET status='failed',failure_code=?,failure_message=?,upstream_verified_at=NULL,attempt_count=?,updated_at=? WHERE id=? AND status IN ('staged','failed')").run(code, message, attempts, this.clock().toISOString(), id);
-      if (input.productDocumentId) markProductDocumentEngineFailure(this.store, input.productDocumentId, { code, message }, attempts);
-      if (failed.changes) this.store.audit({ projectId: input.projectId, action: "knowledge.weknora.stage", entityType: "weknora_document", entityId: id, details: { status: "failed", failureCode: code, normalizedContentSha256, attemptCount: attempts } });
+      const winner = this.store.db.transaction(() => {
+        const current = this.get(id);
+        if (!current || current.status === "deprecated") return;
+        if (isVerifiedWeKnoraDocument(current) && (current.status === "staged" || current.status === "published")) return current;
+        if (current.status === "published") return;
+        this.store.db.prepare("UPDATE knowledge_weknora_documents SET status='failed',failure_code=?,failure_message=?,upstream_verified_at=NULL,attempt_count=?,updated_at=? WHERE id=? AND status IN ('staged','failed')").run(code, message, attempts, this.clock().toISOString(), id);
+        if (input.productDocumentId) markProductDocumentEngineFailure(this.store, input.productDocumentId, { code, message }, attempts);
+        this.store.audit({ projectId: input.projectId, action: "knowledge.weknora.stage", entityType: "weknora_document", entityId: id, details: { status: "failed", failureCode: code, normalizedContentSha256, attemptCount: attempts } });
+      }).immediate();
+      if (winner) return winner;
       throw new WeKnoraIngestError(code, `WeKnora ingest failed (${code}): ${message}`);
     }
   }

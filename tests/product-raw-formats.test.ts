@@ -130,6 +130,10 @@ test('a native PDF with a historical HTML label upgrades its proof without rewri
       assert.match(productIndexText(store,id,before.body,generic,true),/Already extracted/);
       assert.throws(() => productIndexText(store,id,before.body,generic), /approved extracted/);
       assert.throws(() => productIndexText(store,id,before.body,source,true), /approved extracted/);
+      store.db.prepare("UPDATE knowledge_product_documents SET parser_version='html-2' WHERE id=?").run(id);
+      assert.match(productIndexText(store,id,before.body,generic,true),/Already extracted/);
+      assert.throws(() => productIndexText(store,id,before.body,generic), /approved extracted/);
+      assert.throws(() => productIndexText(store,id,before.body,source,true), /approved extracted/);
       store.db.prepare("UPDATE knowledge_product_documents SET metadata_json=json_remove(metadata_json,'$.normalizedContentSha256') WHERE id=?").run(id);
       assert.throws(() => productIndexText(store,id,before.body,generic,true), /approved extracted/);
       throw new Error('restore fixture');

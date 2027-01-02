@@ -91,7 +91,7 @@ export function helpContentIdentity(html: string, sourcePath = "") {
       return;
     }
     if (tag === "pre" || tag === "code" || hasClass(node,"codeSnippetBody")) {
-      flush(tag === "code");
+      flush(!["pre","div","section","article","p"].includes(tag));
       const literal = text(node);
       // Text alone erases <br>, block boundaries and nested markup in examples.
       const nested = node.childNodes.some(child => "tagName" in child);

@@ -8,6 +8,10 @@ const hasClass = (node: Tree.Element, name: string) => attr(node,"class").split(
 const text = (node: Tree.Node): string => "value" in node ? node.value : "childNodes" in node ? node.childNodes.map(text).join("") : "";
 const structure = new Set(["table","caption","colgroup","col","thead","tbody","tfoot","tr","th","td","ol","ul","li","dl","dt","dd","sup","sub","del","s","strike","ins","br","h1","h2","h3","h4","h5","h6"]);
 const controls = new Set(["input","select","textarea","button","option","optgroup","output","progress","meter","object","embed","svg","math","audio","video","iframe"]);
+// Restrict presentation-only classes to known export wrappers. A custom
+// class may change visibility through a linked stylesheet.
+const layoutClasses = new Set(["i-body-content","i-page-title","i-page-title-text","i-description-content",
+  "i-section-heading","i-section-heading-icon","i-section-heading-text","i-section-content","i-sub-heading","i-tab-container"]);
 function helpLink(node:Tree.Element, href:string) {
   return compact(text(node)) ? href.replace(/^(?:\.\/)?topic\d+\.html?(?=#|$)/i,"<topic>") : href;
 }
@@ -73,7 +77,10 @@ export function helpContentIdentity(html: string, sourcePath = "") {
     const tag = node.tagName;
     if (["script","style","template","noscript"].includes(tag) || hasClass(node,"i-in-this-topic-container")) return;
     if (attr(node,"id") === "i-footer-content") return;
-    if (node.attrs.some(a => ["hidden","inert","style","title","lang","dir","role","translate","value","label","abbr","datetime"].includes(a.name) ||
+    // Both forms identify the same Innovasys C# sample wrapper.
+    const syntax = tag==="div" && attr(node,"id")==="i-syntax-CS" && /^(?:i-code )?i-filtered-content-CS$/.test(attr(node,"class"));
+    const customClass = !syntax && attr(node,"class").split(/\s+/).some(c=>c && !layoutClasses.has(c));
+    if (customClass || node.attrs.some(a => ["hidden","inert","style","title","lang","dir","role","translate","value","label","abbr","datetime"].includes(a.name) ||
         a.name.startsWith("aria-") || a.name.startsWith("data-"))) {
       flush(true);
       if (!madcap) normalizeExampleLinks(node);

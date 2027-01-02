@@ -276,10 +276,12 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
       // A legacy parser flattens links. A unique plain-text hit may have a
       // second, equally valid location inside the newer edition's markup.
       // Do not treat literal tags from the middle of a code example as markup.
-      if (!/[<>]/.test(passage)) {
+      if (!/<\/?[\w-]+(?:\s[^<>]*)?\/?>/.test(passage)) {
         const span = visibleSpan(passage).value.trim();
         const rendered = source.rendered ??= visibleSpan(body);
-        if (span && rendered.value.indexOf(span)!==rendered.value.lastIndexOf(span)) return [];
+        const offset = rendered.value.indexOf(span);
+        if (!span || offset<0 || offset!==rendered.value.lastIndexOf(span) ||
+            rendered.offsets[offset]<start || rendered.offsets[offset]>=start+passage.length) return [];
       }
       return intersect(start,start+passage.length);
     }

@@ -57,6 +57,7 @@ test("content proof tolerates template changes but protects parameters, literals
     ["<table><tr><td>A</td><td>B</td></tr></table>","<table><tr><td>AB</td></tr></table>"],
     ["<ol><li>Open</li><li>Save</li></ol>","<ol reversed><li>Open</li><li>Save</li></ol>"],
     ["Feature <span hidden>not </span>supported","Feature <span>not </span>supported"],
+    ['Feature <span class="hidden">not </span>supported','Feature <span>not </span>supported'],
     ['Feature <span style="font-size:0">not </span>supported','Feature <span>not </span>supported'],
     ['<span style="text-decoration: line-through">30</span>','<span>30</span>'],
     ["<strike>retired</strike>","retired"],
@@ -763,6 +764,8 @@ test("a single literal alias match cannot hide another occurrence rendered as a 
     for(const citation of row.citations as {chunkId?:string}[]) assert.equal(citation.chunkId,undefined);
   }
   const get=control.client.getChunk;
+  control.client.getChunk=async id=>({...await get(id),content:"topic9.html"});
+  assert.deepEqual((await searchPublicProductChunks(store,input,control as never)).references,[]);
   control.client.getChunk=async id=>({...await get(id),content:"Last Calibration limit."});
   assert.equal((await searchPublicProductChunks(store,input,control as never)).references[0].documentId,alias);
 });

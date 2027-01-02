@@ -211,6 +211,13 @@ test('compiled help indexes extracted pages only and guards rendered revision id
     const example=await importKnowledgeProductsAsync(store,{root:dir,sampleManagerVersion:'21.1',idempotencyKey:'literal'});
     assert.equal(example.imported,1);
     assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_chunks WHERE instr(content,?)>0").pluck().get('const replacement = " � ";'),1);
+    const invalid=join(folder,'tolerance.html');
+    writeFileSync(invalid,Buffer.from('<h1>Tolerance</h1><p>Tolerance 10 ± 2</p>',"latin1"));
+    const before=store.db.prepare("SELECT count(*) FROM knowledge_documents").pluck().get();
+    const rejected=await importKnowledgeProductsAsync(store,{root:dir,sampleManagerVersion:'21.1',idempotencyKey:'operator'});
+    assert.equal(rejected.status,'failed');
+    assert.match(rejected.errors[0].error,/Unrecognized CHM text encoding/);
+    assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_documents").pluck().get(),before);
   } finally {
     if (prev === undefined) delete process.env.RELAY_CHM_EXTRACTOR; else process.env.RELAY_CHM_EXTRACTOR = prev;
     store.close(); rmSync(root, { recursive:true, force:true });

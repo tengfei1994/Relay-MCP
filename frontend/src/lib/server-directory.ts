@@ -32,6 +32,13 @@ export function currentSshTest(server: DirectoryServer, result?: SshTest) {
   if (result.error ? server.status !== "connected" : server.status === "connected") return result;
 }
 
+// A pending replacement can share the previous agent's ID and cached heartbeat.
+export function confirmedMachine(server: DirectoryServer) {
+  if (server.connectionMode === "agent" && (server.setupState === "online" || server.setupState === "offline")) {
+    return server.machine;
+  }
+}
+
 export function serverLabeler(servers: DirectoryServer[]) {
   const seen = new Set<string>();
   const duplicates = new Set<string>();
@@ -124,7 +131,7 @@ export function findServers(servers: DirectoryServer[], query: string) {
   const matches = (value?: string | null) => value?.toLowerCase().includes(text);
   return servers.filter(server => {
     const endpoint = server.connectionMode === "agent"
-      ? matches(server.machine) || matches(server.agentId) : matches(server.host);
+      ? matches(confirmedMachine(server)) || matches(server.agentId) : matches(server.host);
     return matches(server.name) || text === "#" + server.id || endpoint ||
       server.links.some(link => [link.projectName, link.environment, link.instanceName].some(matches));
   });

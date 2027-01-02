@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { connectionFor, currentSshTest, findServers, projectsById, serverDetailParams, serverLabeler, serverListParams, type DirectoryServer } from "../frontend/src/lib/server-directory.js";
+import { confirmedMachine, connectionFor, currentSshTest, findServers, projectsById, serverDetailParams, serverLabeler, serverListParams, type DirectoryServer } from "../frontend/src/lib/server-directory.js";
 
 const host: DirectoryServer = {
   name: "Lab", machine: "WS-10", agentId: "lab-agent", connectionMode: "agent",
@@ -94,6 +94,17 @@ test("search ignores old connection identities after changing modes", () => {
   assert.deepEqual(findServers([agent, key], "old"), []);
   assert.deepEqual(findServers([agent, key], "ws-10"), [agent]);
   assert.deepEqual(findServers([agent, key], "build.example"), [key]);
+});
+
+test("replacement agents do not inherit the previous machine while awaiting a heartbeat", () => {
+  for (const setupState of ["approved", "waiting", "unpaired", undefined]) {
+    const replacement = { ...host, setupState };
+    assert.equal(confirmedMachine(replacement), undefined);
+    assert.deepEqual(findServers([replacement], "WS-10"), []);
+    assert.deepEqual(findServers([replacement], "lab-agent"), [replacement]);
+  }
+  assert.equal(confirmedMachine(host), "WS-10");
+  assert.equal(confirmedMachine({ ...host, setupState: "offline" }), "WS-10");
 });
 
 test("search matches server identities, hosts and linked project data without duplicating rows", () => {

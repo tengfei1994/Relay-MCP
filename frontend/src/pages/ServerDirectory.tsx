@@ -7,7 +7,7 @@ import { DirectorySearch } from "../components/DirectorySearch";
 import { ServerGraphic } from "../components/SetupProgress";
 import { Button, Dialog, StatusPill } from "../components/ui";
 import { readSetup, setupWriter, type SetupTarget } from "../lib/server-setup";
-import { connectionFor, currentSshTest, findServers, heartbeatAge, projectsById, serverDetailParams, serverLabeler, serverListParams, type DirectoryServer, type SshTest } from "../lib/server-directory";
+import { confirmedMachine, connectionFor, currentSshTest, findServers, heartbeatAge, projectsById, serverDetailParams, serverLabeler, serverListParams, type DirectoryServer, type SshTest } from "../lib/server-directory";
 import { ServerInstances } from "./Instances";
 import type { InstanceRecord } from "../lib/instances";
 
@@ -20,6 +20,7 @@ type Actions = {
   onSetup: (server: DirectoryServer, start?: SetupTarget) => void;
   onEdit: (server: DirectoryServer) => void;
   onEditInstance: (instance: InstanceRecord) => void;
+  onDeleteInstance: (instance: InstanceRecord) => void;
   onDelete: (id: number) => void;
   onPushKey: (server: DirectoryServer) => void;
   onTest: (id: number) => void;
@@ -88,7 +89,7 @@ export function ServerDirectory({ requested, servers, onClose, onSwitch, ...acti
           const windows = server.os === "windows";
           const saved = user && readSetup(user.id, server);
           const projects = Array.from(projectsById(server.links).values(), links => links[0].projectName);
-          const machine = agent ? server.machine : server.host;
+          const machine = agent ? confirmedMachine(server) : server.host;
           const seen = !actions.stale && agent && (server.setupState === "online" || server.setupState === "offline") && server.lastSeenAt;
           return <Link className="server-entry" key={server.id} data-server={server.id} aria-haspopup="dialog"
             to={{ search: serverDetailParams(params, server.id).toString() }} state={{ serverList: true }} preventScrollReset>
@@ -154,13 +155,14 @@ function ServerDialog({ server, servers, label, onSwitch, onClose, ...actions }:
   </Dialog>;
 }
 
-function ServerDetails({ server, revision, stale, loading, onReload, onRefresh, onSetup, onEdit, onEditInstance, onPushKey, onDelete, onTest, tests }: Actions & { server: DirectoryServer }) {
+function ServerDetails({ server, revision, stale, loading, onReload, onRefresh, onSetup, onEdit, onEditInstance, onDeleteInstance, onPushKey, onDelete, onTest, tests }: Actions & { server: DirectoryServer }) {
   const { user } = useAuth();
   const [settings, setSettings] = useState(false);
   const [instancesLoaded, setInstancesLoaded] = useState(false);
   const onLoaded = useCallback(() => setInstancesLoaded(true), []);
   const agent = server.connectionMode === "agent";
   const windows = server.os === "windows";
+  const machine = confirmedMachine(server);
   const state = connectionFor(server, stale);
   const ready = state.group === "Ready";
   const test = stale ? undefined : currentSshTest(server, tests[server.id]);
@@ -184,7 +186,7 @@ function ServerDetails({ server, revision, stale, loading, onReload, onRefresh, 
         <div className="server-metadata">
           <span>{windows ? "Windows" : "Linux"} · {agent ? "Relay Agent" : "SSH"}</span>
           {!agent && <span>{endpoint}</span>}
-          {ready && agent && server.machine && server.machine !== server.name && <span>Machine <strong>{server.machine}</strong></span>}
+          {ready && machine && machine !== server.name && <span>Machine <strong>{machine}</strong></span>}
           {agent && seen && <span>Last seen <time dateTime={seen} title={new Date(seen).toLocaleString()}>{heartbeatAge(seen)}</time></span>}
         </div>
         {hint && <p className="server-hint">{hint}</p>}
@@ -210,8 +212,8 @@ function ServerDetails({ server, revision, stale, loading, onReload, onRefresh, 
       <div className="server-settings" id="server-settings" hidden={!settings}>
         <dl className="server-facts">
           {agent ? <>
-            {(!ready || !server.machine || server.machine === server.name) &&
-              <div><dt>Machine</dt><dd>{server.machine || "Not reported"}</dd></div>}
+            {(!ready || !machine || machine === server.name) &&
+              <div><dt>Machine</dt><dd>{machine || "Not reported"}</dd></div>}
             <div><dt>Agent ID</dt><dd>{server.agentId || "Not assigned"}</dd></div>
           </> : <>
             <div><dt>Host</dt><dd>{server.host}</dd></div>
@@ -235,7 +237,7 @@ function ServerDetails({ server, revision, stale, loading, onReload, onRefresh, 
             <ScanLine size={16}/><span>Scan<span className="server-action-object"> instances</span></span>
           </Button>}
         </div>
-        <ServerInstances key={revision} serverId={server.id} onChange={onRefresh} onEdit={onEditInstance} onLoaded={onLoaded}
+        <ServerInstances key={revision} serverId={server.id} onDelete={onDeleteInstance} onEdit={onEditInstance} onLoaded={onLoaded}
           onLink={ready ? instance => onSetup(server, { stage: "link", instanceId: instance.id, instanceRevision: instance.revision }) : undefined}/>
       </section>}
       <ServerProjects server={server} layoutReady={!windows || instancesLoaded}

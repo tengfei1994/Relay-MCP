@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Boxes, ChevronDown, Pencil, Trash2, Link2 } from "lucide-react";
 import { requiresReview } from "../lib/server-setup";
 import { api } from "../api/client";
-import { Button, ConfirmDialog, Drawer, Field, Input, Select, Skeleton, StatusPill, Textarea, useToast } from "../components/ui";
+import { Button, Drawer, Field, Input, Select, Skeleton, StatusPill, Textarea, useToast } from "../components/ui";
 import { errorMessage, instanceFrom, instancesFrom, runtimeLabel, type InstanceRecord } from "../lib/instances";
 
 type EditForm = InstanceRecord & {
@@ -12,16 +12,14 @@ type EditForm = InstanceRecord & {
   targetFramework: string;
 };
 
-export function ServerInstances({ serverId, onLink, onChange, onEdit, onLoaded }: {
+export function ServerInstances({ serverId, onLink, onDelete, onEdit, onLoaded }: {
   serverId: number;
   onEdit: (instance: InstanceRecord) => void;
   onLoaded: () => void;
   onLink?: (instance: InstanceRecord) => void;
-  onChange: () => void;
+  onDelete: (instance: InstanceRecord) => void;
 }) {
-  const toast = useToast();
   const [instances, setInstances] = useState<InstanceRecord[]>([]);
-  const [deleteTarget, setDeleteTarget] = useState<InstanceRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [listAttempt, setListAttempt] = useState(0);
   const [listError, setListError] = useState("");
@@ -36,19 +34,6 @@ export function ServerInstances({ serverId, onLink, onChange, onEdit, onLoaded }
       .finally(() => { if (active) { setLoading(false); onLoaded(); } });
     return () => { active = false; };
   }, [serverId, listAttempt, onLoaded]);
-
-  const remove = async () => {
-    if (!deleteTarget) return;
-    try {
-      await api.deleteInstance(deleteTarget.id);
-      setInstances((items) => items.filter((item) => item.id !== deleteTarget.id));
-      setDeleteTarget(null);
-      onChange();
-      toast.success("Instance deleted.");
-    } catch (reason: unknown) {
-      throw new Error(errorMessage(reason));
-    }
-  };
 
   return (
     <div className="server-instances">
@@ -86,7 +71,7 @@ export function ServerInstances({ serverId, onLink, onChange, onEdit, onLoaded }
             <div className="server-controls">
               {onLink && <Button size="sm" variant="ghost" onClick={() => onLink(instance)}><Link2 size={15} />Link this instance</Button>}
               <Button onClick={() => onEdit(instance)} variant="ghost" size="sm"><Pencil size={15} />Edit instance</Button>
-              <Button onClick={() => setDeleteTarget(instance)} variant="ghost" size="sm" className="server-delete"><Trash2 size={15}/>Delete instance</Button>
+              <Button onClick={() => onDelete(instance)} variant="ghost" size="sm" className="server-delete"><Trash2 size={15}/>Delete instance</Button>
             </div>
           </details>
         </div>
@@ -96,7 +81,6 @@ export function ServerInstances({ serverId, onLink, onChange, onEdit, onLoaded }
         {listError} <Button variant="ghost" onClick={() => setListAttempt(value => value + 1)}>Retry</Button>
       </p>}
       {!loading && !listError && !instances.length && <p className="server-note">No saved instances.{onLink && " Scan this server to find installations."}</p>}
-      <ConfirmDialog open={Boolean(deleteTarget)} onClose={() => setDeleteTarget(null)} title="Delete instance" description={`Delete LIMS instance '${deleteTarget?.name ?? ""}' from Relay configuration?`} confirmLabel="Delete instance" tone="danger" onConfirm={remove} />
     </div>
   );
 }

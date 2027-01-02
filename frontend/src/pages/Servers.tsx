@@ -75,6 +75,7 @@ export default function ServersPage() {
   const requested = params.get("expand") || params.get("serverId");
   const previousSelection = useRef<string | null>(null);
   const [editingInstance, setEditingInstance] = useState<InstanceRecord | null>(null);
+  const [deleteInstance, setDeleteInstance] = useState<InstanceRecord | null>(null);
   const [revision, setRevision] = useState(0);
   const [servers, setServers] = useState<Server[]>([]);
   const [confirm, setConfirm] = useState<ConfirmState>(null);
@@ -107,7 +108,7 @@ export default function ServersPage() {
   const [setupLoading, setSetupLoading] = useState(false);
 
   // Back may close the inspector underneath a form. Forward must not put it above that form.
-  const formOpen = Boolean(editingInstance || editServer || confirm || pairing || showAdd || addedKey || setupTarget || terminal);
+  const formOpen = Boolean(editingInstance || deleteInstance || editServer || confirm || pairing || showAdd || addedKey || setupTarget || terminal);
   const [deferDetails, setDeferDetails] = useState(false);
   useLayoutEffect(() => {
     if (!formOpen) setDeferDetails(false);
@@ -297,7 +298,6 @@ export default function ServersPage() {
     } catch (reason) { failure = messageFrom(reason); }
     finally {
       testLocks.current.delete(id);
-      if (failure) toast.error(failure);
       setServerAttempt(attempt => attempt + 1);
       setSshTests((tests) => ({ ...tests, [id]: { pending: false, setupRef, at: new Date().toISOString(), error: failure } }));
     }
@@ -389,12 +389,21 @@ export default function ServersPage() {
         requested={deferDetails ? null : requested} servers={servers} loading={loadingServers} stale={listError} revision={revision}
         onClose={closeDetails} onSwitch={showDetails} onReload={reload}
         onEditInstance={instance => setEditingInstance(current => current ?? instance)}
+        onDeleteInstance={setDeleteInstance}
         onRefresh={refresh} onSetup={setup} onEdit={openEdit} onDelete={deleteServer}
         onPushKey={openSetup} onTest={testServer} tests={sshTests}
       />}
 
       {editingInstance && <InstanceEditor editing={editingInstance} onClose={() => setEditingInstance(null)}
         onSaved={() => { setEditingInstance(null); reload(); }}/>}
+      <ConfirmDialog open={deleteInstance !== null} onClose={() => setDeleteInstance(null)}
+        title="Delete instance" description={`Delete LIMS instance '${deleteInstance?.name ?? ""}' from Relay configuration?`}
+        confirmLabel="Delete instance" tone="danger" onConfirm={async () => {
+          if (!deleteInstance) return;
+          await api.deleteInstance(deleteInstance.id);
+          reload();
+          toast.success("Instance deleted.");
+        }}/>
       {pairing && <AgentSetupDialog {...pairing} onSsh={openSsh} onClose={server => {
         setPairing(null);
         if (server) showDetails(server.id);

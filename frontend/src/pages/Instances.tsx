@@ -12,9 +12,8 @@ type EditForm = InstanceRecord & {
   targetFramework: string;
 };
 
-export function ServerInstances({ serverId, onLink, onChange, onEdit, onLoaded, revision }: {
+export function ServerInstances({ serverId, onLink, onChange, onEdit, onLoaded }: {
   serverId: number;
-  revision: number;
   onEdit: (instance: InstanceRecord) => void;
   onLoaded: () => void;
   onLink?: (instance: InstanceRecord) => void;
@@ -36,7 +35,7 @@ export function ServerInstances({ serverId, onLink, onChange, onEdit, onLoaded, 
       .catch(reason => { if (active) { setInstances([]); setListError(errorMessage(reason)); } })
       .finally(() => { if (active) { setLoading(false); onLoaded(); } });
     return () => { active = false; };
-  }, [serverId, listAttempt, revision, onLoaded]);
+  }, [serverId, listAttempt, onLoaded]);
 
   const remove = async () => {
     if (!deleteTarget) return;
@@ -141,7 +140,7 @@ export function InstanceEditor({ editing, onClose, onSaved }: {
           candidates: editForm.buildProfile?.candidates ?? [],
         },
       };
-      const result = await api.updateInstance(editing.id, payload);
+      const result = await api.updateInstance(initial.id, payload);
       const instance = instanceFrom(typeof result === "object" && result !== null && "instance" in result ? result.instance : null);
       if (!instance) throw new Error("The server returned an invalid instance.");
       onSaved();
@@ -159,7 +158,7 @@ export function InstanceEditor({ editing, onClose, onSaved }: {
   ];
 
   return (
-    <Drawer open busy={savingEdit} dirty={JSON.stringify(editForm) !== JSON.stringify(initial)} onClose={onClose} title={`Edit instance, ${editing.name}`}>
+    <Drawer open busy={savingEdit} dirty={JSON.stringify(editForm) !== JSON.stringify(initial)} onClose={onClose} title={`Edit instance, ${initial.name}`}>
       <form onSubmit={saveEdit} className="space-y-4">
         {error && <p role="alert" className="text-sm text-coral">{error}</p>}
         <div className="grid gap-3 sm:grid-cols-3"><Field label="Name"><Input value={editForm.name} onChange={(event) => setEditForm({ ...editForm, name: event.target.value })} /></Field><Field label="Version"><Input value={editForm.version ?? ""} onChange={(event) => setEditForm({ ...editForm, version: event.target.value })} /></Field><Field label="Runtime"><Select value={editForm.runtimeKind} onChange={(event) => setEditForm({ ...editForm, runtimeKind: event.target.value })}><option value="framework">.NET Framework</option><option value="dotnet">.NET</option><option value="unknown">Unknown</option></Select></Field></div>

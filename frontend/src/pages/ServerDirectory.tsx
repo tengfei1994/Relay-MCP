@@ -230,7 +230,7 @@ function ServerDetails({ server, revision, stale, loading, onReload, onRefresh, 
             <ScanLine size={16}/><span>Scan<span className="server-action-object"> instances</span></span>
           </Button>}
         </div>
-        <ServerInstances revision={revision} serverId={server.id} onChange={onRefresh} onEdit={onEditInstance} onLoaded={onLoaded}
+        <ServerInstances key={revision} serverId={server.id} onChange={onRefresh} onEdit={onEditInstance} onLoaded={onLoaded}
           onLink={ready ? instance => onSetup(server, { stage: "link", instanceId: instance.id, instanceRevision: instance.revision }) : undefined}/>
       </section>}
       <ServerProjects server={server} layoutReady={!windows || instancesLoaded}

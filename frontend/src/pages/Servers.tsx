@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { Plus, RefreshCw, Server as ServerIcon } from "lucide-react";
 import { AgentSetupDialog } from "../components/AgentSetupDialog";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
@@ -105,6 +105,14 @@ export default function ServersPage() {
   const [setupPassword, setSetupPassword] = useState("");
   const [setupError, setSetupError] = useState("");
   const [setupLoading, setSetupLoading] = useState(false);
+
+  // Back may close the inspector underneath a form. Forward must not put it above that form.
+  const formOpen = Boolean(editingInstance || editServer || confirm || pairing || showAdd || addedKey || setupTarget || terminal);
+  const [deferDetails, setDeferDetails] = useState(false);
+  useLayoutEffect(() => {
+    if (!formOpen) setDeferDetails(false);
+    else if (!requested) setDeferDetails(true);
+  }, [formOpen, requested]);
 
   // The trigger may have left the filtered list while a detail or edit dialog was open.
   useEffect(() => {
@@ -374,9 +382,9 @@ export default function ServersPage() {
         <p>Select Add server to pair a Windows agent, discover SampleManager and link a project.</p>
       </div>}
       {(!!servers.length || !!requested) && <ServerDirectory
-        requested={requested} servers={servers} loading={loadingServers} stale={listError} revision={revision}
+        requested={deferDetails ? null : requested} servers={servers} loading={loadingServers} stale={listError} revision={revision}
         onClose={closeDetails} onSwitch={showDetails} onReload={reload}
-        onEditInstance={setEditingInstance}
+        onEditInstance={instance => setEditingInstance(current => current ?? instance)}
         onRefresh={refresh} onSetup={setup} onEdit={openEdit} onDelete={deleteServer}
         onPushKey={openSetup} onTest={testServer} tests={sshTests}
       />}

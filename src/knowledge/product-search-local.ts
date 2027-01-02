@@ -1,6 +1,7 @@
 import type { KnowledgeStore } from "./store.js";
 import type { ProductSearchInput } from "./product-search-v2.js";
 import { tokenize } from "./providers.js";
+import { distinctProductEditions } from "./product-rag-search.js";
 import { IMAGE_DESCRIPTION_VERSION, type ProductImage, type productImageLookup } from "./product-images.js";
 
 type ImageLookup = ReturnType<typeof productImageLookup>;
@@ -175,12 +176,19 @@ export function localProductMatches(store: KnowledgeStore, input: ProductSearchI
   const compare = (a: typeof ranked[number], b: typeof ranked[number]) =>
     a.score - b.score || a.row.document_id.localeCompare(b.row.document_id) || a.row.ordinal - b.row.ordinal;
   const counts = new Map<string, number>();
-  for (const entry of ranked.sort(compare)) {
+  const editions = distinctProductEditions(store,ranked,r => r.row.document_id,input.query,!!images);
+  for (const entry of editions.sort(compare)) {
     // Keep additional steps available, but avoid a single long topic filling
     // the first page with nearly identical sections.
     const seen = counts.get(entry.title) ?? 0;
     entry.score += 12 * Math.min(seen, 3);
     counts.set(entry.title, seen + 1);
   }
-  return ranked.sort(compare);
+  const seenChunks = new Set<string>();
+  return editions.sort(compare).filter(({row,figures}) => {
+    const key = JSON.stringify([row.document_id,row.chunk_id,figures?.images.map(i => i.sha256)]);
+    if (seenChunks.has(key)) return false;
+    seenChunks.add(key);
+    return true;
+  });
 }

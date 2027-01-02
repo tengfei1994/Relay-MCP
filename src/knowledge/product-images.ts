@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { KnowledgeStore } from "./store.js";
 import { localChunkRanges } from "./product-chunks.js";
-import type { WeKnoraSourceLocator } from "./weknora.js";
-import { normalizeProductMarkup } from "./weknora-markdown.js";
+import type { WeKnoraChunk, WeKnoraSourceLocator } from "./weknora.js";
+import { normalizeProductMarkup, RENDERED_HTML2_PARSER, isRenderedProductParser } from "./weknora-markdown.js";
 
 export const IMAGE_DESCRIPTION_VERSION = "product-image-1";
 const imageDescription = z.object({
@@ -47,9 +47,29 @@ interface Source {
   documentId: string;
   chunk?: string;
   ordinal?: number;
-  engine?: { rawSha: string; normalizedSha: string; version: string; locators?: WeKnoraSourceLocator[] };
+  engine?: { rawSha: string; normalizedSha: string; version: string; parserVersion?: string;
+    locators?: WeKnoraSourceLocator[]; textRange?: WeKnoraChunk["textRange"] };
 }
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+
+// WeKnora's citation can include the previous paragraph or omit a newline.
+// Its text chunk offsets refer to the actual indexed substring, in Go runes.
+function indexedRange(text: string, chunk: string, { textRange, locators }: NonNullable<Source["engine"]>) {
+  if (!textRange || !chunk.trim()) return;
+  const { start, end } = textRange;
+  const runes = /[\uD800-\uDBFF]/.test(text) ? [...text] : undefined;
+  const size = runes?.length ?? text.length;
+  if (end > size || (runes ? runes.slice(start, end).join("") : text.slice(start, end)) !== chunk) return;
+  for (const loc of locators ?? []) {
+    if (loc.type !== "text" || (loc.start === undefined && loc.end === undefined)) continue;
+    // The engine omits a zero start position. Reject conflicting citations.
+    const from = loc.start ?? 0, to = loc.end;
+    if (!Number.isSafeInteger(from) || from < 0 || to === undefined || !Number.isSafeInteger(to) ||
+        to <= from || to > size || to <= start || from >= end) return;
+  }
+  const offset = runes ? runes.slice(0, start).join("").length : start;
+  return { start: offset, end: offset + chunk.length };
+}
 
 function engineRange(body: string, chunk: string, locators: WeKnoraSourceLocator[] = []) {
   if (!chunk.trim()) return;
@@ -76,9 +96,10 @@ function engineRange(body: string, chunk: string, locators: WeKnoraSourceLocator
 
 function load(store: KnowledgeStore, documentId: string) {
   const document = store.db.prepare(
-    "SELECT d.body,d.source_sha256,p.version FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id WHERE d.id=? AND p.source_sha256=d.source_sha256"
-  ).get(documentId) as { body: string; source_sha256: string; version: string } | undefined;
+    "SELECT d.body,d.source_sha256,p.version,p.parser_version FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id WHERE d.id=? AND p.source_sha256=d.source_sha256"
+  ).get(documentId) as { body: string; source_sha256: string; version: string; parser_version: string } | undefined;
   if (!document) return;
+  const bodySha = hash(document.body);
   const rows = store.db.prepare(
     "SELECT i.id AS imageId, i.start_offset AS start, i.end_offset AS end, i.section_start AS sectionStart, i.section_end AS sectionEnd, " +
     "i.variant, i.section_path AS sectionPath, i.caption, i.sha256, b.mime_type AS mimeType,b.width,b.height,b.bytes, " +
@@ -87,19 +108,31 @@ function load(store: KnowledgeStore, documentId: string) {
     "ORDER BY a.created_at DESC,a.provider_id LIMIT 1) AS analysis " +
     "FROM knowledge_product_images i JOIN knowledge_image_blobs b ON b.sha256=i.sha256 " +
     "WHERE i.document_id=? AND i.body_sha256=? AND i.source_sha256=? ORDER BY i.start_offset,b.width*b.height DESC,i.id"
-  ).all(IMAGE_DESCRIPTION_VERSION, documentId, hash(document.body), document.source_sha256) as ImageRow[];
+  ).all(IMAGE_DESCRIPTION_VERSION, documentId, bodySha, document.source_sha256) as ImageRow[];
   let normalized: string | undefined, normalizedSha: string | undefined;
   let ranges: ReturnType<typeof localChunkRanges> | undefined;
   return {
     ...document, rows,
     localRange: (ordinal: number) => (ranges ??= localChunkRanges(document.body))[ordinal],
-    normalizedHash: () => normalizedSha ??= hash(normalized ??= normalizeProductMarkup(document.body)),
-    upstreamRange(chunk: string, locators?: WeKnoraSourceLocator[]) {
+    normalizedHash: (parser?: string) => isRenderedProductParser(parser)
+      ? (document.parser_version === (parser === RENDERED_HTML2_PARSER ? "html-2" : "html-3") ? bodySha : undefined)
+      : normalizedSha ??= hash(normalized ??= normalizeProductMarkup(document.body)),
+    upstreamRange(chunk: string, engine: NonNullable<Source["engine"]>) {
       // The engine indexes normalized Markdown. Account for trimmed boundaries
       // before translating a verified position back to the stored source.
-      const text = normalized ??= normalizeProductMarkup(document.body);
+      const text = isRenderedProductParser(engine.parserVersion) ? document.body : normalized ??= normalizeProductMarkup(document.body);
       if (!text) return;
+      const { locators, textRange } = engine;
       const offset = document.body.indexOf(text);
+      if (textRange !== undefined) {
+        const range = indexedRange(text, chunk, engine);
+        if (!range) return;
+        if (offset >= 0) return { start: offset + range.start, end: offset + range.end };
+        // Markup removed during normalization may shift positions. Require
+        // a unique literal match in both representations before translating.
+        if (text.indexOf(chunk) !== text.lastIndexOf(chunk)) return;
+        return engineRange(document.body, chunk);
+      }
       if (offset < 0) {
         if (locators?.some(loc => loc.type === "text" && loc.start !== undefined)) return;
         return engineRange(document.body, chunk);
@@ -120,8 +153,8 @@ export function productImageLookup(store: KnowledgeStore) {
     if (!doc?.rows.length) return [];
     const { engine, chunk, ordinal } = source;
     if (engine && (engine.rawSha !== doc.source_sha256 || engine.version !== doc.version ||
-        engine.normalizedSha !== doc.normalizedHash())) return [];
-    const range = chunk === undefined ? undefined : engine ? doc.upstreamRange(chunk, engine.locators)
+        engine.normalizedSha !== doc.normalizedHash(engine.parserVersion))) return [];
+    const range = chunk === undefined ? undefined : engine ? doc.upstreamRange(chunk, engine)
       : ordinal === undefined ? undefined : doc.localRange(ordinal);
     if (chunk !== undefined && (!range || doc.body.slice(range.start, range.end) !== chunk)) return [];
 

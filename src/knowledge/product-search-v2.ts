@@ -2,32 +2,38 @@ import type { KnowledgeStore } from "./store.js";
 import { MigrationController } from "./migration-control.js";
 import { localProductMatches, visualImageScore } from "./product-search-local.js";
 import { managedControlPlane } from "./engine-service.js";
-import { WeKnoraError, type WeKnoraClient, type WeKnoraReferenceMetadata, type WeKnoraSourceLocator } from "./weknora.js";
+import { WeKnoraError, type WeKnoraChunk, type WeKnoraClient, type WeKnoraReferenceMetadata, type WeKnoraSourceLocator } from "./weknora.js";
 import { productImageLookup, type ImageSelection } from "./product-images.js";
 import { publicSourceLocation } from "./source-display.js";
 import { imageSignatures, uniqueSearchImages } from "./product-image-similarity.js";
+import { comparePublications, editionEvidence, editionInfo, engineCandidates, engineLocalId, sharedChunkReader, withPublishedEditions } from "./product-rag-search.js";
+import { publishedRagEditions, readyIndex, republishedCitation } from "./product-rag-reuse.js";
+import { localChunkRanges } from "./product-chunks.js";
 
 type Row = Record<string, unknown>;
 type Control = { knowledgeBaseId: string; client: Pick<WeKnoraClient, "search" | "getChunk" | "readDocument" | "requestJson"> };
 export interface ProductSearchInput { query: string; productVersion?: string; solution?: string; module?: string; language?: string; limit?: number; imageMode?: "refs" | "none"; }
 
-function imageSource(row: Row, locators?: WeKnoraSourceLocator[]) {
-  return { rawSha: String(row.raw_sha256), normalizedSha: String(row.normalized_content_sha256), version: String(row.product_version), locators };
+function imageSource(row: Row, chunk?: WeKnoraChunk) {
+  return { rawSha: String(row.raw_sha256), normalizedSha: String(row.normalized_content_sha256), version: String(row.product_version),
+    parserVersion: String(row.parser_version), locators: chunk?.sourceLocators, textRange: chunk?.textRange };
 }
 
-function engineRows(store: KnowledgeStore, knowledgeBaseId: string, input: Partial<ProductSearchInput> = {}): Row[] {
-  const rows = store.db.prepare(`SELECT w.*,
-    (SELECT md.local_document_id FROM knowledge_migration_documents md JOIN knowledge_migrations m ON m.id=md.migration_id
-      WHERE md.document_id=w.id AND md.status='published' AND m.status='published' ORDER BY m.published_at DESC LIMIT 1) AS local_document_id
-    FROM knowledge_weknora_documents w WHERE w.status='published' AND w.upstream_verified_at IS NOT NULL
-      AND w.upstream_verified_at<>'' AND w.external_knowledge_base_id=? ORDER BY w.id`).all(knowledgeBaseId) as Row[];
-  const classification = store.db.prepare("SELECT classification FROM knowledge_product_classifications WHERE document_id=?");
-  return rows.filter(row => {
-    // A mapped canonical document always determines classification, not its engine shadow.
-    const key = String(row.local_document_id ?? row.id);
-    const state = classification.get(key) as { classification?: string } | undefined;
-    const local = row.local_document_id ? store.db.prepare("SELECT lifecycle FROM knowledge_documents WHERE id=? AND kind='product_document'").get(row.local_document_id) as {lifecycle?:string} | undefined : undefined;
-    return state?.classification === "product" && (!row.local_document_id || (local && ["approved","verified"].includes(String(local.lifecycle)))) && (!input.productVersion || row.product_version === input.productVersion)
+function engineRows(store: KnowledgeStore, knowledgeBaseId: string, input: Partial<ProductSearchInput> = {}, id?:string): Row[] {
+  const rows = store.db.prepare(`SELECT w.*,link.local_document_id,link.content_sha256 FROM knowledge_weknora_documents w
+    LEFT JOIN knowledge_migration_documents link ON link.rowid=(
+      SELECT md.rowid FROM knowledge_migration_documents md JOIN knowledge_migrations m ON m.id=md.migration_id
+      WHERE md.document_id=w.id AND md.status='published' AND m.status='published' ORDER BY m.published_at DESC LIMIT 1)
+    JOIN knowledge_product_classifications c ON c.document_id=COALESCE(link.local_document_id,w.id) AND c.classification='product'
+    LEFT JOIN knowledge_documents d ON d.id=link.local_document_id
+    WHERE w.status='published' AND w.upstream_verified_at<>'' AND w.external_knowledge_base_id=?
+      AND ${readyIndex("w")}
+      AND (link.local_document_id IS NULL OR (d.kind='product_document' AND d.lifecycle IN ('approved','verified')))
+      ${id ? "AND (w.id=? OR w.external_document_id=? OR link.local_document_id=?)" : ""} ORDER BY w.id`)
+    .all(knowledgeBaseId,...(id ? [id,id,id] : [])) as Row[];
+  if (id) return rows;
+  return withPublishedEditions(store,knowledgeBaseId,rows).filter(row => {
+    return (!input.productVersion || row.product_version === input.productVersion)
       && (!input.solution || row.solution === input.solution) && (!input.module || row.module === input.module)
       && (!input.language || row.language === input.language);
   });
@@ -52,8 +58,8 @@ async function engine<T>(run: () => Promise<T>): Promise<T> {
 function unchanged(original: Row, current: Row | undefined): boolean {
   return Boolean(current && [
     "id", "local_document_id", "external_document_id", "external_knowledge_base_id", "external_chunk_ids_json",
-    "product_version", "parser_version", "normalized_content_sha256", "raw_sha256", "upstream_verified_at",
-  ].every(key => current[key] === original[key]));
+    "product_version", "parser_version", "normalized_content_sha256", "raw_sha256", "upstream_verified_at", "source_path", "rag_alias",
+  ].every(key => current[key] === original[key]) && JSON.stringify(current.versionSources) === JSON.stringify(original.versionSources));
 }
 
 /** Product retrieval is independent of project scope; only reviewed product classifications are eligible. */
@@ -76,12 +82,12 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
       }
       uniqueSearchImages(rows.map(r => r.figures!), signatures);
     }
-    return { provider: "relay_local", references: rows.map(({ row, score, figures }) => ({
+    return { provider: "relay_local", references: rows.map(({ row, score, figures, ...edition }) => ({
       documentId: row.document_id, chunkId: row.chunk_id, title: row.title, snippet: row.content, version: row.samplemanager_version,
       solution: row.solution, module: row.module, language: row.language, sourceLocator: publicSourceLocation(row.source_locator),
       sourcePath: publicSourceLocation(row.source_path), sourceSha256: row.source_sha256, ordinal:row.ordinal,
       citation:{ documentId:row.document_id, chunkId:row.chunk_id, ordinal:row.ordinal, sourceLocator:publicSourceLocation(row.source_locator) }, score,
-      ...figures,
+      ...editionInfo(edition), ...figures,
     })) };
   }
   const images = input.imageMode === "refs" ? productImageLookup(store) : undefined;
@@ -93,66 +99,120 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
     await engine(() => control.client.requestJson("GET",`/api/v1/knowledge-bases/${encodeURIComponent(control.knowledgeBaseId)}`));
     return { provider: "weknora", references: [] };
   }
-  const byExternal = new Map(rows.map(row => [String(row.external_document_id), row]));
-  const metadata = Object.fromEntries(rows.map(row => [String(row.external_document_id), sourceMetadata(row)]));
-  const result = await engine(() => control.client.search({ query, knowledgeIds: [...byExternal.keys()], documentMetadata: metadata, limit, distinctDocuments: false }));
+  const byExternal = engineCandidates(store,rows,query,!!images);
+  const metadata = Object.fromEntries([...byExternal].map(([id,editions]) => [id, sourceMetadata(editions[0])]));
+  const shared = [...byExternal.values()].some(group=>group.some(row=>row.rag_alias));
+  const result = await engine(() => control.client.search({ query, knowledgeIds: [...byExternal.keys()], documentMetadata: metadata, limit:shared ? 200 : limit, distinctDocuments: false }));
   if (result.degraded) throw new Error("Product Knowledge engine is unavailable");
-  const references = [];
-  for (const ref of result.references) {
-    const row = byExternal.get(ref.documentId);
-    if (!row || !ref.chunkId || !chunks(row).includes(ref.chunkId)) throw new Error("Product Knowledge returned an unverified chunk");
-    const chunk = await engine(() => control.client.getChunk(ref.chunkId!));
+  const collected = [];
+  let confirmed = 0;
+  const preferred = new Set<string>();
+  const pending = new Set<string>();
+  const provisionalRank = new Map<string,number>();
+  const seen = new Set<string>();
+  const evidence = editionEvidence(store,query);
+  const readShared=sharedChunkReader(result.references,id=>control.client.getChunk(id));
+  for (const [index,ref] of result.references.entries()) {
+    if (confirmed >= limit && !pending.size) break;
+    const editions = byExternal.get(ref.documentId)?.filter(row=>!row.fallbackFor || !preferred.has(String(row.fallbackFor)));
+    if (editions && !editions.length) continue;
+    if (confirmed+pending.size >= limit && !editions?.some(row=>pending.has(engineLocalId(row)))) continue;
+    if (!editions || !ref.chunkId || !chunks(editions[0]).includes(ref.chunkId)) throw new Error("Product Knowledge returned an unverified chunk");
+    const chunk = await engine(() => editions.some(row=>row.rag_alias)
+      ? readShared(index,chunks(editions[0])) : control.client.getChunk(ref.chunkId!));
     if (chunk.chunkId !== ref.chunkId || chunk.documentId !== ref.documentId || chunk.isEnabled === false || (chunk.indexStatus && chunk.indexStatus !== "ready")) throw new Error("Product Knowledge returned an invalid chunk");
-    const documentId = String(row.local_document_id ?? row.id);
-    references.push({ provider:"weknora" as const, documentId, externalDocumentId:ref.documentId, chunkId:ref.chunkId,
-      ...sourceMetadata(row), snippet:chunk.content, sourceLocators:chunk.sourceLocators, score:ref.score, retrievalRunId:result.retrievalRunId,
-      citation:{documentId,chunkId:ref.chunkId,sourceLocators:chunk.sourceLocators},
-      ...images?.({ documentId, chunk: chunk.content, engine: imageSource(row, chunk.sourceLocators) }, {}, figureRanking) });
+    for (const {row,local} of evidence(editions,chunk.content,limit-confirmed)) {
+      const documentId = engineLocalId(row);
+      const source = local ? { documentId, chunk: local.content, ordinal: local.ordinal }
+        : { documentId, chunk: chunk.content, engine: imageSource(row, chunk) };
+      const chunkId = local ? local.id : ref.chunkId;
+      const figures = images?.(source, {}, figureRanking);
+      const key = JSON.stringify([documentId,chunkId,figures?.images.map(image => image.sha256)]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const sourceLocators = local ? undefined : chunk.sourceLocators;
+      const reference = { provider:"weknora" as const, documentId, externalDocumentId:ref.documentId, chunkId,
+        ...editionInfo(row), ...sourceMetadata(row), snippet:source.chunk, sourceLocators, score:ref.score, retrievalRunId:result.retrievalRunId,
+        citation:{documentId,chunkId,sourceLocators,ordinal:local?.ordinal,sourceLocator:local && publicSourceLocation(row.source_locator)},
+        ...figures };
+      const rank:number = row.rag_alias && pending.has(documentId) ? provisionalRank.get(documentId)! : collected.length;
+      if (row.rag_alias) { preferred.add(documentId); pending.delete(documentId); }
+      if (row.fallbackFor && !provisionalRank.has(String(row.fallbackFor))) provisionalRank.set(String(row.fallbackFor),rank);
+      if (row.fallbackFor && !preferred.has(String(row.fallbackFor))) pending.add(String(row.fallbackFor));
+      if (!row.fallbackFor) confirmed++;
+      collected.push({ reference, source, row, rank });
+    }
   }
+  // Decide across all chunks of a shared article before applying the user limit.
+  const hits = collected.filter(hit => !hit.row.fallbackFor || !preferred.has(String(hit.row.fallbackFor)))
+    .sort((a,b)=>a.rank-b.rank).slice(0,limit);
+  const references = hits.map(hit => hit.reference);
   if (images) {
     const signatures = await imageSignatures(store, references.flatMap(r => r.images ?? []));
     const lookup = productImageLookup(store);
-    for (const ref of references) Object.assign(ref, lookup({ documentId: ref.documentId, chunk: ref.snippet,
-      engine: imageSource(byExternal.get(ref.externalDocumentId)!, ref.sourceLocators) }, {}, figureRanking));
+    for (const { reference, source } of hits) Object.assign(reference, lookup(source, {}, figureRanking));
     uniqueSearchImages(references, signatures);
   }
   // Publication/classification may change while waiting for the engine.
-  const current = new Map(engineRows(store, control.knowledgeBaseId, input).map(row => [String(row.external_document_id), row]));
-  if (references.some(ref => !unchanged(byExternal.get(ref.externalDocumentId)!, current.get(ref.externalDocumentId)))) throw new Error("Product publication changed during search");
+  const current = engineCandidates(store,engineRows(store,control.knowledgeBaseId,input),query,!!images);
+  if (new MigrationController(store).activeProductProvider() !== "weknora" ||
+      hits.some(({reference:ref,row}) => !unchanged(row,current.get(ref.externalDocumentId)?.find(r => engineLocalId(r) === ref.documentId))))
+    throw new Error("Product publication changed during search");
   return { provider: "weknora", retrievalRunId: result.retrievalRunId, references };
 }
 
 export async function readPublicProduct(store: KnowledgeStore, input: { documentId: string; chunkId?: string } & ImageSelection, injected?: Control) {
   const images = input.imageMode === "refs" ? productImageLookup(store) : undefined;
-  if (new MigrationController(store).activeProductProvider() === "relay_local") {
+  const local = new MigrationController(store).activeProductProvider() === "relay_local";
+  const control = local ? undefined : await engine(async () => activeControl(store, injected));
+  // A shared remote index only locates the article. Read the authorized
+  // edition itself so chunk IDs, source hashes and screenshots stay together.
+  const readEdition = store.db.transaction(() => {
+    if (control && input.chunkId && !store.db.prepare("SELECT 1 FROM knowledge_chunks WHERE document_id=? AND id=?")
+        .get(input.documentId,input.chunkId)) return;
+    if (control && !publishedRagEditions(store,control.knowledgeBaseId,input.documentId,input.chunkId).length &&
+        !(input.chunkId && republishedCitation(store,control.knowledgeBaseId,input.documentId,input.chunkId))) return;
     const row = store.db.prepare(`SELECT d.*,p.source_path,p.version,p.language FROM knowledge_documents d
       JOIN knowledge_product_documents p ON p.id=d.id JOIN knowledge_product_classifications c ON c.document_id=d.id
       WHERE d.id=? AND d.kind='product_document' AND d.lifecycle IN ('approved','verified') AND c.classification='product'`).get(input.documentId) as Row | undefined;
     if (!row) throw new Error("Product document not found or access denied");
     const chunk = input.chunkId ? store.db.prepare("SELECT id,content,ordinal FROM knowledge_chunks WHERE id=? AND document_id=?").get(input.chunkId, input.documentId) as Row | undefined : undefined;
     if (input.chunkId && !chunk) throw new Error("Product chunk not found");
+    if (control && chunk) {
+      const range = localChunkRanges(String(row.body))[Number(chunk.ordinal)];
+      if (!range || String(row.body).slice(range.start,range.end)!==chunk.content) throw new Error("Product chunk not found");
+    }
     return { id: row.id, documentId: row.id, chunkId: chunk?.id, title: row.title, body: chunk ? chunk.content : row.body, version: row.version, language: row.language, sourceLocator: publicSourceLocation(row.source_locator), sourcePath: publicSourceLocation(row.source_path), sourceSha256: row.source_sha256,
       ...images?.({ documentId: input.documentId, chunk: chunk?.content as string | undefined, ordinal: chunk?.ordinal as number | undefined }, input),
       citations:[{documentId:row.id,chunkId:chunk?.id,sourceLocator:publicSourceLocation(row.source_locator),sourcePath:publicSourceLocation(row.source_path),sourceSha256:row.source_sha256,version:row.version,ordinal:chunk?.ordinal}] };
+  });
+  const edition = readEdition();
+  if (edition) return edition;
+  if (!control) throw new Error("Product document not found or access denied");
+  const rows = engineRows(store, control.knowledgeBaseId, {}, input.documentId);
+  const authorized = rows.filter(item => !item.rag_alias && [item.id, item.local_document_id, item.external_document_id].some(id => id === input.documentId))
+    .sort(comparePublications);
+  const row = input.chunkId ? authorized.find(item=>chunks(item).includes(input.chunkId!)) : authorized[0];
+  if (!row) {
+    if (input.chunkId && (authorized.length || publishedRagEditions(store,control.knowledgeBaseId,input.documentId).length))
+      throw new Error("Product chunk not found");
+    throw new Error("Product document not found or access denied");
   }
-  const control = await engine(async () => activeControl(store, injected)), rows = engineRows(store, control.knowledgeBaseId);
-  const row = rows.find(item => [item.id, item.local_document_id, item.external_document_id].some(id => id === input.documentId));
-  if (!row) throw new Error("Product document not found or access denied");
   const documentId = String(row.external_document_id), allowed = chunks(row);
-  let body: string, sourceLocators: WeKnoraSourceLocator[] | undefined;
+  let body: string, sourceLocators: WeKnoraSourceLocator[] | undefined, sourceChunk: WeKnoraChunk | undefined;
   if (input.chunkId) {
     if (!allowed.includes(input.chunkId)) throw new Error("Product chunk not found");
     const chunk = await engine(() => control.client.getChunk(input.chunkId!));
     if (chunk.chunkId !== input.chunkId || chunk.documentId !== documentId || chunk.isEnabled === false || (chunk.indexStatus && chunk.indexStatus !== "ready")) throw new Error("Product chunk is unavailable");
-    body = chunk.content; sourceLocators = chunk.sourceLocators;
+    body = chunk.content; sourceLocators = chunk.sourceLocators; sourceChunk = chunk;
   } else {
     const doc = await engine(() => control.client.readDocument(documentId, { expectedNormalizedSha256: String(row.normalized_content_sha256) }));
     if (doc.documentId !== documentId || doc.parseStatus !== "completed" || !doc.chunks.length || doc.chunks.some(chunk => chunk.documentId !== documentId || !allowed.includes(chunk.chunkId) || chunk.isEnabled === false || (chunk.indexStatus && chunk.indexStatus !== "ready"))) throw new Error("Product document contains unverified chunks");
     body = doc.content; sourceLocators = doc.chunks.flatMap(chunk => chunk.sourceLocators ?? []);
   }
-  if (!unchanged(row,engineRows(store, control.knowledgeBaseId).find(item => item.id === row.id))) throw new Error("Product publication changed during read");
+  if (!unchanged(row,engineRows(store, control.knowledgeBaseId, {}, input.documentId).find(item => item.id === row.id))) throw new Error("Product publication changed during read");
   const canonicalId = String(row.local_document_id ?? row.id);
   return { documentId: canonicalId, externalDocumentId: documentId, chunkId: input.chunkId, title: row.title, body, ...sourceMetadata(row), sourceLocators,
-    ...images?.({ documentId: canonicalId, chunk: input.chunkId ? body : undefined, engine: imageSource(row, sourceLocators) }, input),
+    ...images?.({ documentId: canonicalId, chunk: sourceChunk?.content, engine: imageSource(row, sourceChunk) }, input),
     citations:[{documentId:canonicalId,chunkId:input.chunkId,sourceLocators}] };
 }

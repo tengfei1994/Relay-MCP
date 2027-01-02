@@ -26,6 +26,9 @@ export interface WeKnoraReferenceMetadata {
 export interface KnowledgeReference {
   provider: "weknora";
   documentId: string;
+  localDocumentId?: string;
+  availableVersions?: string[];
+  versionSources?: { version: string; documentId: string; sourceSha256: string }[];
   chunkId?: string;
   topicId?: string;
   version?: string;
@@ -125,6 +128,8 @@ export interface WeKnoraChunk {
   chunkId: string;
   documentId: string;
   content: string;
+  /** Half-open Go rune offsets in the indexed text. Null denotes malformed bounds. */
+  textRange?: { start: number; end: number } | null;
   seq: number;
   chunkType?: string;
   isEnabled?: boolean;
@@ -284,8 +289,13 @@ function chunkFrom(raw: unknown): WeKnoraChunk {
   if (!isRecord(raw) || typeof raw.id !== "string" || !raw.id.trim() || typeof raw.knowledge_id !== "string" || !raw.knowledge_id.trim() || typeof raw.content !== "string") {
     throw new WeKnoraError("invalid_response", "WeKnora returned an invalid document chunk");
   }
+  const { start_at: start, end_at: end } = raw;
+  const hasBounds = raw.chunk_type === "text" && (start !== undefined || end !== undefined);
+  const textRange = typeof start === "number" && Number.isSafeInteger(start) && start >= 0 &&
+    typeof end === "number" && Number.isSafeInteger(end) && end > start ? { start, end } : null;
   return {
     chunkId: raw.id, documentId: raw.knowledge_id, content: raw.content,
+    ...(hasBounds ? { textRange } : {}),
     seq: typeof raw.seq === "number" && Number.isFinite(raw.seq) ? raw.seq : 0,
     chunkType: firstString(raw.chunk_type), isEnabled: typeof raw.is_enabled === "boolean" ? raw.is_enabled : undefined,
     indexStatus: firstString(raw.index_status), sourceLocators: locatorsOf(raw.source_locators),

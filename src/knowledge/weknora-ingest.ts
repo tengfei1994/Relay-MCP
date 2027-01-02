@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { KnowledgeStore } from "./store.js";
-import { normalizeProductMarkup, legacyProductMarkupForReplay } from "./weknora-markdown.js";
+import { normalizeProductMarkup, legacyProductMarkupForReplay, RENDERED_HTML2_PARSER, isRenderedProductParser } from "./weknora-markdown.js";
+import { PDF_PARSER_VERSION, productTextIssue } from "./product-text.js";
 import { markProductDocumentEngineFailure, syncProductDocumentEngineProjection } from "./product-document.js";
 import { WeKnoraError, type WeKnoraClient, type WeKnoraReadinessOptions } from "./weknora.js";
 
@@ -13,6 +14,7 @@ export interface WeKnoraDocumentWriter {
   upsertDocument(input: NormalizedWeKnoraInput, options?: WeKnoraWriteOptions): Promise<ExternalDocumentResult>;
   resumeDocument?(externalDocumentId: string, input: NormalizedWeKnoraInput, options?: WeKnoraWriteOptions): Promise<ExternalDocumentResult>;
   getModelProvenance?(): Promise<WeKnoraModelProvenance | undefined>;
+  assertReuseConfiguration?(expected: WeKnoraModelProvenance): Promise<void>;
 }
 export type NormalizedWeKnoraInput = WeKnoraDocumentInput & { normalizedContent: string; normalizedContentSha256: string };
 export interface WeKnoraWriteOptions { onAccepted?: (document: ExternalDocumentResult) => void | Promise<void>; }
@@ -25,6 +27,7 @@ export interface WeKnoraClientDocumentWriterOptions {
 export interface WeKnoraRetrievalFilter { productVersion?: string; solution?: string; module?: string; topicId?: string; projectId?: string; environment?: string; language?: string; }
 export interface WeKnoraIngestBatchItem { idempotencyKey: string; documentId?: string; status: "staged" | "skipped" | "failed"; failureCode?: string; error?: string; }
 export interface WeKnoraIngestBatchReport { total: number; staged: number; skipped: number; failed: number; items: WeKnoraIngestBatchItem[]; }
+type StageOptions = { retry?: boolean; beforeReserve?: () => void };
 export const WEKNORA_RETRIEVAL_VISIBLE_STATUS: WeKnoraDocumentStatus = "published";
 
 export class WeKnoraIngestError extends Error {
@@ -32,6 +35,60 @@ export class WeKnoraIngestError extends Error {
 }
 
 export function normalizeProductContent(content: string): string { return normalizeProductMarkup(content); }
+
+/** Only an approved source can skip normalisation. Modern revisions must also
+ * match the exact extracted text, including comparisons and generic types. */
+export function productIndexText(store: KnowledgeStore, id: string | undefined, body: string,
+    source: Pick<WeKnoraDocumentInput, "parserVersion" | "rawSha256" | "productVersion" | "sourcePath">,
+    replayPublishedPdf = false): string {
+  const issue = productTextIssue(body);
+  if (issue || /\.chm$/i.test(source.sourcePath ?? "")) {
+    throw new WeKnoraIngestError("invalid_product_text", "Cannot index Product text: " + (issue ?? "unexpanded CHM"));
+  }
+  const rendered = isRenderedProductParser(source.parserVersion);
+  if (!rendered) {
+    const linked = id ? store.db.prepare("SELECT source_path,document_type FROM knowledge_product_documents WHERE id=?")
+      .get(id) as { source_path:string; document_type:string } | undefined : undefined;
+    if (/\.chm$/i.test(linked?.source_path ?? "")) throw new WeKnoraIngestError("invalid_product_text", "Cannot index unexpanded CHM");
+    if (!id || (linked?.document_type !== "pdf" && !/\.pdf$/i.test(linked?.source_path ?? "") &&
+        !/\.pdf$/i.test(source.sourcePath ?? ""))) return normalizeProductContent(body);
+  }
+  const revision = id && source.rawSha256 && source.productVersion ? store.db.prepare(`
+    SELECT p.source_path,p.parser_version,p.document_type,p.normalized_content_sha256,
+      json_extract(p.metadata_json,'$.pdfExtraction') AS pdf_extraction,
+      json_extract(p.metadata_json,'$.normalizedContentSha256') AS metadata_sha,
+      json_extract(p.metadata_json,'$.parserVersion') AS metadata_parser,
+      r.normalized_content_sha256 AS revision_sha,r.parser_version AS revision_parser
+    FROM knowledge_documents d
+    JOIN knowledge_product_documents p ON p.id=d.id AND p.source_sha256=d.source_sha256 AND p.version=d.samplemanager_version
+    LEFT JOIN knowledge_product_revisions r ON r.id=p.revision_id AND r.body=d.body
+    JOIN knowledge_product_classifications c ON c.document_id=d.id AND
+      (c.classification='product' OR (c.classification='project' AND ?=0))
+    WHERE d.id=? AND d.kind='product_document' AND d.lifecycle IN ('approved','verified')
+      AND d.source_sha256=? AND d.samplemanager_version=? AND d.body=?`).get(Number(rendered), id, source.rawSha256, source.productVersion, body) as
+      { source_path:string; parser_version:string; document_type:string; normalized_content_sha256:string; pdf_extraction:string|null;
+        metadata_sha:string|null; revision_sha:string|null; metadata_parser:string|null; revision_parser:string|null } | undefined : undefined;
+  const html = revision && /\.html?$/i.test(revision.source_path) && revision.document_type !== "pdf";
+  const legacy = source.parserVersion === RENDERED_HTML2_PARSER;
+  // Legacy PDF repairs updated the revision and metadata but could leave the fallback digest and parser in the columns.
+  const historicalPdf = replayPublishedPdf && !rendered && revision?.pdf_extraction === "pdf-parse" &&
+    /\.pdf$/i.test(revision.source_path) && /^html-[23]$/.test(revision.parser_version);
+  const verified = revision && (source.sourcePath === undefined || source.sourcePath === revision.source_path) && (
+    legacy ? html && revision.parser_version === "html-2" :
+      revision.revision_sha === hash(body) &&
+      ((revision.parser_version === revision.revision_parser && revision.normalized_content_sha256 === revision.revision_sha) ||
+        (historicalPdf && revision.metadata_sha === revision.revision_sha && revision.metadata_parser === revision.revision_parser &&
+          (revision.parser_version === revision.revision_parser || (revision.parser_version === "html-2" && revision.revision_parser === "html-3")))) && (
+        (html && revision.parser_version === "html-3") ||
+        (/\.pdf$/i.test(revision.source_path) && revision.pdf_extraction === "pdf-parse" &&
+          (revision.parser_version === PDF_PARSER_VERSION || historicalPdf))
+      ));
+  if (!verified) throw new WeKnoraIngestError("unverified_rendered_source", legacy
+    ? "Rendered Product source does not match the approved html-2 revision"
+    : "Rendered Product source does not match the approved extracted revision");
+  return rendered ? body : normalizeProductContent(body);
+}
+
 function hash(value: string): string { return createHash("sha256").update(value, "utf8").digest("hex"); }
 function legacyCanonicalIdentity(input: WeKnoraDocumentInput, normalizedContentSha256: string): string {
   return hash(JSON.stringify({ normalizedContentSha256, productVersion: input.productVersion ?? null,
@@ -46,6 +103,7 @@ function matchesStoredIdentity(row: Record<string, unknown>, input: WeKnoraDocum
   if (row.parser_version !== input.parserVersion || (row.raw_sha256 ?? null) !== (input.rawSha256 ?? null)) return false;
   if (row.normalized_content_sha256 === normalizedContentSha256 &&
       (row.identity_hash === identityHash || row.identity_hash === legacyCanonicalIdentity(input, normalizedContentSha256))) return true;
+  if (isRenderedProductParser(input.parserVersion)) return false;
   const legacyContentHash = hash(legacyProductMarkupForReplay(input.content));
   return row.normalized_content_sha256 === legacyContentHash && row.identity_hash === legacyCanonicalIdentity(input, legacyContentHash);
 }
@@ -54,6 +112,9 @@ function sanitizeFailureMessage(error: unknown): string {
   return raw.replace(/sk-[A-Za-z0-9_-]{8,}/g, "[redacted]").replace(/(?:Bearer|X-API-Key[:=]?)\s+\S+/gi, "[redacted]").slice(0, 300);
 }
 function failureCode(error: unknown): string { return error instanceof WeKnoraError || error instanceof WeKnoraIngestError ? error.code : "writer_error"; }
+export function failedIngestItem(idempotencyKey:string,error:unknown): WeKnoraIngestBatchItem {
+  return { idempotencyKey, status:"failed", failureCode:failureCode(error), error:sanitizeFailureMessage(error) };
+}
 function parseJson(value: unknown): unknown { try { return JSON.parse(String(value)); } catch { return undefined; } }
 function chunkIds(value: unknown): string[] {
   return Array.isArray(value) && value.every((id) => typeof id === "string" && id.trim()) ? [...new Set(value as string[])] : [];
@@ -113,6 +174,11 @@ export class WeKnoraClientDocumentWriter implements WeKnoraDocumentWriter {
   constructor(private readonly client: WeKnoraClient, private readonly knowledgeBaseId: string, private readonly options: WeKnoraClientDocumentWriterOptions = {}) {}
   async getModelProvenance(): Promise<WeKnoraModelProvenance | undefined> {
     return validateProvenance(typeof this.options.modelProvenance === "function" ? await this.options.modelProvenance() : this.options.modelProvenance);
+  }
+  async assertReuseConfiguration(expected: WeKnoraModelProvenance): Promise<void> {
+    if (expected.knowledgeBaseId!==this.knowledgeBaseId)
+      throw new WeKnoraIngestError("model_provenance_mismatch","Embedding model binding differs from the target knowledge base");
+    await this.assertConfiguration(expected);
   }
   private async assertConfiguration(expected?: WeKnoraModelProvenance): Promise<void> {
     try {
@@ -176,12 +242,17 @@ export class WeKnoraClientDocumentWriter implements WeKnoraDocumentWriter {
 
 export class WeKnoraIngestor {
   constructor(private readonly store: KnowledgeStore, private readonly writer: WeKnoraDocumentWriter, private readonly clock: () => Date = () => new Date()) {}
+  async modelForReuse() {
+    const model = validateProvenance(await this.writer.getModelProvenance?.());
+    if (model) await this.writer.assertReuseConfiguration?.(model);
+    return model;
+  }
   async stage(input: WeKnoraDocumentInput, options?: { retry?: boolean }): Promise<StagedWeKnoraDocument> { return (await this.stageInternal(input, options)).document; }
-  async stageBatch(inputs: WeKnoraDocumentInput[], options?: { retry?: boolean }): Promise<WeKnoraIngestBatchReport> {
+  async stageBatch(inputs: WeKnoraDocumentInput[], options?: StageOptions): Promise<WeKnoraIngestBatchReport> {
     const items: WeKnoraIngestBatchItem[] = [];
     for (const input of inputs) {
       try { const outcome = await this.stageInternal(input, options); items.push({ idempotencyKey: input.idempotencyKey, documentId: outcome.document.id, status: outcome.deduplicated ? "skipped" : "staged" }); }
-      catch (error) { items.push({ idempotencyKey: input.idempotencyKey, status: "failed", failureCode: failureCode(error), error: sanitizeFailureMessage(error) }); }
+      catch (error) { items.push(failedIngestItem(input.idempotencyKey,error)); }
     }
     return { total: items.length, staged: items.filter((i) => i.status === "staged").length, skipped: items.filter((i) => i.status === "skipped").length, failed: items.filter((i) => i.status === "failed").length, items };
   }
@@ -241,14 +312,16 @@ export class WeKnoraIngestor {
     }
     return existing;
   }
-  private async stageInternal(rawInput: WeKnoraDocumentInput, options?: { retry?: boolean }): Promise<{ document: StagedWeKnoraDocument; deduplicated: boolean }> {
+  private async stageInternal(rawInput: WeKnoraDocumentInput, options?: StageOptions): Promise<{ document: StagedWeKnoraDocument; deduplicated: boolean }> {
     const key = rawInput.idempotencyKey.trim(); if (!key) throw new Error("idempotencyKey is required");
     const configured = await this.writer.getModelProvenance?.();
     const supplied = validateProvenance(rawInput.modelProvenance);
     if (configured && supplied && JSON.stringify(configured) !== JSON.stringify(supplied)) throw new WeKnoraIngestError("model_provenance_mismatch", "Requested embedding model does not match the active binding");
     const input = { ...rawInput, idempotencyKey: key, modelProvenance: validateProvenance(configured ?? supplied) };
-    const normalizedContent = normalizeProductContent(input.content); const normalizedContentSha256 = hash(normalizedContent);
+    const normalizedContent = productIndexText(this.store, input.productDocumentId, input.content, input);
+    const normalizedContentSha256 = hash(normalizedContent);
     const identityHash = canonicalIdentity(input, normalizedContentSha256);
+    options?.beforeReserve?.();
     const existing = this.store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE idempotency_key=?").get(key) as Record<string, unknown> | undefined;
     if (existing) {
       if (!matchesStoredIdentity(existing, input, normalizedContentSha256, identityHash)) throw new WeKnoraIngestError("idempotency_conflict", "Idempotency key belongs to a different document identity");
@@ -258,7 +331,8 @@ export class WeKnoraIngestor {
     }
     // Legacy hashes omitted parserVersion. Require the same parser and raw
     // source proof; explicit parser upgrades always create a new mapping.
-    const sameContent = this.store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE identity_hash IN (?,?,?) AND parser_version=? AND raw_sha256 IS ? AND status NOT IN ('deprecated','failed') ORDER BY CASE WHEN identity_hash=? THEN 0 ELSE 1 END LIMIT 1").get(identityHash, legacyCanonicalIdentity(input, normalizedContentSha256), legacyCanonicalIdentity(input, hash(legacyProductMarkupForReplay(input.content))), input.parserVersion, input.rawSha256 ?? null, identityHash) as Record<string, unknown> | undefined;
+    const replayIdentity = isRenderedProductParser(input.parserVersion) ? null : legacyCanonicalIdentity(input, hash(legacyProductMarkupForReplay(input.content)));
+    const sameContent = this.store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE identity_hash IN (?,?,?) AND parser_version=? AND raw_sha256 IS ? AND status NOT IN ('deprecated','failed') ORDER BY CASE WHEN identity_hash=? THEN 0 ELSE 1 END LIMIT 1").get(identityHash, legacyCanonicalIdentity(input, normalizedContentSha256), replayIdentity, input.parserVersion, input.rawSha256 ?? null, identityHash) as Record<string, unknown> | undefined;
     if (sameContent && matchesStoredIdentity(sameContent, input, normalizedContentSha256, identityHash) && isVerifiedWeKnoraDocument(weKnoraDocumentFromRow(sameContent))) return { document: weKnoraDocumentFromRow(sameContent), deduplicated: true };
     if (sameContent && matchesStoredIdentity(sameContent, input, normalizedContentSha256, identityHash)) {
       if (sameContent.normalized_content_sha256 !== normalizedContentSha256) throw new WeKnoraIngestError("parser_upgrade_required", "Changed normalization requires a new parser version and operation key");
@@ -267,7 +341,10 @@ export class WeKnoraIngestor {
     const id = `weknora-${randomUUID()}`; const now = this.clock().toISOString();
     // Reserve the immutable identity before any remote side effect. An unknown
     // acceptance window can only reconcile using this same canonical identity.
-    this.insertMapping(id, input, normalizedContentSha256, identityHash, { externalDocumentId: `pending:${id}`, parseStatus: "pending" }, "staged", now);
+    this.store.db.transaction(() => {
+      options?.beforeReserve?.();
+      this.insertMapping(id, input, normalizedContentSha256, identityHash, { externalDocumentId: `pending:${id}`, parseStatus: "pending" }, "staged", now);
+    }).immediate();
     const row = this.store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE id=?").get(id) as Record<string, unknown>;
     return { document: await this.retryFailed(row, input, normalizedContent, normalizedContentSha256, identityHash, true), deduplicated: false };
   }
@@ -295,6 +372,8 @@ export class WeKnoraIngestor {
       if (provenance && (provenance.knowledgeBaseId !== external.knowledgeBaseId || (input.modelProvenance && JSON.stringify(provenance) !== JSON.stringify(input.modelProvenance)))) throw new WeKnoraIngestError("model_provenance_mismatch", "Accepted upload does not match the frozen model binding");
       const collision = this.assertExternalIdentity(external.externalDocumentId, identityHash, id);
       if (collision && collision.id !== id) throw new WeKnoraIngestError("external_identity_conflict", "Accepted upload belongs to another mapping");
+      // A concurrent attempt can finish while this writer is still polling.
+      if (isVerifiedWeKnoraDocument(current)) return;
       this.store.db.prepare("UPDATE knowledge_weknora_documents SET external_document_id=?,external_knowledge_base_id=?,upstream_parse_status=?,model_provenance_json=?,upstream_verified_at=NULL,external_chunk_ids_json='[]',status='staged',failure_code=NULL,failure_message=NULL,attempt_count=?,updated_at=? WHERE id=?")
         .run(external.externalDocumentId, external.knowledgeBaseId ?? null, external.parseStatus ?? "pending", JSON.stringify(provenance ?? {}), attempts, this.clock().toISOString(), id);
     }).immediate();
@@ -310,19 +389,28 @@ export class WeKnoraIngestor {
       const external = verifiedExternal(result, input.modelProvenance);
       const collision = this.assertExternalIdentity(external.externalDocumentId, identityHash, id);
       if (collision && collision.id !== id) throw new WeKnoraIngestError("external_identity_conflict", "Retry returned another document identity");
-      const now = this.clock().toISOString();
-      const updated = this.store.db.prepare("UPDATE knowledge_weknora_documents SET external_document_id=?,external_knowledge_base_id=?,external_chunk_ids_json=?,upstream_parse_status='completed',upstream_verified_at=?,model_provenance_json=?,status='staged',failure_code=NULL,failure_message=NULL,attempt_count=?,updated_at=? WHERE id=? AND status='staged' AND external_document_id=?")
-        .run(external.externalDocumentId, external.knowledgeBaseId ?? null, JSON.stringify(external.externalChunkIds), now, JSON.stringify(external.modelProvenance ?? {}), attempts, now, id, external.externalDocumentId);
-      if (updated.changes !== 1) throw new WeKnoraIngestError("ingest_state_conflict", "Document state changed before readiness was recorded");
-      const staged = this.get(id)!;
-      if (input.productDocumentId) syncProductDocumentEngineProjection(this.store, input.productDocumentId, staged);
-      this.store.audit({ projectId: input.projectId, action: "knowledge.weknora.stage", entityType: "weknora_document", entityId: id, details: { externalDocumentId: external.externalDocumentId, normalizedContentSha256, identityHash, status: "staged", retry: true, attemptCount: attempts } });
-      return staged;
+      return this.store.db.transaction(() => {
+        const now = this.clock().toISOString();
+        const updated = this.store.db.prepare("UPDATE knowledge_weknora_documents SET external_document_id=?,external_knowledge_base_id=?,external_chunk_ids_json=?,upstream_parse_status='completed',upstream_verified_at=?,model_provenance_json=?,status='staged',failure_code=NULL,failure_message=NULL,attempt_count=?,updated_at=? WHERE id=? AND status='staged' AND external_document_id=? AND upstream_verified_at IS NULL")
+          .run(external.externalDocumentId, external.knowledgeBaseId ?? null, JSON.stringify(external.externalChunkIds), now, JSON.stringify(external.modelProvenance ?? {}), attempts, now, id, external.externalDocumentId);
+        if (updated.changes !== 1) throw new WeKnoraIngestError("ingest_state_conflict", "Document state changed before readiness was recorded");
+        const staged = this.get(id)!;
+        if (input.productDocumentId) syncProductDocumentEngineProjection(this.store, input.productDocumentId, staged);
+        this.store.audit({ projectId: input.projectId, action: "knowledge.weknora.stage", entityType: "weknora_document", entityId: id, details: { externalDocumentId: external.externalDocumentId, normalizedContentSha256, identityHash, status: "staged", retry: true, attemptCount: attempts } });
+        return staged;
+      }).immediate();
     } catch (error) {
       const code = failureCode(error); const message = sanitizeFailureMessage(error);
-      const failed = this.store.db.prepare("UPDATE knowledge_weknora_documents SET status='failed',failure_code=?,failure_message=?,upstream_verified_at=NULL,attempt_count=?,updated_at=? WHERE id=? AND status IN ('staged','failed')").run(code, message, attempts, this.clock().toISOString(), id);
-      if (input.productDocumentId) markProductDocumentEngineFailure(this.store, input.productDocumentId, { code, message }, attempts);
-      if (failed.changes) this.store.audit({ projectId: input.projectId, action: "knowledge.weknora.stage", entityType: "weknora_document", entityId: id, details: { status: "failed", failureCode: code, normalizedContentSha256, attemptCount: attempts } });
+      const winner = this.store.db.transaction(() => {
+        const current = this.get(id);
+        if (!current || current.status === "deprecated") return;
+        if (isVerifiedWeKnoraDocument(current) && (current.status === "staged" || current.status === "published")) return current;
+        if (current.status === "published") return;
+        this.store.db.prepare("UPDATE knowledge_weknora_documents SET status='failed',failure_code=?,failure_message=?,upstream_verified_at=NULL,attempt_count=?,updated_at=? WHERE id=? AND status IN ('staged','failed')").run(code, message, attempts, this.clock().toISOString(), id);
+        if (input.productDocumentId) markProductDocumentEngineFailure(this.store, input.productDocumentId, { code, message }, attempts);
+        this.store.audit({ projectId: input.projectId, action: "knowledge.weknora.stage", entityType: "weknora_document", entityId: id, details: { status: "failed", failureCode: code, normalizedContentSha256, attemptCount: attempts } });
+      }).immediate();
+      if (winner) return winner;
       throw new WeKnoraIngestError(code, `WeKnora ingest failed (${code}): ${message}`);
     }
   }

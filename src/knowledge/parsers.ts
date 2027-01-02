@@ -1,5 +1,6 @@
-/** Small, dependency-free parsers used by the Product/Solution ingestion boundary. */
+/** Parsers used by the Product/Solution ingestion boundary. */
 import { PDFParse } from "pdf-parse";
+import { productTextIssue } from "./product-text.js";
 import { renderProductHtml } from "./html-markdown.js";
 export interface ParsedHelpHtml { text: string; title?: string; stableIdentifiers: Record<string, string>; links: string[]; images: string[]; sourceFormat: "madcap-html" | "innovasys-html" | "html"; }
 
@@ -20,5 +21,15 @@ export function parseChmExtractedHtml(source: string): ParsedHelpHtml { return {
 
 export async function parsePdfBytes(bytes: Uint8Array): Promise<string> {
   const parser = new PDFParse({ data: bytes });
-  try { return (await parser.getText()).text.trim(); } finally { await parser.destroy(); }
+  try {
+    const result = await parser.getText();
+    // The combined text can contain synthetic page counters even for scans.
+    if (!result.pages.some(page => /[\p{L}\p{N}]/u.test(page.text))) {
+      throw new Error("PDF contains no extractable text; OCR is required before import");
+    }
+    const body = result.text.trim();
+    const issue = productTextIssue(body);
+    if (issue) throw new Error("Invalid PDF extraction: " + issue);
+    return body;
+  } finally { await parser.destroy(); }
 }

@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { KnowledgeStore } from "./store.js";
-import { isVerifiedWeKnoraDocument, normalizeProductContent, weKnoraDocumentFromRow, type WeKnoraDocumentInput, type WeKnoraIngestor } from "./weknora-ingest.js";
+import { failedIngestItem, isVerifiedWeKnoraDocument, productIndexText, weKnoraDocumentFromRow, type WeKnoraDocumentInput, type WeKnoraIngestor } from "./weknora-ingest.js";
 import { INTEGRATION_ROUTING_MIGRATION } from "./migrations/038-integration-routing.js";
+import { findSharedIndex, validateSharedIndex } from "./product-rag-reuse.js";
 export type MigrationStatus = "created" | "staged" | "published" | "rolled_back" | "failed";
 export type MigrationDocumentStatus = "staged" | "published" | "failed" | "withdrawn";
 export interface KnowledgeMigration { id: string; kind: string; status: MigrationStatus; idempotencyKey: string; sourceManifest: Record<string, unknown>; report: Record<string, unknown>; mappingCounts: Record<MigrationDocumentStatus | "total", number>; rollbackManifest: Record<string, unknown>; rollbackReason?: string; actorId?: number; createdAt: string; updatedAt: string; publishedAt?: string; rolledBackAt?: string; }
@@ -17,6 +18,8 @@ export interface SourceManifestDocument { localDocumentId: string; title: string
 export interface CreateFromLocalInput { actorId: number; idempotencyKey: string; kind?: string; productVersion?: string; solution?: string; module?: string; projectId?: string; environment?: string; limit?: number; parserVersion: string; /** Exact source IDs for bounded migration batches; empty selects none. */ localDocumentIds?: string[]; /** Re-attempt documents currently recorded as failed. */ retry?: boolean; }
 
 export interface ExecutionOptions {
+  /** Offline reconciliation. A missing proof must never fall through to an upload. */
+  reuseOnly?: boolean;
   maxDocumentsPerPass?: number;
   maxDurationMs?: number;
   beforeDocument?: (document: SourceManifestDocument & { body: string }) => Promise<{ deferUntil: string; reason: string } | undefined>;
@@ -97,10 +100,28 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
     if (!key) throw new Error("idempotencyKey is required");
     const parserVersion = input.parserVersion.trim();
     if (!parserVersion) throw new Error("parserVersion is required");
+    if (options.reuseOnly && (!Array.isArray(input.localDocumentIds) || !input.localDocumentIds.length))
+      throw new Error("Reuse-only reconciliation requires a nonempty list of localDocumentIds");
     const existing = this.store.db.prepare("SELECT * FROM knowledge_migrations WHERE idempotency_key=?").get(key) as Record<string, unknown> | undefined;
+    const checkExactBatch = (documents: SourceManifestDocument[]) => {
+      if (!options.reuseOnly || !input.localDocumentIds) return;
+      const requested = new Set(input.localDocumentIds);
+      if (requested.size!==documents.length || documents.some(doc=>!requested.delete(doc.localDocumentId)))
+        throw new Error("Reuse-only reconciliation requires every requested source ID");
+    };
+    if (options.reuseOnly && existing) {
+      const prior = parse(existing.source_manifest_json);
+      if (!Array.isArray(prior.documents)) throw new Error("Reuse-only reconciliation requires a source manifest");
+      checkExactBatch(prior.documents as SourceManifestDocument[]);
+      const unresolved=this.store.db.prepare("SELECT local_document_id FROM knowledge_migration_documents WHERE migration_id=? AND (status='withdrawn' OR (status='failed' AND ?=0)) LIMIT 1")
+        .pluck().get(existing.id,Number(!!input.retry));
+      if (unresolved) throw new Error("Unresolved reuse-only checkpoint for " + unresolved);
+      if (existing.status==="rolled_back") throw new Error("Cannot reconcile a rolled-back migration");
+    }
     if (existing && ["published", "rolled_back"].includes(String(existing.status))) return fromRow(existing, this.store);
 
     let rows = this.queryLocalProductDocuments(input);
+    checkExactBatch(rows);
     const priorManifest = existing ? parse(existing.source_manifest_json) : {};
     if (priorManifest.asyncRequest && !onProgress) throw new Error("This migration belongs to a background job; query its status or retry it asynchronously");
     if ((priorManifest.asyncRequest || (existing && parse(existing.report_json).yielded)) && Array.isArray(priorManifest.documents)) {
@@ -131,12 +152,17 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
     }
 
     const mapped = new Map<string, Record<string, unknown>>();
+    const reuse = this.store.db.prepare(`INSERT INTO knowledge_product_rag_reuse
+      (migration_id,local_document_id,owner_local_id,owner_engine_id,content_key,model_json,index_sha256,external_id,topic_id,owner_migration_id)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`);
     for (const row of this.store.db.prepare("SELECT * FROM knowledge_migration_documents WHERE migration_id=?").all(migrationId) as Array<Record<string, unknown>>) mapped.set(String(row.local_document_id), row);
     const upsertMapping = this.store.db.prepare(`INSERT INTO knowledge_migration_documents(migration_id,local_document_id,document_id,idempotency_key,external_document_id,status,failure_code,failure_message,content_sha256,parser_version,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(migration_id,local_document_id) DO UPDATE SET document_id=excluded.document_id,external_document_id=excluded.external_document_id,status=excluded.status,failure_code=excluded.failure_code,failure_message=excluded.failure_message,content_sha256=excluded.content_sha256,parser_version=excluded.parser_version,updated_at=excluded.updated_at`);
+      ON CONFLICT(migration_id,local_document_id) DO UPDATE SET document_id=excluded.document_id,external_document_id=excluded.external_document_id,status=excluded.status,failure_code=excluded.failure_code,failure_message=excluded.failure_message,content_sha256=excluded.content_sha256,parser_version=excluded.parser_version,updated_at=excluded.updated_at
+      WHERE knowledge_migration_documents.status='failed'`);
     const findStagedByKey = this.store.db.prepare("SELECT id,external_document_id,status FROM knowledge_weknora_documents WHERE idempotency_key=?");
     const findStagedById = this.store.db.prepare("SELECT id,external_document_id,status FROM knowledge_weknora_documents WHERE id=?");
+    const checkpointStatus = this.store.db.prepare("SELECT status FROM knowledge_migration_documents WHERE migration_id=? AND local_document_id=?").pluck();
     const now = () => this.clock().toISOString();
     const previousReport = existing ? parse(existing.report_json) : {};
     // An explicit retry authorizes one more attempt per failed source. Keep the
@@ -169,7 +195,11 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
       const prior = mapped.get(document.localDocumentId);
       // Already mapped documents are never re-staged; failed ones wait for an
       // explicit retry so a re-run cannot hammer a failing upstream.
-      if (!eligible(document)) continue;
+      if (!eligible(document)) {
+        if (options.reuseOnly && (prior?.status==="failed" || prior?.status==="withdrawn"))
+          throw new Error("Unresolved reuse-only checkpoint for " + document.localDocumentId);
+        continue;
+      }
       if (attempted >= (options.maxDocumentsPerPass ?? Infinity)) return yieldPass("max_documents");
       if (this.clock().getTime() - startedAt >= (options.maxDurationMs ?? Infinity)) return yieldPass("max_duration");
       const deferral = await options.beforeDocument?.(document);
@@ -180,6 +210,53 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
       }
       if (this.clock().getTime() - startedAt >= (options.maxDurationMs ?? Infinity)) return yieldPass("max_duration");
       const documentKey = `${key}:${document.localDocumentId}`;
+      // Keep retries of accepted or failed uploads on the original identity.
+      // No provenance means we cannot prove the target KB and model generation.
+      let shared: ReturnType<typeof findSharedIndex>;
+      let lookupFailure: ReturnType<typeof failedIngestItem> | undefined;
+      if (!prior?.document_id && (input.kind ?? "product_knowledge") === "product_knowledge" && !findStagedByKey.get(documentKey)) {
+        try {
+          const model = await ingestor.modelForReuse?.();
+          if (model) shared = findSharedIndex(this.store,document,parserVersion,model,migrationId);
+        } catch (error) {
+          if (options.reuseOnly) throw error;
+          lookupFailure = failedIngestItem(documentKey,error);
+        }
+      }
+      if (!shared && options.reuseOnly) throw new Error("No verified shared index for " + document.localDocumentId);
+      if (shared) {
+        this.store.db.transaction(() => {
+          const owner = findSharedIndex(this.store,document,parserVersion,JSON.parse(shared.model),migrationId);
+          if (!owner || JSON.stringify(owner)!==JSON.stringify(shared))
+            throw new Error("Shared Product owner changed before checkpoint");
+          const proof=[migrationId,document.localDocumentId,shared.ownerId,shared.engineId,shared.contentKey,
+            shared.model,shared.indexSha,shared.externalId,document.topicId ?? null,shared.ownerMigrationId];
+          // An overlapping retry may have committed the same proof while
+          // model configuration was being checked. Never overwrite a winner.
+          const current=checkpointStatus.get(migrationId,document.localDocumentId);
+          if (current && current!=="failed") {
+            const same=this.store.db.prepare(`SELECT 1 FROM knowledge_product_rag_reuse r
+              JOIN knowledge_migration_documents md USING(migration_id,local_document_id)
+              WHERE migration_id=? AND local_document_id=? AND r.owner_local_id=? AND r.owner_engine_id=?
+                AND r.content_key=? AND r.model_json=? AND r.index_sha256=? AND r.external_id=?
+                AND r.topic_id IS ? AND r.owner_migration_id=? AND md.content_sha256=? AND md.parser_version=?
+                AND md.status='staged' AND md.document_id IS NULL AND md.external_document_id IS NULL`)
+              .get(...proof,document.bodySha256,parserVersion);
+            if (same) return;
+            throw new Error("Concurrent Product migration checkpoint changed");
+          }
+          if (findStagedByKey.get(documentKey)) throw new Error("Concurrent Product upload already reserved");
+          upsertMapping.run(migrationId,document.localDocumentId,null,documentKey,null,"staged",null,null,document.bodySha256,parserVersion,now(),now());
+          reuse.run(...proof);
+          this.store.audit({ actorId: input.actorId, action: "knowledge.migration.reuse_document", entityType: "migration", entityId: migrationId,
+            details: { localDocumentId: document.localDocumentId, ownerLocalId: shared.ownerId, ownerMigrationId: shared.ownerMigrationId, externalDocumentId: shared.externalId } });
+        }).immediate();
+        mapped.set(document.localDocumentId, { status: "staged" });
+        retryPending.delete(document.localDocumentId);
+        attempted++;
+        checkpoint();
+        continue;
+      }
       const weknoraInput: WeKnoraDocumentInput = {
         idempotencyKey: documentKey,
         productDocumentId: document.localDocumentId,
@@ -196,10 +273,24 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
         parserVersion,
         rawSha256: document.sourceSha256,
       };
-      const batch = await ingestor.stageBatch([weknoraInput], { retry: Boolean(prior) });
+      // Both reuse lookup and the writer's model check can yield to another
+      // pass. Check again inside the physical reservation transaction.
+      const settled = () => {
+        const status=checkpointStatus.get(migrationId,document.localDocumentId);
+        return status && status!=="failed" ? status : undefined;
+      };
+      const completed = settled();
+      if (completed) {
+        mapped.set(document.localDocumentId,{status:completed});
+        retryPending.delete(document.localDocumentId);
+        continue;
+      }
+      const item = lookupFailure ?? (await ingestor.stageBatch([weknoraInput], {
+        retry: Boolean(prior),
+        beforeReserve: () => { if (settled()) throw new Error("Concurrent Product migration checkpoint changed"); },
+      })).items[0];
       attempted++;
       retryPending.delete(document.localDocumentId);
-      const item = batch.items[0];
       // Identity dedupe may return an existing control-plane row whose
       // idempotency key belongs to an earlier migration. Resolve that row by
       // the returned document id before writing the migration mapping.
@@ -207,16 +298,22 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
       const stagedRowById = item?.documentId ? findStagedById.get(item.documentId) as Record<string, unknown> | undefined : undefined;
       const stagedRow = stagedRowById ?? stagedRowByKey;
       const status = item?.status === "failed" || String(stagedRow?.status ?? "") === "failed" ? "failed" : "staged";
-      upsertMapping.run(migrationId, document.localDocumentId, item?.documentId ?? (stagedRow ? String(stagedRow.id) : null), documentKey, stagedRow ? String(stagedRow.external_document_id) : null, status, item?.failureCode ?? null, item?.error ?? null, document.bodySha256, parserVersion, now(), now());
+      // The conditional upsert is atomic. A slower upload or lookup failure
+      // must not overwrite another caller's accepted or withdrawn checkpoint.
+      const saved = upsertMapping.run(migrationId, document.localDocumentId, item?.documentId ?? (stagedRow ? String(stagedRow.id) : null), documentKey, stagedRow ? String(stagedRow.external_document_id) : null, status, item?.failureCode ?? null, item?.error ?? null, document.bodySha256, parserVersion, now(), now());
       mapped.set(document.localDocumentId, this.store.db.prepare("SELECT status FROM knowledge_migration_documents WHERE migration_id=? AND local_document_id=?").get(migrationId, document.localDocumentId) as Record<string, unknown>);
+      if (!saved.changes) continue;
       this.store.audit({ actorId: input.actorId, action: "knowledge.migration.stage_document", entityType: "migration", entityId: migrationId, details: { localDocumentId: document.localDocumentId, status, externalDocumentId: stagedRow?.external_document_id ?? null } });
       checkpoint();
       if(status==="failed")await options.afterDocumentFailure?.();
     }
 
-    const linkage = this.store.db.prepare("SELECT * FROM knowledge_migration_documents WHERE migration_id=? ORDER BY local_document_id").all(migrationId) as Array<Record<string, unknown>>;
+    const linkage = this.store.db.prepare(`SELECT md.*,r.owner_local_id,r.owner_engine_id FROM knowledge_migration_documents md
+      LEFT JOIN knowledge_product_rag_reuse r USING(migration_id,local_document_id)
+      WHERE md.migration_id=? ORDER BY md.local_document_id`).all(migrationId) as Array<Record<string, unknown>>;
     const documents = linkage.map((row) => ({
       localDocumentId: String(row.local_document_id),
+      ...(row.owner_local_id ? { reusedFrom: String(row.owner_local_id), sharedIndexId: String(row.owner_engine_id) } : {}),
       idempotencyKey: String(row.idempotency_key),
       status: String(row.status),
       documentId: row.document_id ? String(row.document_id) : null,
@@ -232,6 +329,8 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
     const report = {
       total: rows.length,
       mapped: mappedCount,
+      reused: documents.filter(d => d.reusedFrom && d.status === "staged").length,
+      uniqueIndexes: new Set(documents.filter(d => ["staged","published"].includes(d.status)).map(d => d.sharedIndexId ?? d.documentId)).size,
       failed: failedDocuments.length,
       withdrawn,
       skipped: rows.length - mappedCount - failedDocuments.length - withdrawn,
@@ -257,7 +356,7 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
       if (!migration) throw new Error("Migration not found");
       if (migration.status !== "staged") throw new Error("Migration must be staged before publish");
       const mapped = this.validateMappings(migration);
-      const documentIds = mapped.map((row) => String(row.document_id));
+      const documentIds = mapped.filter(row => row.document_id).map((row) => String(row.document_id));
       const now = this.clock().toISOString();
       const publishDocument = this.store.db.prepare("UPDATE knowledge_weknora_documents SET status='published',published_at=?,updated_at=?,deprecated_at=NULL WHERE id=? AND status IN ('staged','published')");
       for (const documentId of documentIds) {
@@ -288,11 +387,16 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
     if (linkage.some(row => row.status === "withdrawn")) throw new Error("Migration has withdrawn documents; stage replacement sources in a new migration");
     const mapped = linkage.filter((row) => ["staged", "published"].includes(String(row.status)));
     if (mapped.length !== manifestDocuments.length || linkage.length !== mapped.length || Number(migration.report.mapped ?? -1) !== manifestDocuments.length) throw new Error("Mapped document count does not match the source manifest");
-    if (mapped.some((row) => !row.external_document_id || String(row.external_document_id).startsWith("pending:"))) throw new Error("Mapped documents are missing external document ids");
+    if (mapped.some((row) => row.document_id && (!row.external_document_id || String(row.external_document_id).startsWith("pending:")))) throw new Error("Mapped documents are missing external document ids");
     const generations = new Set<string>(); const documentIds = new Set<string>();
     for (const row of mapped) {
       const manifest = manifests.get(String(row.local_document_id));
       if (!manifest) throw new Error("Linked document identity does not match the source manifest");
+      if (row.document_id === null) {
+        const shared = validateSharedIndex(this.store,row,manifest,migration.sourceManifest.parserVersion);
+        generations.add(JSON.stringify(shared.modelProvenance));
+        continue;
+      }
       const record = this.store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE id=?").get(String(row.document_id)) as Record<string, unknown> | undefined;
       if (!record || !["staged", "published"].includes(String(record.status))) throw new Error("Linked WeKnora document is not staged");
       const document = weKnoraDocumentFromRow(record);
@@ -303,7 +407,8 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
           row.parser_version !== migration.sourceManifest.parserVersion || document.parserVersion !== row.parser_version) throw new Error("Linked document source hash or parser does not match the manifest");
       const local = this.store.db.prepare("SELECT body FROM knowledge_documents WHERE id=? AND kind='product_document'").get(String(row.local_document_id)) as { body: string } | undefined;
       if (!local || createHash("sha256").update(local.body, "utf8").digest("hex") !== manifest.bodySha256 ||
-          createHash("sha256").update(normalizeProductContent(local.body), "utf8").digest("hex") !== document.normalizedContentSha256) throw new Error("Linked document content hash does not match the source manifest");
+          createHash("sha256").update(productIndexText(this.store, String(row.local_document_id), local.body, document,
+            migration.status==="published" && row.status==="published" && document.status==="published"), "utf8").digest("hex") !== document.normalizedContentSha256) throw new Error("Linked document content hash does not match the source manifest");
       for (const key of ["projectId", "environment", "productVersion", "solution", "module", "topicId", "sourcePath", "language"] as const) {
         if (document[key] !== (manifest[key] ?? undefined)) throw new Error(`Linked document ${key} does not match the source manifest`);
       }
@@ -325,7 +430,38 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
     if (current.status === "rolled_back") return current;
     if (!["published", "staged"].includes(current.status)) throw new Error("Migration cannot be rolled back");
     this.store.db.transaction(() => {
-      this.store.db.prepare("UPDATE knowledge_weknora_documents SET status='staged',published_at=NULL,updated_at=? WHERE status='published' AND id IN (SELECT document_id FROM knowledge_migration_documents WHERE migration_id=? AND document_id IS NOT NULL)").run(now, id);
+      // Pin dependencies to the batch that supplied the proof. Reassigning
+      // to a later owner of the same index could create a rollback cycle.
+      const retiring = `SELECT d.document_id FROM knowledge_migration_documents d
+        WHERE d.migration_id=? AND d.status='published' AND d.document_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM knowledge_migration_documents other
+          JOIN knowledge_migrations m ON m.id=other.migration_id AND m.status='published'
+          WHERE other.document_id=d.document_id AND other.local_document_id=d.local_document_id
+            AND other.status='published' AND other.migration_id<>d.migration_id)`;
+      const dependent = this.store.db.prepare(`SELECT r.migration_id FROM knowledge_product_rag_reuse r
+        JOIN knowledge_migration_documents d ON d.migration_id=r.migration_id AND d.local_document_id=r.local_document_id
+        JOIN knowledge_migrations m ON m.id=r.migration_id
+        WHERE r.owner_migration_id=? AND r.migration_id<>?
+          AND m.status='published' AND d.status='published' LIMIT 1`).pluck().get(id,id);
+      if (dependent) throw new Error("Roll back dependent Product migration first: " + dependent);
+      // A staged dependent has no live readers. Retire its unusable proof
+      // explicitly so the operator can reconcile it under a new batch key.
+      this.store.db.prepare(`UPDATE knowledge_migration_documents SET status='withdrawn',withdrawn_at=?,updated_at=?,
+        withdrawal_reason='shared_owner_rolled_back'
+        WHERE status='staged' AND (migration_id,local_document_id) IN (
+          SELECT r.migration_id,r.local_document_id FROM knowledge_product_rag_reuse r
+          JOIN knowledge_migrations m ON m.id=r.migration_id AND m.status IN ('created','staged')
+          WHERE r.owner_migration_id=? AND r.migration_id<>? )`).run(now,now,id,id);
+      this.store.db.prepare(`UPDATE knowledge_weknora_documents SET status='staged',published_at=NULL,updated_at=?
+        WHERE status='published' AND id IN (${retiring})`).run(now,id);
+      // A repeated publish refreshes the physical timestamp. Undo that
+      // change too so an older parser cannot outrank a surviving publication.
+      this.store.db.prepare(`UPDATE knowledge_weknora_documents AS w SET updated_at=?,published_at=(
+        SELECT MAX(m.published_at) FROM knowledge_migration_documents d
+        JOIN knowledge_migrations m ON m.id=d.migration_id AND m.status='published'
+        WHERE d.document_id=w.id AND d.status='published' AND d.migration_id<>?)
+        WHERE w.status='published' AND w.id IN (SELECT document_id FROM knowledge_migration_documents
+          WHERE migration_id=? AND status='published' AND document_id IS NOT NULL)`).run(now,id,id);
       this.store.db.prepare("UPDATE knowledge_migration_documents SET status='staged',updated_at=? WHERE migration_id=? AND status='published'").run(now, id);
       // Only the migration that switched routing to WeKnora switches it back.
       const setting = this.store.db.prepare("SELECT value,migration_id FROM knowledge_integration_settings WHERE key=?").get(PRODUCT_PROVIDER_SETTING_KEY) as Record<string, unknown> | undefined;

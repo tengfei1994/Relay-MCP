@@ -539,6 +539,46 @@ test("a later parser publication wins within one generation but historical chunk
   assert.equal((await readPublicProduct(store,{documentId:id,chunkId},control as never)).chunkId,chunkId);
 });
 
+test("a later shared parser wins within one generation and preserves read filters and review state",async t => {
+  const {store,controller,ingest,ingestor,control}=fixture(t);
+  const alias=ingest("21.1",help(1)),owner=ingest("21.3",help(2));
+  const publish=async (id:string,parserVersion:string,key:string)=>{
+    const m=await controller.createFromLocal({localDocumentIds:[id],idempotencyKey:key,actorId:1,parserVersion},ingestor);
+    controller.publish(m.id,1);
+    return m;
+  };
+  await publish(alias,"parser-a","first");
+  store.db.exec("UPDATE knowledge_weknora_documents SET published_at='2020-01-01'");
+  await publish(owner,"parser-b","next");
+  assert.equal((await publish(alias,"parser-b","reconcile")).report.reused,1);
+  store.db.prepare("UPDATE knowledge_product_documents SET diff_review_status='reviewed' WHERE id=?").run(alias);
+  const input={userId:1,documentId:alias,productVersion:"21.1",language:"en"};
+  const result=await getProductBackend(store,input,control as never);
+  assert.equal(result.sharedIndex,true);
+  assert.equal(result.diffReviewStatus,"reviewed");
+  for (const filters of [{language:"zh"},{authority:"missing"},{product:"other"},{documentType:"other"},{productVersion:"21.3"}]) {
+    const filtered={...input,...filters};
+    await assert.rejects(getProductBackend(store,filtered,control as never),/denied/);
+  }
+  const [hit]=(await searchPublicProductChunks(store,{query:"Calibration",productVersion:"21.1"},control as never)).references;
+  assert.equal(hit.externalDocumentId,"remote2");
+  assert.equal((await readPublicProduct(store,{documentId:alias,chunkId:"c1"},control as never)).chunkId,"c1");
+});
+
+test("reuse-only batches resolve every ID and skip permanently withdrawn staged owners",async t=>{
+  const {store,controller,ingest,stage,ingestor,writes}=fixture(t);
+  const owner=ingest("21.1",help(1)),alias=ingest("21.2",help(2)),other=ingest("21.3",help(3,"different"));
+  await stage([owner,other],"staging");
+  const reconcile=(ids:string[],key:string)=>controller.createFromLocal({
+    localDocumentIds:ids,idempotencyKey:key,actorId:1,parserVersion:"v1",
+  },ingestor,undefined,{reuseOnly:true});
+  await assert.rejects(reconcile([alias,"gone"],"incomplete"),/every requested source ID/);
+  assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_product_rag_reuse").pluck().get(),0);
+  invalidateEngineProductMappings(store,[other]);
+  await assert.rejects(reconcile([alias],"withdrawn"),/No verified shared index/);
+  assert.equal(writes.length,2);
+});
+
 test("publication order, withdrawal and rollback guard an alias without removing the owner's index",async t => {
   const {store,controller,ingest,stage,writes,control} = fixture(t);
   const owner=ingest("21.3",help(1)),alias=ingest("21.1",help(2));

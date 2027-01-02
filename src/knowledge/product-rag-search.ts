@@ -76,8 +76,8 @@ export function withPublishedEditions(store: KnowledgeStore, kb: string, rows: R
     const owner = byId.get(a.engine_id);
     if (!owner || engineLocalId(owner) !== a.owner_id || present.has(String(a.document_id))) continue;
     present.add(String(a.document_id));
-    // publishedRagEditions already rules out a verified direct mapping in
-    // this generation or a newer one. Replace historical global indexes.
+    // publishedRagEditions has already compared generation and publication
+    // time against verified direct mappings. Replace historical global indexes.
     current.set(JSON.stringify([String(a.document_id),null,null]),{ ...owner, local_document_id:a.document_id, rag_alias:true, rag_owner:owner, product_version:a.version,
       title:a.title, raw_sha256:a.source_sha256, source_path:a.source_path, source_locator:a.source_locator,
       topic_id:a.topic_id, legacy:{ localDocumentId:a.document_id, project_name_snapshot:a.product, source_commit:a.source_commit,

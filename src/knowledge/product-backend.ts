@@ -78,6 +78,16 @@ function legacyMetadataByDocument(store: KnowledgeStore): Map<string, Row> {
   }
   return result;
 }
+function matchesProductFilters(input: ProductBackendSearchInput, source: Row, metadata: Row) {
+  return (!input.product || metadata.project_name_snapshot === input.product) &&
+    (!input.sampleManagerVersion || text(source.product_version) === input.sampleManagerVersion) &&
+    (!input.productVersion || text(source.product_version) === input.productVersion) &&
+    (!input.solution || text(source.solution) === input.solution) &&
+    (!input.module || text(source.module) === input.module) &&
+    (!input.language || text(source.language) === input.language) &&
+    (!input.documentType || metadata.document_type === input.documentType) &&
+    (!input.authority || metadata.authority === input.authority);
+}
 function publishedRows(store: KnowledgeStore, input: ProductBackendSearchInput, knowledgeBaseId: string, physicalOnly=false): Row[] {
   const projectId = text(input.projectId), environment = text(input.environment);
   const conditions = ["status='published'", "upstream_verified_at IS NOT NULL", "upstream_verified_at<>''", "external_knowledge_base_id=?"];
@@ -91,14 +101,7 @@ function publishedRows(store: KnowledgeStore, input: ProductBackendSearchInput, 
       const key = text(metadata.localDocumentId) ?? String(source.id);
       const classification = store.db.prepare("SELECT classification FROM knowledge_product_classifications WHERE document_id=?").get(key) as { classification?: string } | undefined;
       const visible = classification?.classification === "product" || (classification?.classification === "project" && projectId && source.project_id === projectId && (source.environment ?? null) === (environment ?? null) && (input.isAdmin || store.canRead(input.userId, projectId)));
-      return Boolean(visible) && (!input.product || metadata.project_name_snapshot === input.product) &&
-        (!input.sampleManagerVersion || text(source.product_version) === input.sampleManagerVersion) &&
-        (!input.productVersion || text(source.product_version) === input.productVersion) &&
-        (!input.solution || text(source.solution) === input.solution) &&
-        (!input.module || text(source.module) === input.module) &&
-        (!input.language || text(source.language) === input.language) &&
-        (!input.documentType || metadata.document_type === input.documentType) &&
-        (!input.authority || metadata.authority === input.authority);
+      return Boolean(visible) && matchesProductFilters(input,source,metadata);
     });
 }
 function metadata(row: Row): WeKnoraReferenceMetadata {
@@ -302,14 +305,15 @@ export async function getProductBackend(store: KnowledgeStore, input: ProductBac
     assertScope(store,input);
     const row = store.db.prepare(`SELECT d.*,p.document_family_id,p.document_type,p.language,p.authority,p.source_path,p.version,p.sections_json,p.metadata_json,p.diff_review_status
       FROM knowledge_documents d LEFT JOIN knowledge_product_documents p ON p.id=d.id WHERE d.id=? AND d.kind='product_document' AND d.lifecycle IN ('approved','verified')`).get(input.documentId) as Row | undefined;
-    if (!row || !localAllowed(store, row, input)) throw new Error("Product document not found or access denied");
+    if (!row || !localAllowed(store, row, input) || !matchesProductFilters(input,{...row,product_version:row.version ?? row.samplemanager_version},row))
+      throw new Error("Product document not found or access denied");
     const unified = loadProductDocumentDomainObject(store, String(row.id));
     return { id: row.id, kind: "product_document", provider: alias ? "weknora" : "relay_local", title: row.title, body: row.body, lifecycle: row.lifecycle,
       ...(alias ? { documentId:row.id,externalDocumentId:alias.external_document_id,sharedIndex:true } : {}),
       projectId: text(row.project_id), environment: text(row.environment), projectNameSnapshot: row.project_name_snapshot,
       sampleManagerVersion: row.samplemanager_version, version: row.version, topicGroupId: unified?.topicGroupId, solution: row.solution, module: row.module,
       sourceLocator: row.source_locator, sourcePath: row.source_path, sourceSha256: row.source_sha256, sourceCommit: row.source_commit,
-      documentFamilyId: row.document_family_id, documentType: row.document_type, language: row.language, authority: row.authority,
+      documentFamilyId: row.document_family_id, documentType: row.document_type, language: row.language, authority: row.authority, diffReviewStatus:row.diff_review_status,
       sections: parse(row.sections_json, []), metadata: parse(row.metadata_json, {}), productDocument: unified ? productDocumentPublicView(unified) : undefined, engine: unified ? productDocumentEngineView(unified.engine) : undefined, createdAt: row.created_at, updatedAt: row.updated_at,
       citations: [{ documentId: row.id, sourceLocator: row.source_locator, sourceSha256: row.source_sha256, version: row.samplemanager_version }] };
   })();

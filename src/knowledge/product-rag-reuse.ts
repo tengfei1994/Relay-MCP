@@ -103,7 +103,8 @@ export function publishedRagEditions(store: KnowledgeStore, knowledgeBaseId: str
           AND dw.external_knowledge_base_id=w.external_knowledge_base_id AND dw.upstream_verified_at<>''
           AND dw.raw_sha256=a.source_sha256 AND direct.content_sha256=a.body_sha256
           AND dw.project_id IS NULL AND dw.environment IS NULL AND ${readyIndex("dw")}
-          AND json_extract(dw.model_provenance_json,'$.indexVersion')>=json_extract(r.model_json,'$.indexVersion')))
+          AND (json_extract(dw.model_provenance_json,'$.indexVersion'),COALESCE(dw.published_at,dm.published_at,'')) >=
+              (json_extract(r.model_json,'$.indexVersion'),COALESCE(m.published_at,''))))
     ORDER BY index_generation DESC,alias_published DESC,engine_id`)
     .all(knowledgeBaseId, ...(id ? [id] : []), localChunkId ?? null) as Row[];
 }
@@ -117,7 +118,9 @@ export function findSharedIndex(store: KnowledgeStore, doc: SourceManifestDocume
     FROM ${liveProductSources} a ${pair}
     WHERE a.document_id=? AND a.source_sha256=? AND a.body_sha256=? AND a.version=? AND a.source_path=?
       AND w.model_provenance_json=? AND ((${published}) OR
-        (${staged} AND publication.rowid <= (SELECT rowid FROM knowledge_migrations WHERE id=?)))
+        (${staged} AND publication.rowid <= (SELECT rowid FROM knowledge_migrations WHERE id=?)
+          AND NOT EXISTS (SELECT 1 FROM knowledge_migration_documents retired
+            WHERE retired.migration_id=publication.id AND retired.status='withdrawn')))
     ORDER BY w.status='published' DESC,owner.migration_id=? DESC,w.published_at DESC,w.id`)
     .all(doc.localDocumentId,doc.sourceSha256,doc.bodySha256,doc.productVersion,doc.sourcePath,JSON.stringify(model),migrationId,migrationId) as Row[];
   const owners = new Map<unknown,unknown>();

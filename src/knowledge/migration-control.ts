@@ -101,9 +101,20 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
     const parserVersion = input.parserVersion.trim();
     if (!parserVersion) throw new Error("parserVersion is required");
     const existing = this.store.db.prepare("SELECT * FROM knowledge_migrations WHERE idempotency_key=?").get(key) as Record<string, unknown> | undefined;
+    const checkExactBatch = (documents: SourceManifestDocument[]) => {
+      if (!options.reuseOnly || !input.localDocumentIds) return;
+      const requested = new Set(input.localDocumentIds);
+      if (requested.size!==documents.length || documents.some(doc=>!requested.delete(doc.localDocumentId)))
+        throw new Error("Reuse-only reconciliation requires every requested source ID");
+    };
+    if (options.reuseOnly && existing) {
+      const prior = parse(existing.source_manifest_json);
+      if (Array.isArray(prior.documents)) checkExactBatch(prior.documents as SourceManifestDocument[]);
+    }
     if (existing && ["published", "rolled_back"].includes(String(existing.status))) return fromRow(existing, this.store);
 
     let rows = this.queryLocalProductDocuments(input);
+    checkExactBatch(rows);
     const priorManifest = existing ? parse(existing.source_manifest_json) : {};
     if (priorManifest.asyncRequest && !onProgress) throw new Error("This migration belongs to a background job; query its status or retry it asynchronously");
     if ((priorManifest.asyncRequest || (existing && parse(existing.report_json).yielded)) && Array.isArray(priorManifest.documents)) {

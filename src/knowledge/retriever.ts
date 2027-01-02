@@ -3,6 +3,7 @@ import type { IntentEnvelope } from "./work-session.js";
 import { MigrationController } from "./migration-control.js";
 import { CANDIDATE_CASE_SCOPE_GUARD_SQL } from "./candidate-scope.js";
 import { searchProductBackend } from "./product-backend.js";
+import { distinctProductEditions, editionInfo } from "./product-rag-search.js";
 import { confirmedRows, memoryConstraints, memoryMatch, topicMetadata } from "./memory-find.js";
 import type { ConfirmedMemoryType } from "./confirmed-memory.js";
 import { createHash, randomUUID } from "crypto";
@@ -198,7 +199,8 @@ export async function searchKnowledge(store: KnowledgeStore, request: KnowledgeS
   const providers = { ...defaultKnowledgeProviders(), ...(request.providers ?? {}) };
   const engineProduct = new MigrationController(store).activeProductProvider() === "weknora";
   const includeConfirmed = !request.kinds?.length || Boolean(request.memoryTypes?.length) || request.kinds.includes("confirmed_memory") || request.kinds.some((kind) => ["fact", "decision", "case", "pattern"].includes(kind));
-  const rows = [...readRows(store, request), ...(includeConfirmed ? readConfirmedMemoryRows(store, request) : [])].filter(row => !engineProduct || row.kind !== "product_document");
+  const candidates = [...readRows(store, request), ...(includeConfirmed ? readConfirmedMemoryRows(store, request) : [])].filter(row => !engineProduct || row.kind !== "product_document");
+  const rows = distinctProductEditions(store,candidates,row => row.kind === "product_document" ? String(row.id) : "",request.query);
   const queryTokens = new Set(tokenize(request.query));
   let degraded = false;
   let degradedReasons: KnowledgeSearchResult["degradedReasons"];
@@ -247,6 +249,7 @@ export async function searchKnowledge(store: KnowledgeStore, request: KnowledgeS
     if (row.lifecycle === "verified" || row.lifecycle === "approved") reasons.push(`${row.lifecycle} knowledge`);
     return {
       id: String(row.id), kind: String(row.kind), title, summary: body.length > 500 ? `${body.slice(0, 500)}…` : body,
+      ...editionInfo(row),
       score, lifecycle: String(row.lifecycle), versionMatch, matchReasons: reasons,
       applicability: { sampleManagerVersion: row.samplemanager_version ? String(row.samplemanager_version) : undefined, solution: row.solution ? String(row.solution) : undefined, module: row.module ? String(row.module) : undefined, environment: row.environment ? String(row.environment) : undefined },
       evidenceRefs: visibleEvidenceRefs(store, row, request, scope),

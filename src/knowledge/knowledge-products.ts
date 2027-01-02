@@ -6,8 +6,9 @@ import { Unzip, UnzipInflate } from "fflate";
 import { parse as parseYaml } from "yaml";
 import { diffLines } from "diff";
 import type { KnowledgeStore } from "./store.js";
-import type { KnowledgeDocument } from "./domain.js";
 import { parseHelpHtml, parsePdfBytes, type ParsedHelpHtml } from "./parsers.js";
+import { productContentKey } from "./product-content-identity.js";
+import { cleanChmText, PDF_PARSER_VERSION, productTextIssue } from "./product-text.js";
 import { isOutlineScript, outlineBookKey, outlineSourcePath, outlineWriter, parseHelpOutlines, type SourceOutline } from "./wiki-source-outline.js";
 import { resolveChmExtractor, chmExtractionArguments } from "./chm-extractor.js";
 import { IMAGE_EXTENSIONS, MAX_IMAGE_BYTES, refreshProductImages, type ProductImageImportStats } from "./product-image-import.js";
@@ -33,8 +34,6 @@ export interface ProductDocumentImportOptions {
   manifestPath?: string;
   idempotencyKey?: string;
   sourceCommit?: string;
-  /** Async worker supplied real PDF text; sync callers retain bounded fallback behavior. */
-  pdfText?: Record<string, string>;
 }
 
 export interface ProductDocumentImportReport {
@@ -119,10 +118,8 @@ function files(root: string): string[] {
   }
   return result;
 }
-function pdfToText(raw: Buffer): string {
-  // The Knowledge Plane must retain and index PDFs even when a native PDF
-  // parser is unavailable. This extracts common literal PDF strings and keeps
-  // the original bytes/hash as the authoritative source.
+/** Only for comparing an older stored value. Never index this output. */
+export function legacyPdfBody(raw: Buffer): string {
   const source = raw.toString("latin1");
   const literals = [...source.matchAll(/\(([^()\\]*(?:\\.[^()\\]*)*)\)/g)].map((match) => match[1]
     .replace(/\\([\\()])/g, "$1").replace(/\\n/g, "\n").replace(/\\r/g, "\r").replace(/\\t/g, "\t"));
@@ -288,24 +285,21 @@ function openProductSource(source: string, expanded: string[]) {
   return { root, expanded, budget };
 }
 
-function prepareProductSource({ root, expanded, budget }: ReturnType<typeof openProductSource>, allowMissingChm = false) {
+function prepareProductSource({ root, expanded, budget }: ReturnType<typeof openProductSource>) {
   expandNestedZips(root, expanded, 0, budget);
   const parsing = { pdfFiles: 0, chmArchives: 0, chmHtmlFiles: 0, zipArchives: expanded.length };
   const inputFiles = files(root);
   const warnings: string[] = [];
   for (const path of inputFiles.filter(path => extname(path).toLowerCase() === ".chm")) {
     const extracted = expandChm(path, expanded);
-    if (!extracted) {
-      if (!allowMissingChm) throw new Error("CHM extraction failed; configure RELAY_CHM_EXTRACTOR with 7zz or the native Windows help extractor");
-      warnings.push(`${path}: CHM extraction unavailable; metadata-only placeholder retained`);
-      continue;
-    }
+    if (!extracted) throw new Error("CHM extraction failed; configure RELAY_CHM_EXTRACTOR with 7zz or the native Windows help extractor");
     const extractedFiles = files(extracted);
     inputFiles.push(...extractedFiles);
     parsing.chmArchives++;
     parsing.chmHtmlFiles += extractedFiles.filter(file => /\.html?$/i.test(file)).length;
   }
-  return { root, inputFiles, expanded, warnings, parsing };
+  // A compiled help file is a container. Only its extracted topics are sources.
+  return { root, inputFiles: inputFiles.filter(file => !/\.chm$/i.test(file)), expanded, warnings, parsing };
 }
 
 async function withProductSource<T>(source: string, use: (input: ReturnType<typeof prepareProductSource>) => Promise<T>): Promise<T> {
@@ -320,14 +314,15 @@ async function withProductSource<T>(source: string, use: (input: ReturnType<type
 /** Expand the actual archive entry point before PDF parsing, then reuse the same persisted source identities. */
 export async function importKnowledgeProductsAsync(store: KnowledgeStore, options: ProductDocumentImportOptions): Promise<ProductDocumentImportReport> {
   return withProductSource(options.root, async prepared => {
-    const pdfText: Record<string, string> = {};
+    const pdfText = new Map<string, { body: string; sourceHash: string }>();
     const { inputFiles, parsing } = prepared;
     for (const path of inputFiles.filter(path => extname(path).toLowerCase() === ".pdf")) {
-      const text = await parsePdfBytes(readFileSync(path));
-      if (!text.trim()) throw new Error("PDF contains no extractable text; OCR is required before import");
-      pdfText[path] = text; parsing.pdfFiles++;
+      const bytes = readFileSync(path);
+      const sourceHash = sha256(bytes);
+      pdfText.set(path, { body: await parsePdfBytes(bytes), sourceHash });
+      parsing.pdfFiles++;
     }
-    return { ...importPreparedProducts(store, { ...options, pdfText }, prepared.root, () => prepared), parsing };
+    return { ...importPreparedProducts(store, options, prepared.root, () => prepared, pdfText), parsing };
   });
 }
 
@@ -428,6 +423,54 @@ export function backfillWikiOutline(store:KnowledgeStore, rootPath:string, versi
   }
 }
 
+// Extraction directories contain machine-specific hashes. Match the full
+// logical archive path and digest, never just the topic number or basename.
+const sourceKey = (path: string, sha: string) => sha + "|" + path.replaceAll("\\", "/").replace(/((?:\.zip|\.chm))\.expanded-[0-9a-f]{12}\//ig, "$1/");
+
+function ragSourceWriter(store:KnowledgeStore) {
+  return store.db.prepare(`INSERT INTO knowledge_product_rag_sources(document_id,source_sha256,body_sha256,content_key)
+    SELECT d.id,d.source_sha256,?,? FROM knowledge_documents d WHERE d.id=? AND d.source_sha256=? AND d.body=? AND d.title=?
+    ON CONFLICT(document_id) DO UPDATE SET source_sha256=excluded.source_sha256,body_sha256=excluded.body_sha256,
+      content_key=excluded.content_key WHERE content_key<>excluded.content_key OR body_sha256<>excluded.body_sha256 OR source_sha256<>excluded.source_sha256`);
+}
+
+/** Offline only. Recompute from the original archive and prove that the local
+ * body is still the output of its own parser. Never import caller-supplied keys. */
+export async function backfillProductContent(store:KnowledgeStore, rootPath:string, version:string, apply=false) {
+  return withProductSource(rootPath,async ({root,inputFiles}) => {
+    const docs = store.db.prepare(`SELECT p.id,p.source_path,p.source_sha256,p.parser_version,d.title
+      FROM knowledge_product_documents p JOIN knowledge_documents d ON p.id=d.id AND d.source_sha256=p.source_sha256
+      JOIN knowledge_product_classifications c ON c.document_id=d.id AND c.classification='product'
+      WHERE p.version=? AND d.samplemanager_version=p.version AND d.kind='product_document' AND d.lifecycle IN ('approved','verified')
+      AND d.project_id IS NULL AND d.environment IS NULL`).all(version) as Array<{
+        id:string;source_path:string;source_sha256:string;parser_version:string;title:string;
+      }>;
+    const bySource = new Map<string,typeof docs[number]|null>();
+    for (const doc of docs) {
+      const key = sourceKey(doc.source_path,doc.source_sha256);
+      bySource.set(key,bySource.has(key) ? null : doc);
+    }
+    const verify = store.db.prepare("SELECT 1 FROM knowledge_documents WHERE id=? AND source_sha256=? AND body=? AND title=?");
+    const write = ragSourceWriter(store);
+    const summary = { version,applied:apply,matched:0,changed:0,unmatched:0,unverified:0 };
+    for (const path of inputFiles.filter(path => /\.(?:html?|md|markdown)$/i.test(path))) {
+      const raw = readFileSync(path), sourceSha = sha256(raw), sourcePath = relative(root,path);
+      const doc = bySource.get(sourceKey(sourcePath,sourceSha));
+      if (!doc) { summary.unmatched++; continue; }
+      const html = /\.html?$/i.test(path) ? raw.toString("utf8") : undefined;
+      if (html && !["html-2",HTML_PARSER_VERSION].includes(doc.parser_version)) { summary.unverified++; continue; }
+      let body = html === undefined ? raw.toString("utf8") : doc.parser_version === "html-2" ? legacyHtmlBody(html) : parseHelpHtml(html).text;
+      if (doc.parser_version === HTML_PARSER_VERSION && /\.chm\.expanded-[a-f0-9]{12}[\\/]/i.test(path)) body = cleanChmText(body);
+      if (!verify.get(doc.id,sourceSha,body,doc.title)) { summary.unverified++; continue; }
+      const bodySha = sha256(body);
+      const key = productContentKey({title:doc.title,sourcePath,html,sourceSha,bodySha});
+      summary.matched++;
+      if (apply) summary.changed += write.run(bodySha,key,doc.id,sourceSha,body,doc.title).changes;
+    }
+    return summary;
+  });
+}
+
 type ImageBackfillOptions = { root: string; apply?: boolean; progress?: (processed: number, total: number) => void;
   onPageError?: (path: string, error: unknown) => void } & (
   { version: string } |
@@ -439,7 +482,6 @@ export async function backfillProductImages(store: KnowledgeStore, options: Imag
   return withProductSource(options.root, async ({ root, inputFiles, expanded }) => {
     const summary = { applied: !!options.apply, matched: 0, unmatched: 0, existing: 0, linked: 0, skipped: 0, failed: 0 };
     // Nested extraction names contain a digest of the absolute path on the original host.
-    const sourceKey = (path: string, sha: string) => sha + "|" + path.replaceAll("\\", "/").replace(/((?:\.zip|\.chm))\.expanded-[0-9a-f]{12}\//ig, "$1/");
     const bySource = new Map<string, { id: string; parser_version: string } | null>();
     const candidates = store.db.prepare(
       "SELECT p.id,p.source_path,p.source_sha256,p.parser_version FROM knowledge_product_documents p JOIN knowledge_documents d ON d.id=p.id " +
@@ -483,13 +525,14 @@ export function importKnowledgeProducts(store: KnowledgeStore, options: ProductD
   const expanded: string[] = [];
   try {
     const source = openProductSource(options.root, expanded);
-    return importPreparedProducts(store, options, source.root, () => prepareProductSource(source, true));
+    return importPreparedProducts(store, options, source.root, () => prepareProductSource(source));
   } finally {
     for (const path of expanded.reverse()) rmSync(path, { recursive: true, force: true });
   }
 }
 
-function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentImportOptions, root: string, prepare: () => PreparedProductSource): ProductDocumentImportReport {
+function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentImportOptions, root: string, prepare: () => PreparedProductSource,
+    pdfText?: Map<string, { body: string; sourceHash: string }>): ProductDocumentImportReport {
   const loaded = loadManifest(root, options.manifestPath ? resolve(root, options.manifestPath) : undefined);
   const base = { ...loaded.defaults, ...options };
   if (!options.sampleManagerVersion) base.sampleManagerVersion = loaded.defaults.sampleManagerVersion ?? "";
@@ -507,12 +550,14 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
   store.db.prepare("UPDATE knowledge_ingest_runs SET status=? WHERE id=?").run("running", runId); report.status = "running";
   const sourceHashes: string[] = [];
   try {
-    const usage = options.classification === "project" ? undefined : imageUsageTracker(store);
-    if (usage) report.imageUsage = usage.result;
     if (!base.sampleManagerVersion) throw new Error("sampleManagerVersion is required (or provide it in manifest.yaml)");
     // Synchronous imports record nested archive errors on the existing ingest run.
     const { inputFiles: filesToImport, expanded: imageRoots, warnings } = prepare();
     const inputFiles=filesToImport.filter(file=>!isOutlineScript(file));
+    if (!pdfText && inputFiles.some(file => /\.pdf$/i.test(file))) throw new Error("Use importKnowledgeProductsAsync for PDF sources");
+    const usage = options.classification === "project" || !inputFiles.some(file => /\.(?:html?|md|markdown)$/i.test(file))
+      ? undefined : imageUsageTracker(store);
+    if (usage) report.imageUsage = usage.result;
     const scannedBooks=new Set<string>();
     const incomplete:string[]=[];
     const outline=sourceOutlines(root,options.root,filesToImport,message=>incomplete.push(message),scannedBooks,base.sampleManagerVersion);
@@ -521,9 +566,11 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
     // unchanged document's mapping. Reconcile only verified books.
     const oldOutline=store.db.prepare("SELECT entry_json FROM knowledge_wiki_source_outline WHERE document_id=?").pluck();
     const writeOutline=outlineWriter(store.db);
+    const rememberContent = ragSourceWriter(store);
     report.warnings.push(...warnings);
     global.gc?.();
     store.db.exec("CREATE INDEX IF NOT EXISTS idx_knowledge_topics_lower_title ON knowledge_topics(lower(canonical_title))");
+    store.db.exec("CREATE INDEX IF NOT EXISTS idx_product_binding_source ON knowledge_product_document_bindings(product_version,source_path,document_id)");
     let processed = 0;
     const progress = (currentFile?: string) => {
       store.db.prepare("UPDATE knowledge_ingest_runs SET imported=?,skipped=? WHERE id=?").run(report.imported + report.updated, report.unchanged, runId);
@@ -540,17 +587,36 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       const ext = extname(path).toLowerCase();
       const htmlParsed = ext === ".html" || ext === ".htm" ? parseHelpHtml(raw.toString("utf8")) : undefined;
 
-      const body = ext === ".pdf" ? (options.pdfText?.[path] ?? pdfToText(raw)) : ext === ".chm" ? `[CHM archive: ${raw.length} bytes; extraction is staged for the CHM parser]` : htmlParsed?.text ?? raw.toString("utf8");
       const sourceHash = sha256(raw);
+      const pdf = pdfText?.get(path);
+      if (ext === ".pdf" && (!pdf || pdf.sourceHash !== sourceHash)) throw new Error("PDF changed after extraction");
+      if (htmlParsed && /\.chm\.expanded-[a-f0-9]{12}[\\/]/i.test(path)) {
+        htmlParsed.text = cleanChmText(htmlParsed.text);
+        const issue = productTextIssue(htmlParsed.text);
+        if (issue) throw new Error("Invalid CHM topic: " + issue);
+      }
+      const body = pdf?.body ?? htmlParsed?.text ?? raw.toString("utf8");
+      const parserVersion = pdf ? PDF_PARSER_VERSION : HTML_PARSER_VERSION;
       sourceHashes.push(`${relativePath}:${sourceHash}`);
       const parsed = infer(relativePath, body, local.documentFamilyId, local.documentType, local.module, ext === ".html" || ext === ".htm" ? raw.toString("utf8") : undefined, htmlParsed);
-      const familyId = parsed.familyId;
       const version = String(local.sampleManagerVersion);
+      // Older imports included version directory names in inferred PDF families.
+      // Resolve by exact path, version, raw bytes and scope before deriving the ID.
+      let familyId = parsed.familyId;
+      if (pdf && !local.documentFamilyId) {
+        const matches = (store.db.prepare("SELECT id,document_family_id FROM knowledge_product_documents WHERE version=? AND source_path=? AND source_sha256=?")
+          .all(version, relativePath, sourceHash) as Array<{id:string;document_family_id:string}>)
+          .filter(row => sameImportScope(store, row.id, options));
+        if (matches.length > 1) throw new Error("Ambiguous PDF source identity");
+        if (matches.length === 1) familyId = matches[0].document_family_id;
+      }
       // Code case, indentation, string whitespace and structural Markdown are
       // part of content identity. Parser generations must never share a cache
       // entry merely because the old text-only normalizer collapsed them.
       const normalizedContentSha256 = sha256(parsed.body);
-      const proposedRevisionId = `product-revision-${sha256(`${HTML_PARSER_VERSION}\0${normalizedContentSha256}`).slice(0, 32)}`;
+      const contentKey = productContentKey({ title: parsed.title, sourcePath: relativePath, html: htmlParsed && raw.toString("utf8"),
+        sourceSha: sourceHash, bodySha: normalizedContentSha256 });
+      const proposedRevisionId = `product-revision-${sha256(`${parserVersion}\0${normalizedContentSha256}`).slice(0, 32)}`;
       const scopeKey=options.classification === "project" ? `\0project:${options.sourceProjectId ?? ""}` : "";
       if(options.classification === "project" && !options.sourceProjectId) throw new Error("Project material requires a source project");
       const id = `product-document-${sha256(`${familyId}\0${version}\0${relativePath}\0${sourceHash}${htmlParsed?`\0${HTML_PARSER_VERSION}`:""}${scopeKey}`).slice(0, 32)}`;
@@ -567,11 +633,20 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
         module: parsed.module ?? local.module,
       };
       let priorDocumentId: string | undefined;
-      store.db.transaction(() => {
-      store.db.prepare(`INSERT INTO knowledge_product_revisions(id,normalized_content_sha256,raw_sha256,title,body,sections_json,parser_version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(normalized_content_sha256,parser_version) DO UPDATE SET updated_at=excluded.updated_at`).run(proposedRevisionId, normalizedContentSha256, sourceHash, parsed.title, parsed.body, JSON.stringify(parsed.sections), HTML_PARSER_VERSION, now, now);
+      // Resolve the legacy row and FTS keys before taking SQLite's writer lock.
+      // A changed document must still pass the source and body checks below.
+      const priorPdf = pdf && store.db.prepare(`SELECT d.body,p.metadata_json FROM knowledge_documents d
+        JOIN knowledge_product_documents p ON p.id=d.id AND p.source_sha256=d.source_sha256
+        WHERE d.id=? AND d.kind='product_document' AND d.source_sha256=? AND p.source_path=? AND p.version=?`)
+        .get(id, sourceHash, relativePath, version) as { body: string; metadata_json: string } | undefined;
+      const replacePdfBody = priorPdf && priorPdf.body !== body &&
+        (safeJson(priorPdf.metadata_json, {}) as Record<string, unknown>).pdfExtraction !== "pdf-parse" &&
+        priorPdf.body === legacyPdfBody(raw) ? store.prepareProductBodyReplacement(id, priorPdf.body) : undefined;
+      const persistSource = () => {
+      store.db.prepare(`INSERT INTO knowledge_product_revisions(id,normalized_content_sha256,raw_sha256,title,body,sections_json,parser_version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(normalized_content_sha256,parser_version) DO UPDATE SET updated_at=excluded.updated_at`).run(proposedRevisionId, normalizedContentSha256, sourceHash, parsed.title, parsed.body, JSON.stringify(parsed.sections), parserVersion, now, now);
       // Restored or seeded revisions may have an earlier ID for these exact
       // bytes. Reference the persisted identity rather than the proposed ID.
-      const revisionId = (store.db.prepare("SELECT id FROM knowledge_product_revisions WHERE normalized_content_sha256=? AND parser_version=?").get(normalizedContentSha256, HTML_PARSER_VERSION) as {id:string}).id;
+      const revisionId = (store.db.prepare("SELECT id FROM knowledge_product_revisions WHERE normalized_content_sha256=? AND parser_version=?").get(normalizedContentSha256, parserVersion) as {id:string}).id;
       const existing = store.db.prepare("SELECT source_sha256 FROM knowledge_product_documents WHERE id = ?").get(id) as { source_sha256?: string } | undefined;
       if (existing) {
         if (options.classification && !sameImportScope(store,id,options)) throw new Error("Existing document belongs to a different access scope; review it before importing");
@@ -579,23 +654,35 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
         // Re-run native extraction for legacy PDF rows without changing their
         // source identity, review state or access scope. Only replace output
         // that is still exactly the old fallback; preserve authored corrections.
-        if (ext === ".pdf" && options.pdfText?.[path] !== undefined) {
-          const current = store.db.prepare("SELECT d.*,p.metadata_json FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id WHERE d.id=?").get(id) as Record<string, unknown>;
+        if (pdf) {
+          const current = store.db.prepare(`SELECT d.body,d.source_sha256,p.metadata_json,p.parser_version,p.revision_id,p.normalized_content_sha256,p.engine_external_document_id
+            FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id
+            WHERE d.id=? AND d.kind='product_document' AND p.source_path=? AND p.version=?`).get(id, relativePath, version) as Record<string, unknown> | undefined;
+          if (!current || current.source_sha256 !== sourceHash || existing.source_sha256 !== sourceHash) throw new Error("PDF source identity changed");
           const oldMetadata = safeJson(current.metadata_json, {}) as Record<string, unknown>;
-          if (oldMetadata.pdfExtraction !== "pdf-parse" && current.body !== body && current.body === pdfToText(raw)) {
-            const scope = store.db.prepare("SELECT * FROM knowledge_scope_bindings WHERE document_id=? ORDER BY id LIMIT 1").get(id) as Record<string, unknown> | undefined;
-            const optional = (value: unknown) => value == null ? undefined : String(value);
-            store.upsertDocument({
-              id, kind: "product_document", title: String(current.title), body, lifecycle: current.lifecycle as KnowledgeDocument["lifecycle"],
-              projectId: optional(current.project_id), projectNameSnapshot: optional(current.project_name_snapshot), sampleManagerVersion: optional(current.samplemanager_version), solution: optional(current.solution), module: optional(current.module), environment: optional(current.environment),
-              locator: String(current.source_locator), commit: optional(current.source_commit), sha256: optional(current.source_sha256), createdAt: String(current.created_at), updatedAt: now,
-              ...(scope ? { scopeType: scope.scope_type as KnowledgeDocument["scopeType"], scopeKey: String(scope.scope_key), visibility: scope.visibility as KnowledgeDocument["visibility"], sourceProjectId: optional(scope.source_project_id), sourceCaseId: optional(scope.source_case_id), sourceDeploymentId: optional(scope.source_deployment_id), redactionStatus: scope.redaction_status as KnowledgeDocument["redactionStatus"] } : {}),
-            });
-            const metadata = { ...oldMetadata, normalizedContentSha256, parserVersion: HTML_PARSER_VERSION, pdfExtraction: "pdf-parse" };
-            store.db.prepare("UPDATE knowledge_product_documents SET revision_id=?,sections_json=?,metadata_json=?,updated_at=? WHERE id=?").run(revisionId, JSON.stringify(parsed.sections), JSON.stringify(metadata), now, id);
+          // Older native imports used an HTML revision label even if their
+          // extracted PDF text was correct. Upgrade that proof without an FTS rewrite.
+          const sameText = current.body === body;
+          const staleRevision = current.parser_version !== parserVersion || current.revision_id !== revisionId ||
+            current.normalized_content_sha256 !== normalizedContentSha256 || oldMetadata.pdfExtraction !== "pdf-parse" ||
+            oldMetadata.parserVersion !== parserVersion || oldMetadata.normalizedContentSha256 !== normalizedContentSha256;
+          const repair = !sameText && oldMetadata.pdfExtraction !== "pdf-parse" ? replacePdfBody : undefined;
+          if ((sameText && staleRevision) || repair) {
+            repair?.(body, now);
+            const metadata: Record<string, unknown> = { ...oldMetadata, normalizedContentSha256, parserVersion, pdfExtraction: "pdf-parse" };
+            if (!sameText) delete metadata.engineAcceptance;
+            store.db.prepare("UPDATE knowledge_product_documents SET revision_id=?,normalized_content_sha256=?,parser_version=?,sections_json=?,metadata_json=?,updated_at=? WHERE id=?")
+              .run(revisionId, normalizedContentSha256, parserVersion, JSON.stringify(parsed.sections), JSON.stringify(metadata), now, id);
+            if (repair && (current.engine_external_document_id || store.db.prepare("SELECT 1 FROM knowledge_migration_documents WHERE local_document_id=?").get(id))) {
+              invalidateEngineProductMappings(store, [id], now);
+            }
             report.updated++; report.documents.push(id); report.items.push({ path: relativePath, id, status: "updated" });
             if (hasBatchTables) store.db.prepare("INSERT OR REPLACE INTO knowledge_product_document_items(id,run_id,relative_path,document_id,status,source_sha256,metadata_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)").run(`${runId}:${relativePath}`, runId, relativePath, id, "updated", sourceHash, JSON.stringify(metadata), now, now);
             return;
+          } else if (current.body !== body) {
+            // Later graph maintenance must not replace a reviewed correction
+            // with freshly parsed text that was intentionally not persisted.
+            graphInput.body = String(current.body);
           }
         }
         report.unchanged++; report.documents.push(id); report.items.push({ path: relativePath, id, status: "unchanged" });
@@ -606,8 +693,8 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       const prior = (store.db.prepare("SELECT d.id,d.lifecycle FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id WHERE p.document_family_id=? AND p.version=? AND p.source_path=? AND d.id<>? ORDER BY d.updated_at DESC").all(familyId,version,relativePath,id) as Array<{id:string;lifecycle:string}>).find(row=>sameImportScope(store,row.id,options));
       const createdAt = now;
       store.upsertDocument({ id, kind: "product_document", title: parsed.title, body, lifecycle: "approved", projectNameSnapshot: local.product, sampleManagerVersion: version, solution: local.solution, module: parsed.module, visibility: "global", scopeType: "version", scopeKey: version, locator: `product-doc:${relativePath}`, commit: options.sourceCommit, sha256: sourceHash, createdAt, updatedAt: createdAt });
-      const metadata = { confidence: parsed.confidence, reasons: parsed.reasons, module: parsed.module, sourceFormat: htmlParsed?.sourceFormat ?? parsed.sourceFormat, sourcePath: relativePath, sourceHash, normalizedContentSha256, parserVersion: HTML_PARSER_VERSION, ...(ext === ".pdf" && options.pdfText?.[path] !== undefined ? { pdfExtraction: "pdf-parse" } : {}), stableIdentifiers: parsed.stableIdentifiers, links: htmlParsed?.links ?? [], images: htmlParsed?.images ?? [], tocEntries: [], manifestRule: rule };
-      store.db.prepare(`INSERT INTO knowledge_product_documents(id,document_family_id,document_type,language,authority,source_path,source_sha256,version,sections_json,metadata_json,revision_id,topic_group_id,normalized_content_sha256,parser_version,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET normalized_content_sha256=excluded.normalized_content_sha256,parser_version=excluded.parser_version,updated_at=excluded.updated_at`).run(id, familyId, parsed.documentType, local.language ?? "en", local.authority ?? "official", relativePath, sourceHash, version, JSON.stringify(parsed.sections), JSON.stringify(metadata), revisionId, `family:${familyId}`, normalizedContentSha256, HTML_PARSER_VERSION, createdAt, createdAt);
+      const metadata = { confidence: parsed.confidence, reasons: parsed.reasons, module: parsed.module, sourceFormat: htmlParsed?.sourceFormat ?? parsed.sourceFormat, sourcePath: relativePath, sourceHash, normalizedContentSha256, parserVersion, ...(pdf ? { pdfExtraction: "pdf-parse" } : {}), stableIdentifiers: parsed.stableIdentifiers, links: htmlParsed?.links ?? [], images: htmlParsed?.images ?? [], tocEntries: [], manifestRule: rule };
+      store.db.prepare(`INSERT INTO knowledge_product_documents(id,document_family_id,document_type,language,authority,source_path,source_sha256,version,sections_json,metadata_json,revision_id,topic_group_id,normalized_content_sha256,parser_version,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET normalized_content_sha256=excluded.normalized_content_sha256,parser_version=excluded.parser_version,updated_at=excluded.updated_at`).run(id, familyId, parsed.documentType, local.language ?? "en", local.authority ?? "official", relativePath, sourceHash, version, JSON.stringify(parsed.sections), JSON.stringify(metadata), revisionId, `family:${familyId}`, normalizedContentSha256, parserVersion, createdAt, createdAt);
       if (!advanceCurrentProductBinding(store, id, familyId, version, relativePath, now,options)) {
         // A document family is the compatibility identity used by the first
         // generation importer. Keep it as the fallback topic identity while
@@ -632,6 +719,10 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
       if (prior?.id) report.updated++; else report.imported++;
       report.documents.push(id); report.items.push({ path: relativePath, id, status: prior?.id ? "updated" : "imported" });
       if (hasBatchTables) store.db.prepare("INSERT OR REPLACE INTO knowledge_product_document_items(id,run_id,relative_path,document_id,status,source_sha256,metadata_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)").run(`${runId}:${relativePath}`, runId, relativePath, id, prior?.id ? "updated" : "imported", sourceHash, JSON.stringify(metadata), now, now);
+      };
+      store.db.transaction(() => {
+        persistSource();
+        rememberContent.run(normalizedContentSha256, contentKey, id, sourceHash, body, parsed.title);
       })();
       // Unchanged HTML can move in the publisher's table of contents.
       if (htmlParsed) {
@@ -792,8 +883,11 @@ export function invalidateEngineProductMappings(store:KnowledgeStore,ids:string[
   const unified = store.db.prepare("UPDATE knowledge_product_documents SET engine_status='deprecated',engine_deprecated_at=?,engine_updated_at=?,updated_at=? WHERE id=? AND engine_status<>'deprecated'");
   return store.db.transaction(() => ids.reduce((count, id) => {
     const legacyChanges = Number(update.run(now, now, id).changes);
+    const reused = store.db.prepare(`UPDATE knowledge_migration_documents SET status='withdrawn',withdrawn_at=?,updated_at=?,
+      withdrawal_reason='alias_source_deprecated' WHERE local_document_id=? AND document_id IS NULL AND status IN ('staged','published')
+      AND migration_id IN (SELECT migration_id FROM knowledge_product_rag_reuse WHERE local_document_id=?)`).run(now,now,id,id).changes;
     const projectionChanges = Number(unified.run(now, now, now, id).changes);
-    return count + (legacyChanges > 0 || projectionChanges > 0 ? 1 : 0);
+    return count + (legacyChanges > 0 || projectionChanges > 0 || reused > 0 ? 1 : 0);
   }, 0))();
 }
 

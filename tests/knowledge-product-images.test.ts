@@ -14,6 +14,9 @@ import { attachWikiFigures } from "../src/knowledge/wiki-figures.js";
 import { legacyHtmlBody, legacyHtmlFigures } from "../src/knowledge/product-image-html2.js";
 import { backfillProductImages, importKnowledgeProducts, importKnowledgeProductsAsync } from "../src/knowledge/knowledge-products.js";
 import { readPublicProduct, searchPublicProductChunks } from "../src/knowledge/product-search-v2.js";
+import { WeKnoraClient } from "../src/knowledge/weknora.js";
+import { normalizeProductContent } from "../src/knowledge/weknora-ingest.js";
+import { RENDERED_HTML2_PARSER } from "../src/knowledge/weknora-markdown.js";
 import { issueImageDownload, downloadProductImage, previewProductImages } from "../src/knowledge/product-image-delivery.js";
 
 const hash = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
@@ -144,7 +147,8 @@ test("new editions share files, record import costs and prefer the requested or 
   assert.deepEqual(ingest("21.10", "new-edition").imageUsage, b.imageUsage);
   const search = async (productVersion?: string) => (await searchPublicProductChunks(store, { query: "Login control", imageMode: "refs", productVersion })).references;
   const rows = await search();
-  assert.deepEqual(rows.map(r => [r.version, r.imageCount, r.images?.length]), [["21.10", 2, 1],["21.9", 2, 0]]);
+  assert.deepEqual(rows.map(r => [r.version, r.imageCount, r.images?.length]), [["21.10", 2, 1]]);
+  assert.deepEqual(rows[0].availableVersions, ["21.10","21.9"]);
   const old = await readPublicProduct(store, { documentId: a.documents[0], imageMode: "refs" });
   assert.equal(old.images?.length, 2);
   assert.notEqual(old.images?.[0].imageId, rows[0].images?.[0].imageId);
@@ -493,18 +497,84 @@ test("dry-run and idempotent backfill require matching version and original hash
   assert.deepEqual(state(), previous);
 });
 
-test("WeKnora requires a verified version, digest and unambiguous span even when two sections repeat a step", async t => {
+async function mappedGuide(t: TestContext, body: string) {
   const { docs, store, publish } = fixture(t);
-  const body = "# First 😀\nCalibrate\n![one](a.png)\n\n# Second\nCalibrate\n![two](a.png)";
   writeFileSync(join(docs, "guide.md"), body);
   writeFileSync(join(docs, "a.png"), await picture(500).png().toBuffer());
   const id = importKnowledgeProducts(store, { root: docs, sampleManagerVersion: "21.3" }).documents[0];
   publish(id);
   store.db.prepare("INSERT INTO knowledge_integration_settings(key,value,updated_at) VALUES ('product_provider','weknora','now')").run();
   store.db.prepare("INSERT INTO knowledge_weknora_documents(id,external_document_id,external_knowledge_base_id,external_chunk_ids_json,title,normalized_content_sha256,raw_sha256,parser_version,product_version,status,idempotency_key,created_at,updated_at,upstream_verified_at,upstream_parse_status) VALUES ('mapped','external','kb',?,'Guide',?,?,'html-3','21.3','published','test','now','now','now','completed')")
-    .run(JSON.stringify(["engine-chunk"]), hash(body), hash(body));
+    .run(JSON.stringify(["engine-chunk"]), hash(normalizeProductContent(body)), hash(body));
   store.db.prepare("INSERT INTO knowledge_migrations(id,kind,status,idempotency_key,source_manifest_json,created_at,updated_at,published_at) VALUES ('test','product_knowledge','published','test','{}','now','now','now')").run();
   store.db.prepare("INSERT INTO knowledge_migration_documents(migration_id,local_document_id,document_id,idempotency_key,status,created_at,updated_at) VALUES ('test',?,'mapped','test','published','now','now')").run(id);
+  return { store, id };
+}
+
+test("WeKnora uses exact chunk bounds for figures and keeps the original citation span", async t => {
+  const body = "# First 😀\nCalibrate\n![one](a.png)\n\n# Second\nCalibrate\n![two](a.png)";
+  const { store, id } = await mappedGuide(t, body);
+  const content = "Calibrate\n", start = [...body.slice(0, body.lastIndexOf(content))].length;
+  const loc = { type: "text", start: start - 2, end: start + content.length - 1 };
+  const data = { id: "engine-chunk", knowledge_id: "external", chunk_type: "text", index_status: "ready",
+    start_at: start, end_at: start + content.length, content, source_locators: [loc] };
+  const client = new WeKnoraClient({ baseUrl: "https://weknora.example.test", fetchImpl: async () => Response.json({ data }) });
+  const control = { knowledgeBaseId: "kb", client: {
+    getChunk: client.getChunk.bind(client),
+    search: async () => ({ references: [{ documentId: "external", chunkId: "engine-chunk" }] }),
+  }} as any;
+  const get = () => readPublicProduct(store, { documentId: id, chunkId: "engine-chunk", imageMode: "refs" }, control);
+  const result = await searchPublicProductChunks(store, { query: "Calibrate", imageMode: "refs" }, control);
+  assert.deepEqual(result.references[0].images?.map(i => i.caption), ["two"]);
+  assert.deepEqual(result.references[0].citation.sourceLocators, [loc]);
+  assert.deepEqual((await get()).images, result.references[0].images);
+  data.end_at--;
+  assert.deepEqual((await get()).images, [], "incorrect chunk text must not match");
+  data.end_at++;
+  loc.start = 0; loc.end = 8;
+  assert.deepEqual((await get()).images, [], "a disjoint locator must not override the chunk");
+  loc.start = start; loc.end = start + content.length;
+  data.start_at = -1;
+  assert.deepEqual((await get()).images, [], "malformed chunk bounds cannot fall back to the citation");
+});
+
+test("rendered html-2 images use the original revision including literal comparison text", async t => {
+  const body = "# Limits\nlow < measured\n![limits](a.png)\nmeasured > high";
+  const { store, id } = await mappedGuide(t, body);
+  store.db.prepare("UPDATE knowledge_weknora_documents SET parser_version=?,normalized_content_sha256=? WHERE id='mapped'")
+    .run(RENDERED_HTML2_PARSER, hash(body));
+  const get = () => readPublicProduct(store, { documentId: id, chunkId: "engine-chunk", imageMode: "refs" }, {
+    knowledgeBaseId: "kb", client: { getChunk: async () => ({ documentId: "external", chunkId: "engine-chunk",
+      content: body, textRange: { start: 0, end: body.length }, sourceLocators: [{ type: "text", end: body.length }] }) },
+  } as any);
+  assert.deepEqual((await get()).images, []);
+  store.db.prepare("UPDATE knowledge_product_documents SET parser_version='html-2' WHERE id=?").run(id);
+  assert.deepEqual((await get()).images?.map(i => i.caption), ["limits"]);
+  store.db.prepare("UPDATE knowledge_weknora_documents SET normalized_content_sha256=? WHERE id='mapped'").run(hash("other"));
+  assert.deepEqual((await get()).images, []);
+});
+
+test("WeKnora matches a unique literal after normalization, never an ambiguous occurrence", async t => {
+  const body = "# Setup\n<!-- hidden -->\nEnable\nCalibrate\n![panel](a.png)\n\n# Next\nCalibrate\n![other](a.png)";
+  const { store, id } = await mappedGuide(t, body);
+  const text = normalizeProductContent(body);
+  assert.notEqual(text.indexOf("Enable"), body.indexOf("Enable"));
+  let content = "Enable";
+  const get = () => readPublicProduct(store, { documentId: id, chunkId: "engine-chunk", imageMode: "refs" }, {
+    knowledgeBaseId: "kb", client: { getChunk: async () => {
+      const start = text.indexOf(content), end = start + content.length;
+      return { documentId: "external", chunkId: "engine-chunk", content, textRange: { start, end },
+        sourceLocators: [{ type: "text", start, end: end - 1 }] };
+    } },
+  } as any);
+  assert.deepEqual((await get()).images?.map(i => i.caption), ["panel"]);
+  content = "Calibrate";
+  assert.deepEqual((await get()).images, []);
+});
+
+test("WeKnora requires a verified version, digest and unambiguous span even when two sections repeat a step", async t => {
+  const body = "# First 😀\nCalibrate\n![one](a.png)\n\n# Second\nCalibrate\n![two](a.png)";
+  const { store, id } = await mappedGuide(t, body);
   let content = "Calibrate";
   const start = [...body.slice(0, body.lastIndexOf(content))].length;
   const locators: any[] = [];

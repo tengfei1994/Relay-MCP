@@ -110,7 +110,7 @@ function hasVersionComparison(query: string, context: string, input: ProductSear
   const filters = input.filters ?? {};
   const values = versionValues(input);
   if ((text(filters.fromVersion) && text(filters.toVersion)) || (filters.versions?.filter((value) => text(value)).length ?? 0) >= 2) return true;
-  const comparison = /\b(compare|comparison|compared|difference|differ|versus|vs\.?|between|upgrade\s+path|migrat(?:e|ion)|changes?\s+(?:from|since|between))\b/i.test(`${query} ${context}`);
+  const comparison = /对比|比较|差异|区别|变化|升级|迁移|\b(compare|comparison|compared|difference|differ|versus|vs\.?|between|upgrade\s+path|migrat(?:e|ion)|changes?\s+(?:from|since|between))\b/i.test(`${query} ${context}`);
   if (!comparison) return false;
   const markers = [...versionMarkers(query), ...versionMarkers(context), ...values];
   return new Set(markers.map((marker) => marker.toLowerCase())).size >= 2;

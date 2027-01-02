@@ -112,6 +112,14 @@ function removeNonContentMarkup(source: string): string {
 const CANONICAL_ANCHOR = /<a\s+id="([^"]*)"\s*><\/a>/gi;
 const HTML_CONTENT_TAG = /<!doctype\s+html\b|<\/?(?:html|head|body|h[1-6]|p|pre|code|div|section|article|table|thead|tbody|tr|td|th|ul|ol|li|blockquote|br|hr|script|style|nav|aside|header|footer|a|img|strong|em|b|i)\b[^>]*>/i;
 
+/** html-2 already stripped HTML before decoding entities. A second HTML pass
+ * would erase literal comparisons, type arguments and whole example blocks. */
+export const RENDERED_HTML2_PARSER = "relay-rendered-html2-v1";
+export const RENDERED_PRODUCT_PARSER = "relay-rendered-product-v1";
+export function isRenderedProductParser(parser?: string): boolean {
+  return parser === RENDERED_HTML2_PARSER || parser === RENDERED_PRODUCT_PARSER;
+}
+
 /** Imported Product bodies are Markdown even if their original path is HTML.
  * Detect markup outside literals; retain HTML cleanup for actual HTML. */
 export function normalizeProductMarkup(source: string): string {

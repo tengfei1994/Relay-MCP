@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, statSync, mkdirSync, writeFileSync, rmSync }
 import { extname, relative, join, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { unzipSync } from "fflate";
-import { PDFParse } from "pdf-parse";
+import { parsePdfBytes } from "./parsers.js";
 import type { KnowledgeStore } from "./store.js";
 
 export interface ProductDocumentImportOptions {
@@ -61,7 +61,7 @@ export async function importProductDocuments(store: KnowledgeStore, options: Pro
   for (const path of files(options.root)) {
     try {
       const ext = extname(path).toLowerCase(); const raw = readFileSync(path); let body = raw.toString("utf8");
-      if (ext === ".pdf") { const parser = new PDFParse({ data: raw }); try { body = (await parser.getText()).text; } finally { await parser.destroy(); } }
+      if (ext === ".pdf") body = await parsePdfBytes(raw);
       const hash = createHash("sha256").update(raw).digest("hex"); const locator = `product-doc:${relative(options.root, path).replaceAll("\\", "/")}`;
       const id = `product-document-${hash}`; const inferred = inferMetadata(relative(options.root, path), body, defaults.documentFamilyId);
       const existing = store.db.prepare("SELECT source_sha256 FROM knowledge_product_documents WHERE id = ?").get(id) as { source_sha256?: string } | undefined;

@@ -7,6 +7,7 @@ import { createKnowledgeStore, type KnowledgeStore } from "../src/knowledge/stor
 import { MigrationController, PRODUCT_PROVIDER_SETTING_KEY } from "../src/knowledge/migration-control.ts";
 import { INTEGRATION_ROUTING_MIGRATION } from "../src/knowledge/migrations/038-integration-routing.ts";
 import { WeKnoraIngestor, type WeKnoraDocumentWriter } from "../src/knowledge/weknora-ingest.ts";
+import { RENDERED_HTML2_PARSER } from "../src/knowledge/weknora-markdown.ts";
 import { runReleaseGates } from "../src/knowledge/release-gates.ts";
 import { invalidateEngineProductMappings } from "../src/knowledge/knowledge-products.ts";
 import { removeWikiReadMigration } from "./fixtures/wiki-visibility.ts";
@@ -106,6 +107,42 @@ function countingWriter(failOn?: (key: string) => boolean) {
 function makeController(store: KnowledgeStore) {
   return new MigrationController(store, () => new Date("2026-10-23T00:00:00.000Z"));
 }
+
+test("rendered html-2 revisions preserve comparisons and generic types throughout migration and publication", async () => withStore(async store => {
+  const body = "when A < B\n\nSelect List<Sample>\n\nwhen C > D\n" + "List<T>".repeat(12000);
+  seedProductDocument(store, "guide", { body });
+  store.db.prepare("UPDATE knowledge_product_documents SET parser_version='html-2' WHERE id='guide'").run();
+  store.db.prepare("INSERT INTO knowledge_product_classifications(document_id,classification,updated_at) VALUES('guide','product','now')").run();
+  const controller = makeController(store);
+  const { writer, state } = countingWriter();
+  const ingestor = new WeKnoraIngestor(store, {
+    async upsertDocument(input) {
+      assert.equal(input.normalizedContent, body);
+      return writer.upsertDocument(input);
+    },
+  });
+  const input = { actorId: 7, idempotencyKey: "rendered-1", parserVersion: RENDERED_HTML2_PARSER };
+  const first = await controller.createFromLocal(input, ingestor);
+  assert.equal(first.report.mapped, 1);
+  const replay = await controller.createFromLocal({ ...input, idempotencyKey: "rendered-2" }, ingestor);
+  assert.equal(replay.report.mapped, 1);
+  assert.equal(state.calls, 1);
+  const direct = { idempotencyKey: "direct", title: "Guide", content: body, productVersion: "21.3",
+    parserVersion: RENDERED_HTML2_PARSER, productDocumentId: "guide", rawSha256: "sha-guide" };
+  for (const override of [{ productDocumentId: undefined }, { content: "<script>other()</script>" },
+    { rawSha256: "wrong" }, { productVersion: "21.1" }]) {
+    await assert.rejects(ingestor.stage({ ...direct, ...override }), /approved html-2 revision/);
+  }
+  store.db.prepare("UPDATE knowledge_product_documents SET parser_version='html-3' WHERE id='guide'").run();
+  assert.throws(() => controller.publish(first.id, 7), /approved html-2 revision/);
+  store.db.prepare("UPDATE knowledge_product_documents SET parser_version='html-2' WHERE id='guide'").run();
+  store.db.prepare("UPDATE knowledge_product_classifications SET classification='project' WHERE document_id='guide'").run();
+  await assert.rejects(ingestor.stage(direct), /approved html-2 revision/);
+  assert.equal(state.calls, 1);
+  assert.equal(controller.activeProductProvider(), "relay_local");
+  store.db.prepare("UPDATE knowledge_product_classifications SET classification='product' WHERE document_id='guide'").run();
+  assert.equal(controller.publish(first.id, 7).status, "published");
+}));
 
 test("migration 038 applies idempotently and creates routing and linkage tables", async () => withStore((store) => {
   store.db.exec(INTEGRATION_ROUTING_MIGRATION.sql);

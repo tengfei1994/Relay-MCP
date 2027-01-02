@@ -9,6 +9,8 @@ import { WeKnoraError, type WeKnoraClient, type WeKnoraReferenceMetadata, type K
 import { loadProductDocumentDomainObject, productDocumentEngineView, productDocumentPublicView, type ProductDocumentEngineState } from "./product-document.js";
 
 import { routeProductSearchIntent } from "./search-intent.js";
+import { distinctProductEditions, editionChunk, editionInfo, engineCandidates, engineLocalId, withPublishedEditions } from "./product-rag-search.js";
+import { publishedRagEditions } from "./product-rag-reuse.js";
 import { compareDocumentImages, type ImageChange } from "./product-image-diff.js";
 import { queryAndAugmentProductCandidates, type ProductGraphCandidate } from "./product-graph-augment.js";
 export interface ProductBackendControlPlane {
@@ -63,7 +65,7 @@ function legacyMetadataByDocument(store: KnowledgeStore): Map<string, Row> {
     FROM knowledge_migration_documents md JOIN knowledge_migrations m ON m.id=md.migration_id
     LEFT JOIN knowledge_documents d ON d.id=md.local_document_id AND d.kind='product_document'
     LEFT JOIN knowledge_product_documents p ON p.id=md.local_document_id
-    WHERE md.status='published' AND m.status='published'
+    WHERE md.status='published' AND m.status='published' AND md.document_id IS NOT NULL
     ORDER BY m.published_at DESC,md.local_document_id`).all() as Row[];
   const result = new Map<string, Row>();
   for (const row of rows) {
@@ -81,8 +83,9 @@ function publishedRows(store: KnowledgeStore, input: ProductBackendSearchInput, 
   const conditions = ["status='published'", "upstream_verified_at IS NOT NULL", "upstream_verified_at<>''", "external_knowledge_base_id=?"];
   const params: Array<string | null> = [knowledgeBaseId];
   const legacy = legacyMetadataByDocument(store);
-  return (store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE " + conditions.join(" AND ") + " ORDER BY updated_at DESC,id").all(...params) as Row[])
-    .map(row => ({ ...row, legacy: legacy.get(String(row.id)) ?? {} }))
+  const physical = (store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE " + conditions.join(" AND ") + " ORDER BY updated_at DESC,id").all(...params) as Row[])
+    .map(row => ({ ...row, legacy: legacy.get(String(row.id)) ?? {} }));
+  return withPublishedEditions(store,knowledgeBaseId,physical)
     .filter(row => {
       const source = row as Row, metadata = source.legacy as Row;
       const key = text(metadata.localDocumentId) ?? String(source.id);
@@ -90,6 +93,7 @@ function publishedRows(store: KnowledgeStore, input: ProductBackendSearchInput, 
       const visible = classification?.classification === "product" || (classification?.classification === "project" && projectId && source.project_id === projectId && (source.environment ?? null) === (environment ?? null) && (input.isAdmin || store.canRead(input.userId, projectId)));
       return Boolean(visible) && (!input.product || metadata.project_name_snapshot === input.product) &&
         (!input.sampleManagerVersion || text(source.product_version) === input.sampleManagerVersion) &&
+        (!input.productVersion || text(source.product_version) === input.productVersion) &&
         (!input.solution || text(source.solution) === input.solution) &&
         (!input.module || text(source.module) === input.module) &&
         (!input.language || text(source.language) === input.language) &&
@@ -114,6 +118,7 @@ function dto(store: KnowledgeStore, row: Row, reference?: KnowledgeReference): R
   const source = metadata(row), local = text(legacy.localDocumentId) ? loadProductDocumentDomainObject(store, String(legacy.localDocumentId)) : undefined;
   return {
     id, documentId: id, externalDocumentId: row.external_document_id, kind: "product_document", provider: "weknora",
+    ...(row.rag_alias ? { sharedIndex:true } : {}),
     title: row.title, lifecycle: "approved", status: "published", projectId: source.projectId, environment: source.environment,
     sampleManagerVersion: source.version, version: source.version, topicId: source.topicId, topicGroupId: local?.topicGroupId ?? source.topicId, solution: source.solution, module: source.module, language: source.language,
     sourcePath: source.sourcePath, sourceLocator: locatedSource(row, reference?.sourceLocators), sourceSha256: source.sourceSha256,
@@ -198,11 +203,16 @@ export async function productCatalogVisibility(store: KnowledgeStore, input: Pro
     return { provider, documents: rows.filter(row => localAllowed(store, row, input)).map(row => ({ documentId: String(row.id) })) };
   }
   const control = await controlPlane(store, injected); assertScope(store, input);
-  const published = new Map(publishedRows(store, input, control.knowledgeBaseId).map(row => [String(row.id), row]));
+  const catalogue = publishedRows(store, input, control.knowledgeBaseId);
+  const published = new Map(catalogue.filter(r => !r.rag_alias).map(row => [String(row.id), row]));
   const mappings = store.db.prepare(`SELECT md.document_id,md.local_document_id,d.project_id,d.environment FROM knowledge_migration_documents md
     JOIN knowledge_migrations m ON m.id=md.migration_id JOIN knowledge_documents d ON d.id=md.local_document_id
     WHERE md.status='published' AND m.status='published' AND d.kind='product_document'`).all() as Row[];
   const visible = new Map<string, { documentId: string; productVersion?: string }>();
+  for (const row of catalogue.filter(r => r.rag_alias)) {
+    const document = { documentId:engineLocalId(row), productVersion:text(row.product_version) };
+    visible.set(JSON.stringify(document),document);
+  }
   for (const mapping of mappings) {
     const row = published.get(String(mapping.document_id));
     if (!row || !localAllowed(store, mapping, input)) continue;
@@ -219,32 +229,42 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
   if (!input.engineOnly && new MigrationController(store).activeProductProvider() === "relay_local") {
     const allowedDocumentIds = (store.db.prepare("SELECT id,project_id,environment FROM knowledge_documents WHERE kind='product_document' AND lifecycle IN ('approved','verified')").all() as Row[])
       .filter(row => localAllowed(store,row,input)).map(row=>String(row.id));
-    const localRows = searchKnowledgeProducts(store, { ...input, scope: undefined, allowedDocumentIds, limit }).filter(result => {
+    const localRows = searchKnowledgeProducts(store, { ...input, sampleManagerVersion:input.sampleManagerVersion ?? input.productVersion,
+      scope: undefined, allowedDocumentIds, limit:input.query?.trim() ? Math.min(limit*3,500) : limit }).filter(result => {
       const row = store.db.prepare("SELECT id,project_id,environment FROM knowledge_documents WHERE id=?").get(result.id) as Row | undefined;
       return Boolean(row && localAllowed(store, row, input));
-    }).slice(0, limit);
-    return (await augmentProductRows(store, input, localRows, injected)).slice(0, limit);
+    });
+    const augmented = await augmentProductRows(store, input, localRows, injected);
+    return distinctProductEditions(store,augmented,r => String(r.id),input.query ?? "").slice(0, limit);
   }
   const control = await controlPlane(store, injected), rows = publishedRows(store, input, control.knowledgeBaseId);
   if (!rows.length) return [];
   // Unqueried listings are control-plane summaries; content is always read from the selected engine.
   if (!input.query?.trim()) return rows.slice(0, limit).map(row => dto(store, row));
-  const byExternalId = new Map(rows.map(row => [String(row.external_document_id), row]));
+  const byExternalId = engineCandidates(store,rows,input.query);
   const result = await engine(() => control.client.search({ query: input.query!.trim(), knowledgeIds: [...byExternalId.keys()], limit: Math.min(200, limit), distinctDocuments: true,
-    documentMetadata: Object.fromEntries(rows.map(row => [String(row.external_document_id), metadata(row)])) }));
+    documentMetadata: Object.fromEntries([...byExternalId].map(([id,group]) => [id,metadata(group[0])])) }));
   if (result.degraded) throw new WeKnoraError("unavailable", "Product Knowledge search is degraded; no local fallback was used");
   assertScope(store, input);
-  const current = new Map(publishedRows(store, input, control.knowledgeBaseId).map(row => [String(row.external_document_id), row]));
+  const current = engineCandidates(store,publishedRows(store,input,control.knowledgeBaseId),input.query);
   const found = new Map<string, Row>();
   for (const ref of result.references) {
-    const row = byExternalId.has(ref.documentId) ? current.get(ref.documentId) : undefined;
-    if (!row) throw new WeKnoraError("invalid_response", "Product Knowledge returned a reference outside the authorized scope");
-    if (!ref.chunkId || !chunkIds(row).includes(ref.chunkId)) throw new WeKnoraError("invalid_response", "Product Knowledge returned an unverified chunk reference");
-    const previous = found.get(ref.documentId);
-    if (previous) (previous.citations as Row[]).push(citation(row, ref.chunkId, ref.sourceLocators));
-    else found.set(ref.documentId, { ...dto(store, row, ref), citations: [citation(row, ref.chunkId, ref.sourceLocators)] });
+    const candidates = current.get(ref.documentId);
+    if (!candidates || !byExternalId.has(ref.documentId)) throw new WeKnoraError("invalid_response", "Product Knowledge returned a reference outside the authorized scope");
+    for (const row of candidates) {
+      const id = engineLocalId(row);
+      if (!byExternalId.get(ref.documentId)?.some(old => engineLocalId(old) === id && old.raw_sha256 === row.raw_sha256))
+        throw new WeKnoraError("invalid_response", "Product publication changed during search");
+      if (!ref.chunkId || !chunkIds(row).includes(ref.chunkId)) throw new WeKnoraError("invalid_response", "Product Knowledge returned an unverified chunk reference");
+      const chunk = row.rag_alias ? editionChunk(store,id,input.query,ref.snippet ?? "") : undefined;
+      const match = chunk ? {...ref,chunkId:chunk.id,snippet:chunk.content,sourceLocators:undefined} : ref;
+      const previous = found.get(id);
+      if (previous) (previous.citations as Row[]).push(citation(row, match.chunkId, match.sourceLocators));
+      else found.set(id, { ...dto(store, row, match), ...editionInfo(row), citations: [citation(row, match.chunkId, match.sourceLocators)] });
+    }
   }
-  return (await augmentProductRows(store, input, [...found.values()], injected)).slice(0, limit);
+  const augmented = await augmentProductRows(store, input, [...found.values()], injected);
+  return distinctProductEditions(store,augmented,row => String(row.id),input.query).slice(0, limit);
 }
 
 export async function getProductBackend(store: KnowledgeStore, input: ProductBackendScope & { documentId: string }, injected?: ProductBackendControlPlane): Promise<Row> {
@@ -252,21 +272,27 @@ export async function getProductBackend(store: KnowledgeStore, input: ProductBac
   const provider = new MigrationController(store).activeProductProvider();
   const directEngine = provider === "relay_local" && Boolean(store.db.prepare(`SELECT 1 FROM knowledge_weknora_documents
     WHERE (id=? OR external_document_id=?) AND project_id IS NULL AND environment IS NULL`).get(input.documentId, input.documentId));
-  if (provider === "relay_local" && !directEngine) {
+  const control = provider === "weknora" || directEngine ? await controlPlane(store, injected) : undefined;
+  const original = store.db.transaction(() => {
+    const alias = control && publishedRagEditions(store, control.knowledgeBaseId, input.documentId)[0];
+    if (control && !alias) return;
+    assertScope(store,input);
     const row = store.db.prepare(`SELECT d.*,p.document_family_id,p.document_type,p.language,p.authority,p.source_path,p.version,p.sections_json,p.metadata_json,p.diff_review_status
       FROM knowledge_documents d LEFT JOIN knowledge_product_documents p ON p.id=d.id WHERE d.id=? AND d.kind='product_document' AND d.lifecycle IN ('approved','verified')`).get(input.documentId) as Row | undefined;
     if (!row || !localAllowed(store, row, input)) throw new Error("Product document not found or access denied");
     const unified = loadProductDocumentDomainObject(store, String(row.id));
-    return { id: row.id, kind: "product_document", provider: "relay_local", title: row.title, body: row.body, lifecycle: row.lifecycle,
+    return { id: row.id, kind: "product_document", provider: alias ? "weknora" : "relay_local", title: row.title, body: row.body, lifecycle: row.lifecycle,
+      ...(alias ? { documentId:row.id,externalDocumentId:alias.external_document_id,sharedIndex:true } : {}),
       projectId: text(row.project_id), environment: text(row.environment), projectNameSnapshot: row.project_name_snapshot,
       sampleManagerVersion: row.samplemanager_version, version: row.version, topicGroupId: unified?.topicGroupId, solution: row.solution, module: row.module,
       sourceLocator: row.source_locator, sourcePath: row.source_path, sourceSha256: row.source_sha256, sourceCommit: row.source_commit,
       documentFamilyId: row.document_family_id, documentType: row.document_type, language: row.language, authority: row.authority,
       sections: parse(row.sections_json, []), metadata: parse(row.metadata_json, {}), productDocument: unified ? productDocumentPublicView(unified) : undefined, engine: unified ? productDocumentEngineView(unified.engine) : undefined, createdAt: row.created_at, updatedAt: row.updated_at,
       citations: [{ documentId: row.id, sourceLocator: row.source_locator, sourceSha256: row.source_sha256, version: row.samplemanager_version }] };
-  }
-  const control = await controlPlane(store, injected);
-  const rows = publishedRows(store, input, control.knowledgeBaseId);
+  })();
+  if (original) return original;
+  if (!control) throw new Error("Product document not found or access denied");
+  const rows = publishedRows(store, input, control.knowledgeBaseId).filter(row => !row.rag_alias);
   let row = rows.find(item => item.id === input.documentId || item.external_document_id === input.documentId);
   if (!row) {
     const mappings = store.db.prepare(`SELECT md.document_id FROM knowledge_migration_documents md JOIN knowledge_migrations m ON m.id=md.migration_id
@@ -312,7 +338,8 @@ export async function searchEngineProductReferences(store:KnowledgeStore,input:P
   const references: KnowledgeReference[]=products.map(row=>{
     const matchReasons = [row.matchReason, ...(Array.isArray(row.matchReasons)?row.matchReasons:[])].filter((reason): reason is string => typeof reason === "string" && Boolean(reason.trim()));
     return {
-    provider:"weknora",documentId:String(row.externalDocumentId),chunkId:row.chunkId?String(row.chunkId):undefined,
+    provider:"weknora",documentId:String(row.sharedIndex ? row.id : row.externalDocumentId),chunkId:row.chunkId?String(row.chunkId):undefined,
+    ...editionInfo(row), localDocumentId:String(row.id),
     title:String(row.title),snippet:row.snippet?String(row.snippet):undefined,score:typeof row.score==="number"?row.score:undefined,
     version:row.version?String(row.version):undefined,solution:row.solution?String(row.solution):undefined,module:row.module?String(row.module):undefined,
     topicId:row.topicId?String(row.topicId):undefined,language:row.language?String(row.language):undefined,

@@ -1,0 +1,258 @@
+import test, { type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import sharp from "sharp";
+import { KnowledgeStore } from "../src/knowledge/store.js";
+import { MigrationController } from "../src/knowledge/migration-control.js";
+import { WeKnoraIngestor } from "../src/knowledge/weknora-ingest.js";
+import { helpContentIdentity } from "../src/knowledge/product-content-identity.js";
+import { backfillProductContent, importKnowledgeProducts, invalidateEngineProductMappings } from "../src/knowledge/knowledge-products.js";
+import { legacyHtmlBody } from "../src/knowledge/product-image-html2.js";
+import { RENDERED_HTML2_PARSER, RENDERED_PRODUCT_PARSER } from "../src/knowledge/weknora-markdown.js";
+import { searchPublicProductChunks, readPublicProduct } from "../src/knowledge/product-search-v2.js";
+import { getProductBackend, searchProductBackend, productCatalogVisibility } from "../src/knowledge/product-backend.js";
+
+const help = (n: number, body = "Set the Calibration limit to 21.1.") =>
+  '<html><head><title>Calibration</title></head><body><div class="i-breadcrumbs-container">Forms &gt; Settings</div>' +
+  '<div id="i-body-content">' + (n === 1 ? "" : '<div class="i-page-title">Calibration</div><div class="i-in-this-topic-container">Links</div>') +
+  '<p>' + body + '</p><a href="topic' + n + '.html">Details</a><div id="i-footer-content">Copyright ' + n + '</div></div></body></html>';
+
+test("content proof tolerates template changes but protects parameters, literals, tables, images and real links", () => {
+  const key = (s: string) => helpContentIdentity(s)?.key;
+  assert.ok(key(help(1)));
+  assert.equal(key(help(1)),key(help(19)));
+  assert.equal(key(help(1).replace("Copyright 1","notice")),key(help(19)));
+  for (const [a,b] of [
+    ["21.1","21.3"],["yes","no"],["<pre>if (a)  b()</pre>","<pre>if (a) b()</pre>"],
+    ["one parameter","one parameter (required)"],['<img src="a.png">','<img src="b.png">'],
+    ['<a href="https://a">help</a>','<a href="https://b">help</a>'],
+    ["<table><tr><td>A</td><td>B</td></tr></table>","<table><tr><td>AB</td></tr></table>"],
+  ]) assert.notEqual(key(help(1,a)),key(help(2,b)));
+  assert.notEqual(key(help(1)),key(help(1).replace("Forms","Batch")));
+  assert.equal(key(help(1).replace("i-body-content","other")),undefined);
+  assert.equal(key(help(1,"bad\ufffddata")),undefined);
+  const article = '<title>Setup</title><div id="mc-main-content" role="main">Calibration</div>';
+  const flare = (s:string,p:string) => helpContentIdentity(s,"docs/DS_HTML5/Content/" + p + ".htm")?.key;
+  assert.ok(flare(article,"a"));
+  assert.equal(flare(article,"a"),flare(article + "Copyright","a"));
+  assert.notEqual(flare(article,"a"),flare(article,"b"));
+});
+
+function fixture(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(),"relay-rag-"));
+  const store = new KnowledgeStore({ dbPath:join(root,"knowledge.db") });
+  t.after(() => { store.close(); rmSync(root,{recursive:true,force:true}); });
+  const controller = new MigrationController(store);
+  const ingest = (version:string, html:string, module="lims",language="en",scope="product") => {
+    const dir = join(root,version);
+    mkdirSync(dir,{recursive:true});
+    writeFileSync(join(dir,"topic" + version.replace(".","") + ".html"),html);
+    const report = importKnowledgeProducts(store,{root:dir,sampleManagerVersion:version,module,language});
+    assert.equal(report.failed,0,JSON.stringify(report.errors));
+    const id = report.documents[0];
+    store.db.prepare("INSERT INTO knowledge_product_classifications(document_id,classification,updated_at) VALUES(?,?,'now')").run(id,scope);
+    return id;
+  };
+  const model = {knowledgeBaseId:"kb",providerId:"provider",modelId:"embedding",dimensions:1024,indexVersion:1};
+  const writes: string[] = [];
+  const ingestor = new WeKnoraIngestor(store,{
+    async getModelProvenance() { return {...model}; },
+    async upsertDocument(input) {
+      writes.push(input.content);
+      return {knowledgeBaseId:"kb",externalDocumentId:"remote"+writes.length,externalChunkIds:["c"+writes.length],parseStatus:"completed"};
+    },
+  });
+  const stage = (ids:string[],key:string,limit?:number) => controller.createFromLocal({
+    localDocumentIds:ids,idempotencyKey:key,parserVersion:"v1",actorId:1,
+  },ingestor,undefined,{maxDocumentsPerPass:limit});
+  const control = { knowledgeBaseId:"kb",client:{
+    async search({knowledgeIds}:{knowledgeIds:string[]}) {
+      return { retrievalRunId:"run",references:knowledgeIds.map(id => ({provider:"weknora" as const,documentId:id,chunkId:id.replace("remote","c"),
+        snippet:"Calibration limit",retrievalRunId:"run"})) };
+    },
+    async getChunk(chunkId:string) {
+      return { documentId:chunkId.replace("c","remote"),chunkId,content:"Calibration limit",isEnabled:true,indexStatus:"ready" };
+    },
+    async readDocument() { throw Error("Unexpected remote read for local alias"); },
+    async requestJson() { return {}; },
+  }};
+  return {root,store,controller,ingest,ingestor,model,writes,stage,control};
+}
+
+test("archive backfill verifies the original and html-2 text before reusing it for html-3",async t => {
+  const {root,store,controller,ingest,ingestor,writes} = fixture(t);
+  const id = ingest("21.3",help(93)),other = ingest("21.1",help(1));
+  const dir = join(root,"21.3");
+  store.db.prepare("UPDATE knowledge_documents SET body=? WHERE id=?").run(legacyHtmlBody(help(93)),id);
+  store.db.prepare("UPDATE knowledge_product_documents SET parser_version='html-2' WHERE id=?").run(id);
+  assert.equal((await backfillProductContent(store,dir,"21.3")).matched,1);
+  assert.equal((await backfillProductContent(store,dir,"21.3",true)).changed,1);
+  assert.equal((await backfillProductContent(store,dir,"21.3",true)).changed,0);
+  const stage = (localDocumentId:string,parserVersion:string) => controller.createFromLocal({
+    localDocumentIds:[localDocumentId],idempotencyKey:localDocumentId,actorId:1,parserVersion,
+  },ingestor);
+  const first = await stage(id,RENDERED_HTML2_PARSER);
+  controller.publish(first.id,1);
+  const second = await stage(other,RENDERED_PRODUCT_PARSER);
+  assert.equal(second.report.reused,1);
+  controller.publish(second.id,1);
+  assert.equal(writes.length,1);
+  store.db.prepare("UPDATE knowledge_documents SET body='manually edited' WHERE id=?").run(id);
+  assert.equal((await backfillProductContent(store,dir,"21.3",true)).unverified,1);
+  assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_product_rag_sources WHERE document_id=?").pluck().get(id),0);
+});
+
+test("a version comparison keeps both originals and a changed parameter never collapses",async t => {
+  const {store,ingest} = fixture(t);
+  const a=ingest("21.1",help(1)),b=ingest("21.3",help(2)),c=ingest("21.4",help(3,"Set the Calibration limit to 14."));
+  const ids = async (query:string) => new Set((await searchPublicProductChunks(store,{query})).references.map(r => r.documentId));
+  assert.deepEqual(await ids("Calibration"),new Set([b,c]));
+  assert.deepEqual(await ids("比较 21.1 和 21.3 Calibration"),new Set([a,b,c]));
+  const list = await searchProductBackend(store,{userId:1});
+  assert.equal(list.length,3);
+});
+
+test("async alias search rechecks publication and does not disclose a newly restricted edition",async t => {
+  const {store,controller,ingest,stage,control} = fixture(t);
+  const a=ingest("21.1",help(1)),b=ingest("21.3",help(3));
+  controller.publish((await stage([b],"owner")).id,1);
+  controller.publish((await stage([a],"alias")).id,1);
+  const getChunk = control.client.getChunk;
+  control.client.getChunk = async id => {
+    store.db.prepare("UPDATE knowledge_product_classifications SET classification='project' WHERE document_id=?").run(a);
+    return getChunk(id);
+  };
+  await assert.rejects(searchPublicProductChunks(store,{query:"Calibration"},control as never),/publication changed/);
+});
+
+test("one verified index serves both editions with the correct local chunk, version and citation", async t => {
+  const {store,controller,ingest,writes,stage,control} = fixture(t);
+  const newest=ingest("21.10",help(42)), older=ingest("21.9",help(1));
+  const search = (productVersion?:string) => searchPublicProductChunks(store,{query:"Calibration",productVersion,limit:1},control as never);
+  const local = (await search()).references[0];
+  assert.equal(local.documentId,newest);
+  assert.deepEqual(local.availableVersions,["21.10","21.9"]);
+  const first = await stage([newest],"first");
+  controller.publish(first.id,1);
+  const second = await stage([older],"second");
+  assert.equal(writes.length,1);
+  assert.equal(second.report.reused,1);
+  assert.equal(second.report.uniqueIndexes,1);
+  assert.deepEqual((await search("21.9")).references,[]);
+  controller.publish(second.id,1);
+  assert.deepEqual((await search()).references[0].availableVersions,["21.10","21.9"]);
+  const old = (await search("21.9")).references[0];
+  assert.equal(old.documentId,older);
+  assert.equal(old.version,"21.9");
+  assert.match(String(old.chunkId),/:chunk:/);
+  assert.equal(old.sourceSha256,store.db.prepare("SELECT source_sha256 FROM knowledge_documents WHERE id=?").pluck().get(older));
+  const read = (chunkId?:string) => readPublicProduct(store,{documentId:older,chunkId},control as never);
+  assert.equal((await read(String(old.chunkId))).body,old.snippet);
+  await assert.rejects(read("c1"),/chunk not found/);
+  const input = { userId:1,query:"Calibration",sampleManagerVersion:"21.9" };
+  const rows = await searchProductBackend(store,input,control as never);
+  assert.deepEqual(rows.map(r => [r.id,r.version]),[[older,"21.9"]]);
+  assert.equal((await getProductBackend(store,{userId:1,documentId:older},control as never)).body,(await read()).body);
+  assert.equal((await productCatalogVisibility(store,{userId:1},control as never)).documents.length,2);
+  store.db.prepare("UPDATE knowledge_product_classifications SET classification='project' WHERE document_id=?").run(older);
+  assert.deepEqual((await search("21.9")).references,[]);
+  assert.equal((await search()).references[0].availableVersions,undefined);
+  await assert.rejects(read(),/denied/);
+  store.db.prepare("UPDATE knowledge_product_classifications SET classification='product' WHERE document_id=?").run(older);
+  invalidateEngineProductMappings(store,[older]);
+  assert.equal(controller.get(second.id)?.mappingCounts.withdrawn,1);
+  assert.equal((await search("21.10")).references[0].documentId,newest);
+  assert.deepEqual(store.db.pragma("foreign_key_check"),[]);
+});
+
+test("multi-pass migration links equivalent editions once and fails closed on a source edit",async t => {
+  const {store,controller,ingest,writes,stage} = fixture(t);
+  const ids = [ingest("21.1",help(1)),ingest("21.3",help(7))];
+  assert.equal((await stage(ids,"multi",1)).report.yielded,true);
+  const staged = await stage(ids,"multi",1);
+  assert.equal(staged.report.mapped,2);
+  assert.equal(staged.report.reused,1);
+  assert.equal(staged.report.uniqueIndexes,1);
+  assert.equal(writes.length,1);
+  await stage(ids,"multi");
+  assert.equal(writes.length,1);
+  const alias = store.db.prepare("SELECT local_document_id FROM knowledge_product_rag_reuse").pluck().get();
+  store.db.prepare("UPDATE knowledge_documents SET body='changed' WHERE id=?").run(alias);
+  assert.throws(() => controller.publish(staged.id,1),/Shared Product/);
+  assert.equal(controller.activeProductProvider(),"relay_local");
+});
+
+test("different scope, language, parameter values and index generations are never reused",async t => {
+  const {controller,ingest,writes,stage,model} = fixture(t);
+  const first = await stage([ingest("21.1",help(1))],"a");
+  controller.publish(first.id,1);
+  await stage([ingest("21.2",help(2),"other")],"b");
+  await stage([ingest("21.3",help(3),"lims","de")],"c");
+  await stage([ingest("21.4",help(4,"Set the Calibration limit to 42."))],"d");
+  await stage([ingest("21.5",help(5),"lims","en","project")],"e");
+  model.indexVersion++;
+  await stage([ingest("21.6",help(6))],"f");
+  assert.equal(writes.length,6);
+});
+
+test("offline reconciliation refuses to upload and a changed illustration belongs to its own edition",async t => {
+  const {root,store,controller,ingest,stage,writes,ingestor,control} = fixture(t);
+  async function pictured(version:string,background:string) {
+    const dir = join(root,version);
+    mkdirSync(dir,{recursive:true});
+    writeFileSync(join(dir,"step.png"),await sharp({create:{width:600,height:400,channels:3,background}}).png().toBuffer());
+    return ingest(version,help(1,'Calibration setup <img src="step.png" alt="Panel">'));
+  }
+  const owner = await pictured("21.3","red"), older = await pictured("21.1","blue");
+  const reuse = (localDocumentId:string,key:string) => controller.createFromLocal({
+    localDocumentIds:[localDocumentId],idempotencyKey:key,actorId:1,parserVersion:"v1",
+  },ingestor,undefined,{reuseOnly:true});
+  await assert.rejects(reuse(older,"no-owner"),/No verified shared index/);
+  assert.equal(writes.length,0);
+  controller.publish((await stage([owner],"owner")).id,1);
+  controller.publish((await reuse(older,"offline")).id,1);
+  assert.equal(writes.length,1);
+  const hit = (await searchPublicProductChunks(store,{query:"Calibration",productVersion:"21.1",imageMode:"refs"},control as never)).references[0];
+  const image = store.db.prepare("SELECT id FROM knowledge_product_images WHERE document_id=?").pluck().get(older);
+  assert.ok(image);
+  assert.equal(hit.images?.[0].imageId,image);
+  const source = await readPublicProduct(store,{documentId:older,chunkId:String(hit.chunkId),imageMode:"refs"},control as never);
+  assert.equal(source.images?.[0].imageId,image);
+  assert.equal((await searchPublicProductChunks(store,{query:"Calibration"},control as never)).references.length,1);
+});
+
+test("already indexed originals are retained but only one is searched per equivalent group",async t => {
+  const {store,controller,ingest,writes,stage,control} = fixture(t);
+  const first=ingest("21.1",help(1)),second=ingest("21.3",help(3));
+  const saved = store.db.prepare("SELECT * FROM knowledge_product_rag_sources WHERE document_id=?").get(first) as object;
+  store.db.prepare("DELETE FROM knowledge_product_rag_sources WHERE document_id=?").run(first);
+  controller.publish((await stage([first,second],"historical")).id,1);
+  assert.equal(writes.length,2);
+  store.db.prepare("INSERT INTO knowledge_product_rag_sources VALUES(@document_id,@source_sha256,@body_sha256,@content_key)").run(saved);
+  const result = await searchPublicProductChunks(store,{query:"Calibration"},control as never);
+  assert.equal(result.references.length,1);
+  assert.equal(result.references[0].documentId,second);
+  assert.deepEqual(result.references[0].availableVersions,["21.3","21.1"]);
+  assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_weknora_documents WHERE status='published'").pluck().get(),2);
+});
+
+test("publication order, withdrawal and rollback guard an alias without removing the owner's index",async t => {
+  const {store,controller,ingest,stage,writes,control} = fixture(t);
+  const owner=ingest("21.3",help(1)),alias=ingest("21.1",help(2));
+  const first = await stage([owner],"a"), second = await stage([alias],"b");
+  assert.equal(writes.length,1);
+  assert.throws(() => controller.publish(second.id,1),/owner is not published/);
+  controller.publish(first.id,1);
+  controller.publish(second.id,1);
+  controller.rollback(second.id,1,"restore local routing");
+  assert.equal(store.db.prepare("SELECT status FROM knowledge_weknora_documents").pluck().get(),"published");
+  controller.setProductProvider("weknora",1,{migrationId:first.id});
+  await assert.rejects(readPublicProduct(store,{documentId:alias},control as never),/denied/);
+  const third = await stage([alias],"c");
+  controller.publish(third.id,1);
+  invalidateEngineProductMappings(store,[owner]);
+  assert.equal(controller.get(third.id)?.mappingCounts.withdrawn,1);
+  await assert.rejects(readPublicProduct(store,{documentId:alias},control as never),/denied/);
+});

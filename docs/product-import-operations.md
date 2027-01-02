@@ -13,6 +13,27 @@ For the complete Developer manifest, current managed-engine coverage and native 
 For controlled migration batches, `CreateFromLocalInput.localDocumentIds` selects exact source IDs and is preserved by the durable job payload. This avoids repeating the first 10,000 ordered rows across independent operations; it does not change the existing mapping-based idempotent recovery model.
 
 
+## Sharing a Product index across releases
+
+Migration `067-product-rag` adds source fingerprints and explicit links to verified WeKnora indexes. Relay retains every original, version, local full-text record, image and citation. Existing vectors are left intact. New Product imports calculate fingerprints from local source bytes. Raw engine uploads retain their separate source identities.
+
+Innovasys uses the page title, breadcrumb and article. MadCap uses the title, stable book path and main article. Generated navigation and page numbers can move between editions. Code literals, values, parameters, tables and figure references remain significant. Other formats require an exact match of source bytes, title and extracted text. Review unmatched sources separately.
+
+For an existing collection, use the original archive or source directory for each version. The first command checks the archive against the local database. The second stores only verified matches. Both commands run offline and leave retrieval routing unchanged.
+
+```sh
+npm run knowledge:rag-backfill -- /path/to/knowledge.db "/path/to/21.3 Docs.zip" 21.3
+npm run knowledge:rag-backfill -- /path/to/knowledge.db "/path/to/21.3 Docs.zip" 21.3 --apply
+```
+
+Use the existing CHM extractor for compiled help. A changed source path, ambiguous match or edited body requires review. The backfill checks HTML and Markdown. PDF fingerprints are recorded on import.
+
+For reconciliation without paid uploads, pass `reuseOnly: true` in the execution options of `MigrationController.createFromLocal` with exact local IDs. A missing match stops that pass. The owner must have an intact source mapping and verified chunks in the same knowledge base, provider, model, dimension and index generation. Both editions must be approved public Product documents with matching product, solution, module, language and authority. Publish an owner batch before a dependent batch. The controller checks both sources again before publishing. Rolling back a dependent batch preserves an independently published owner.
+
+Count `report.mapped` as covered sources, `report.reused` as shared mappings and `report.uniqueIndexes` as distinct targets within the batch. For totals across batches, count distinct physical target IDs across direct and shared mappings. The shared checkpoint deliberately has no direct engine document or external ID. Its target is recorded separately in `knowledge_product_rag_reuse`. Older scripts that require one upload per source cannot resume a shared batch safely.
+
+Normal searches return the preferred or latest numeric edition with `availableVersions` and `versionSources` when multiple authorized matches collapse. Use the returned document ID and chunk ID together. To read another edition, use its document ID or search with `productVersion`. Explicit version comparisons and visually different screenshots can show separate results. Admin listings keep every source.
+
 ## Wiki source grounding
 
 Managed Wiki generation supplies only resolved original source chunks as factual evidence. Generated descriptions and Details are not fallback evidence. Missing or partially unresolved source citations fail before the reducer calls a model or changes a stored page. Legacy extraction still passes through the citation stage; provider retry policy is unchanged.

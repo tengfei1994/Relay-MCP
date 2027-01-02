@@ -60,6 +60,7 @@ import { WIKI_ARTICLES_MIGRATION } from "./migrations/063-wiki-articles.js";
 import { WIKI_READ_VISIBILITY_MIGRATION } from "./migrations/064-wiki-read-visibility.js";
 import { WIKI_SOURCE_OUTLINE_MIGRATION } from "./migrations/065-wiki-source-outline.js";
 import { WIKI_RETENTION_MIGRATION } from "./migrations/066-wiki-retention.js";
+import { PRODUCT_RAG_MIGRATION } from "./migrations/067-product-rag.js";
 import { PROVIDER_CONNECTIONS_MIGRATION } from "./migrations/060-provider-connections.js";
 import { localChunkRanges } from "./product-chunks.js";
 import { PROVIDER_SECRETS_MIGRATION } from "./migrations/039-provider-secrets.js";
@@ -154,6 +155,7 @@ const KNOWLEDGE_MIGRATIONS: Array<{ version: string; sql: string; requiresForeig
   WIKI_READ_VISIBILITY_MIGRATION,
   WIKI_SOURCE_OUTLINE_MIGRATION,
   WIKI_RETENTION_MIGRATION,
+  PRODUCT_RAG_MIGRATION,
 ];
 
 const KNOWLEDGE_BUSY_TIMEOUT_MS = parseBoundedNumber(
@@ -839,8 +841,35 @@ export class KnowledgeStore {
     return document;
   }
 
+  /** Resolve the unindexed FTS document keys before acquiring the writer lock
+   * for a large legacy repair. The returned update changes no access bindings
+   * and must run in the same transaction as the new revision and metadata. */
+  prepareProductBodyReplacement(id: string, previousBody: string): (body: string, now: string) => void {
+    const doc = this.db.prepare("SELECT title,updated_at FROM knowledge_documents WHERE id=? AND kind='product_document'")
+      .get(id) as { title: string; updated_at: string } | undefined;
+    if (!doc?.title.trim()) throw new Error("Product document title missing");
+    const match = 'title:"' + doc.title.replaceAll('"', '""') + '"';
+    const count = this.db.prepare("SELECT count(*) FROM knowledge_chunks WHERE document_id=?").pluck().get(id);
+    const read = (table: "knowledge_fts" | "knowledge_product_chunk_fts") => {
+      let rows = this.db.prepare(`SELECT rowid FROM ${table} WHERE ${table} MATCH ? AND document_id=?`).pluck().all(match, id) as number[];
+      // Punctuation-only titles can have no searchable tokens.
+      if (rows.length !== count) rows = this.db.prepare(`SELECT rowid FROM ${table} WHERE document_id=?`).pluck().all(id) as number[];
+      if (rows.length !== count) throw new Error("Product chunk index is inconsistent");
+      return rows;
+    };
+    const hints = { all: read("knowledge_fts"), product: read("knowledge_product_chunk_fts") };
+    return (body, now) => {
+      if (!this.db.inTransaction) throw new Error("Product repair requires a revision transaction");
+      const result = this.db.prepare("UPDATE knowledge_documents SET body=?,updated_at=? WHERE id=? AND kind='product_document' AND title=? AND updated_at=? AND body=?")
+        .run(body, now, id, doc.title, doc.updated_at, previousBody);
+      if (result.changes !== 1) throw new Error("Product document changed during repair");
+      this.syncDocumentChunks({ id, kind: "product_document", title: doc.title, body }, true, hints);
+    };
+  }
+
   /** Keep deterministic chunk rows in sync with the canonical document. */
-  private syncDocumentChunks(document: KnowledgeDocument, replaceExisting = true): void {
+  private syncDocumentChunks(document: Pick<KnowledgeDocument, "id" | "title" | "body" | "kind">, replaceExisting = true,
+      hints?: { all: number[]; product: number[] }): void {
     const chunks = localChunkRanges(document.body).map(({ start, end }) => document.body.slice(start, end));
     const remove = this.db.prepare("DELETE FROM knowledge_chunks WHERE document_id = ?");
     const insert = this.db.prepare("INSERT INTO knowledge_chunks(id,document_id,ordinal,content,content_sha256) VALUES (?,?,?,?,?)");
@@ -849,9 +878,19 @@ export class KnowledgeStore {
     const productFtsRemove = this.db.prepare("DELETE FROM knowledge_product_chunk_fts WHERE document_id = ?");
     const productFtsInsert = this.db.prepare("INSERT INTO knowledge_product_chunk_fts(chunk_id,document_id,title,body) VALUES (?,?,?,?)");
     this.db.transaction(() => {
-      remove.run(document.id);
-      if (replaceExisting) ftsRemove.run(document.id);
-      productFtsRemove.run(document.id);
+      const removed = remove.run(document.id).changes;
+      if (hints && replaceExisting) {
+        const erase = (table: "knowledge_fts" | "knowledge_product_chunk_fts", rows: number[]) => {
+          const result = this.db.prepare(`DELETE FROM ${table} WHERE rowid IN (SELECT value FROM json_each(?)) AND document_id=?`)
+            .run(JSON.stringify(rows), document.id);
+          if (removed !== rows.length || result.changes !== removed) throw new Error("Product chunks changed during repair");
+        };
+        erase("knowledge_fts", hints.all);
+        erase("knowledge_product_chunk_fts", hints.product);
+      } else if (replaceExisting) {
+        ftsRemove.run(document.id);
+        productFtsRemove.run(document.id);
+      }
       chunks.forEach((content, ordinal) => {
         const hash = createHash("sha256").update(content, "utf8").digest("hex");
         insert.run(`${document.id}:chunk:${ordinal}`, document.id, ordinal, content, hash);

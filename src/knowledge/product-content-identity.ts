@@ -1,0 +1,104 @@
+import { createHash } from "node:crypto";
+import { parse, type DefaultTreeAdapterTypes as Tree } from "parse5";
+
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const compact = (s: string) => s.replace(/\s+/g, " ").trim();
+const attr = (node: Tree.Element, name: string) => node.attrs.find(a => a.name === name)?.value ?? "";
+const hasClass = (node: Tree.Element, name: string) => attr(node,"class").split(/\s+/).includes(name);
+const text = (node: Tree.Node): string => "value" in node ? node.value : "childNodes" in node ? node.childNodes.map(text).join("") : "";
+const structure = new Set(["tr","th","td","ol","ul","li","dt","dd","sup","sub","del","s","br","h1","h2","h3","h4","h5","h6"]);
+
+/** Compare known Innovasys and MadCap exports at the source, before html-2 and
+ * html-3 produce different Markdown. Never guess identity from topicNNN.html.
+ * Keep the original source, links, figures and edition outside this text key. */
+export function helpContentIdentity(html: string, sourcePath = "") {
+  const madcap = html.includes("mc-main-content");
+  const rootId = madcap ? "mc-main-content" : "i-body-content";
+  if (!html.includes(rootId) || html.includes("\ufffd")) return;
+  const roots: Tree.Element[] = [], titles: string[] = [], trails: string[] = [];
+  if (madcap) {
+    // Many Flare topics are called "Overview". Require the entire stable
+    // path inside the book as well as a matching title and article.
+    const path = sourcePath.replaceAll("\\", "/").match(/(?:^|\/)(DS_HTML5\/Content\/.+\.html?)$/i)?.[1];
+    if (!path) return;
+    trails.push(path);
+  }
+  function find(node: Tree.Node) {
+    if ("tagName" in node) {
+      if (attr(node,"id") === rootId && (!madcap || attr(node,"role") === "main")) roots.push(node);
+      if (node.tagName === "title") titles.push(compact(text(node)));
+      if (hasClass(node,"i-breadcrumbs-container")) trails.push(compact(text(node)).replace(/\s+(?:>|:|\/)\s+/g," / "));
+    }
+    if ("childNodes" in node) node.childNodes.forEach(find);
+  }
+  find(parse(html));
+  if (roots.length !== 1 || titles.length !== 1 || !titles[0] || trails.length !== 1 || !trails[0]) return;
+  const tokens: unknown[] = [];
+  let pending = "", hasText = false, hasImage = false;
+  const flush = () => {
+    if (compact(pending)) { tokens.push(compact(pending)); hasText = true; }
+    pending = "";
+  };
+  function visit(node: Tree.Node) {
+    if ("value" in node) { pending += node.value; return; }
+    if (!("tagName" in node)) return;
+    const tag = node.tagName;
+    if (["script","style","template","noscript"].includes(tag) || hasClass(node,"i-in-this-topic-container")) return;
+    if (attr(node,"id") === "i-footer-content") return;
+    if (hasClass(node,"i-page-title") && compact(text(node)) === titles[0]) return;
+    if (tag === "pre" || tag === "code" || hasClass(node,"codeSnippetBody")) {
+      flush();
+      const literal = text(node);
+      tokens.push([tag, literal]); hasText ||= !!literal.trim();
+      return;
+    }
+    if (tag === "img") {
+      const src = attr(node, "src");
+      if (!/(?:^|\/)template\/packages\//i.test(src)) {
+        hasImage = true;
+        flush(); tokens.push(["image",src,attr(node,"alt"),attr(node,"title")]);
+      }
+      return;
+    }
+    if (tag === "a") {
+      const href = attr(node,"href");
+      // Numbered sibling links move between releases. Keep their visible label
+      // and fragment; other destinations, including external URLs, are evidence.
+      if (href) {
+        flush();
+        tokens.push(["link",compact(text(node)) ? href.replace(/^(?:\.\/)?topic\d+\.html?(?=#|$)/i,"<topic>") : href]);
+      }
+    }
+    const block = ["div","p","section","article"].includes(tag);
+    if (block) pending += " ";
+    if (structure.has(tag)) {
+      flush();
+      tokens.push([tag,attr(node,"start"),attr(node,"rowspan"),attr(node,"colspan"),attr(node,"value")]);
+    }
+    node.childNodes.forEach(visit);
+    if (structure.has(tag) || (tag === "a" && attr(node,"href"))) { flush(); tokens.push(["end",tag]); }
+    if (block) pending += " ";
+  }
+  visit(roots[0]); flush();
+  // Some exports put the vendor feedback notice inside the body. Only
+  // strip the fixed, terminal notice, including its own contact link.
+  const contact = "https://resource.digital.thermofisher.com/contacts";
+  if (/^© \d{4} Thermo Fisher Scientific\. All rights reserved\. Thermo Fisher Scientific is interested in receiving any comments you have regarding this documentation\. Contact details can be found at:$/.test(String(tokens.at(-5))) &&
+      JSON.stringify(tokens.slice(-4)) === JSON.stringify([["link",contact],contact,["end","a"],"."])) tokens.splice(-5);
+  // A generated field label can repeat the C# attribute verbatim. Keep a
+  // missing or conflicting identifier, and never edit the declaration.
+  const field = typeof tokens[0] === "string" && /^Structure Field ([A-Z_][A-Z_0-9]*) Syntax$/.exec(tokens[0]);
+  if (field && tokens.some(t => Array.isArray(t) && t[0] === "pre" &&
+    t[1].split("\n").some((line: string) => line.trim() === '[StructureFieldName("' + field[1] + '")]'))) tokens[0] = "Syntax";
+  if (!hasText || !tokens.length) return;
+  const topic = digest([madcap ? "flare-topic-v1" : "help-topic-v1",titles[0],trails[0]]);
+  return { topic, key: digest(["help-content-v2",topic,tokens]), hasImage };
+}
+
+export function productContentKey(input: { title: string; sourcePath: string; html?: string; sourceSha: string; bodySha: string }) {
+  const help = input.html && helpContentIdentity(input.html, input.sourcePath);
+  if (help) return help.key;
+  // For unknown markup a lossy parser can discard code, links or attributes.
+  // Only allow reuse of identical source bytes and identical extracted text.
+  return digest(["exact-product-v1",input.title,input.bodySha,input.sourceSha]);
+}

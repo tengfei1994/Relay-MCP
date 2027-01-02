@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { KnowledgeStore } from "./store.js";
-import { isVerifiedWeKnoraDocument, normalizeProductContent, weKnoraDocumentFromRow, type WeKnoraDocumentInput, type WeKnoraIngestor } from "./weknora-ingest.js";
+import { isVerifiedWeKnoraDocument, productIndexText, weKnoraDocumentFromRow, type WeKnoraDocumentInput, type WeKnoraIngestor } from "./weknora-ingest.js";
 import { INTEGRATION_ROUTING_MIGRATION } from "./migrations/038-integration-routing.js";
+import { findSharedIndex, validateSharedIndex } from "./product-rag-reuse.js";
 export type MigrationStatus = "created" | "staged" | "published" | "rolled_back" | "failed";
 export type MigrationDocumentStatus = "staged" | "published" | "failed" | "withdrawn";
 export interface KnowledgeMigration { id: string; kind: string; status: MigrationStatus; idempotencyKey: string; sourceManifest: Record<string, unknown>; report: Record<string, unknown>; mappingCounts: Record<MigrationDocumentStatus | "total", number>; rollbackManifest: Record<string, unknown>; rollbackReason?: string; actorId?: number; createdAt: string; updatedAt: string; publishedAt?: string; rolledBackAt?: string; }
@@ -17,6 +18,8 @@ export interface SourceManifestDocument { localDocumentId: string; title: string
 export interface CreateFromLocalInput { actorId: number; idempotencyKey: string; kind?: string; productVersion?: string; solution?: string; module?: string; projectId?: string; environment?: string; limit?: number; parserVersion: string; /** Exact source IDs for bounded migration batches; empty selects none. */ localDocumentIds?: string[]; /** Re-attempt documents currently recorded as failed. */ retry?: boolean; }
 
 export interface ExecutionOptions {
+  /** Offline reconciliation. A missing proof must never fall through to an upload. */
+  reuseOnly?: boolean;
   maxDocumentsPerPass?: number;
   maxDurationMs?: number;
   beforeDocument?: (document: SourceManifestDocument & { body: string }) => Promise<{ deferUntil: string; reason: string } | undefined>;
@@ -131,6 +134,9 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
     }
 
     const mapped = new Map<string, Record<string, unknown>>();
+    const reuse = this.store.db.prepare(`INSERT INTO knowledge_product_rag_reuse
+      (migration_id,local_document_id,owner_local_id,owner_engine_id,content_key,model_json,index_sha256,external_id)
+      VALUES (?,?,?,?,?,?,?,?)`);
     for (const row of this.store.db.prepare("SELECT * FROM knowledge_migration_documents WHERE migration_id=?").all(migrationId) as Array<Record<string, unknown>>) mapped.set(String(row.local_document_id), row);
     const upsertMapping = this.store.db.prepare(`INSERT INTO knowledge_migration_documents(migration_id,local_document_id,document_id,idempotency_key,external_document_id,status,failure_code,failure_message,content_sha256,parser_version,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
@@ -180,6 +186,24 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
       }
       if (this.clock().getTime() - startedAt >= (options.maxDurationMs ?? Infinity)) return yieldPass("max_duration");
       const documentKey = `${key}:${document.localDocumentId}`;
+      // Keep retries of accepted or failed uploads on the original identity.
+      // No provenance means we cannot prove the target KB and model generation.
+      const model = !prior && (input.kind ?? "product_knowledge") === "product_knowledge"
+        && !findStagedByKey.get(documentKey) ? await ingestor.modelForReuse?.() : undefined;
+      const shared = model && findSharedIndex(this.store,document,parserVersion,model,migrationId);
+      if (!shared && options.reuseOnly) throw new Error("No verified shared index for " + document.localDocumentId);
+      if (shared) {
+        this.store.db.transaction(() => {
+          upsertMapping.run(migrationId,document.localDocumentId,null,documentKey,null,"staged",null,null,document.bodySha256,parserVersion,now(),now());
+          reuse.run(migrationId,document.localDocumentId,shared.ownerId,shared.engineId,shared.contentKey,shared.model,shared.indexSha,shared.externalId);
+          this.store.audit({ actorId: input.actorId, action: "knowledge.migration.reuse_document", entityType: "migration", entityId: migrationId,
+            details: { localDocumentId: document.localDocumentId, ownerLocalId: shared.ownerId, externalDocumentId: shared.externalId } });
+        })();
+        mapped.set(document.localDocumentId, { status: "staged" });
+        attempted++;
+        checkpoint();
+        continue;
+      }
       const weknoraInput: WeKnoraDocumentInput = {
         idempotencyKey: documentKey,
         productDocumentId: document.localDocumentId,
@@ -214,9 +238,12 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
       if(status==="failed")await options.afterDocumentFailure?.();
     }
 
-    const linkage = this.store.db.prepare("SELECT * FROM knowledge_migration_documents WHERE migration_id=? ORDER BY local_document_id").all(migrationId) as Array<Record<string, unknown>>;
+    const linkage = this.store.db.prepare(`SELECT md.*,r.owner_local_id,r.owner_engine_id FROM knowledge_migration_documents md
+      LEFT JOIN knowledge_product_rag_reuse r USING(migration_id,local_document_id)
+      WHERE md.migration_id=? ORDER BY md.local_document_id`).all(migrationId) as Array<Record<string, unknown>>;
     const documents = linkage.map((row) => ({
       localDocumentId: String(row.local_document_id),
+      ...(row.owner_local_id ? { reusedFrom: String(row.owner_local_id), sharedIndexId: String(row.owner_engine_id) } : {}),
       idempotencyKey: String(row.idempotency_key),
       status: String(row.status),
       documentId: row.document_id ? String(row.document_id) : null,
@@ -232,6 +259,8 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
     const report = {
       total: rows.length,
       mapped: mappedCount,
+      reused: documents.filter(d => d.reusedFrom && d.status === "staged").length,
+      uniqueIndexes: new Set(documents.filter(d => ["staged","published"].includes(d.status)).map(d => d.sharedIndexId ?? d.documentId)).size,
       failed: failedDocuments.length,
       withdrawn,
       skipped: rows.length - mappedCount - failedDocuments.length - withdrawn,
@@ -257,7 +286,7 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
       if (!migration) throw new Error("Migration not found");
       if (migration.status !== "staged") throw new Error("Migration must be staged before publish");
       const mapped = this.validateMappings(migration);
-      const documentIds = mapped.map((row) => String(row.document_id));
+      const documentIds = mapped.filter(row => row.document_id).map((row) => String(row.document_id));
       const now = this.clock().toISOString();
       const publishDocument = this.store.db.prepare("UPDATE knowledge_weknora_documents SET status='published',published_at=?,updated_at=?,deprecated_at=NULL WHERE id=? AND status IN ('staged','published')");
       for (const documentId of documentIds) {
@@ -288,11 +317,16 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
     if (linkage.some(row => row.status === "withdrawn")) throw new Error("Migration has withdrawn documents; stage replacement sources in a new migration");
     const mapped = linkage.filter((row) => ["staged", "published"].includes(String(row.status)));
     if (mapped.length !== manifestDocuments.length || linkage.length !== mapped.length || Number(migration.report.mapped ?? -1) !== manifestDocuments.length) throw new Error("Mapped document count does not match the source manifest");
-    if (mapped.some((row) => !row.external_document_id || String(row.external_document_id).startsWith("pending:"))) throw new Error("Mapped documents are missing external document ids");
+    if (mapped.some((row) => row.document_id && (!row.external_document_id || String(row.external_document_id).startsWith("pending:")))) throw new Error("Mapped documents are missing external document ids");
     const generations = new Set<string>(); const documentIds = new Set<string>();
     for (const row of mapped) {
       const manifest = manifests.get(String(row.local_document_id));
       if (!manifest) throw new Error("Linked document identity does not match the source manifest");
+      if (row.document_id === null) {
+        const shared = validateSharedIndex(this.store,row,manifest,migration.sourceManifest.parserVersion);
+        generations.add(JSON.stringify(shared.modelProvenance));
+        continue;
+      }
       const record = this.store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE id=?").get(String(row.document_id)) as Record<string, unknown> | undefined;
       if (!record || !["staged", "published"].includes(String(record.status))) throw new Error("Linked WeKnora document is not staged");
       const document = weKnoraDocumentFromRow(record);
@@ -303,7 +337,7 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
           row.parser_version !== migration.sourceManifest.parserVersion || document.parserVersion !== row.parser_version) throw new Error("Linked document source hash or parser does not match the manifest");
       const local = this.store.db.prepare("SELECT body FROM knowledge_documents WHERE id=? AND kind='product_document'").get(String(row.local_document_id)) as { body: string } | undefined;
       if (!local || createHash("sha256").update(local.body, "utf8").digest("hex") !== manifest.bodySha256 ||
-          createHash("sha256").update(normalizeProductContent(local.body), "utf8").digest("hex") !== document.normalizedContentSha256) throw new Error("Linked document content hash does not match the source manifest");
+          createHash("sha256").update(productIndexText(this.store, String(row.local_document_id), local.body, document), "utf8").digest("hex") !== document.normalizedContentSha256) throw new Error("Linked document content hash does not match the source manifest");
       for (const key of ["projectId", "environment", "productVersion", "solution", "module", "topicId", "sourcePath", "language"] as const) {
         if (document[key] !== (manifest[key] ?? undefined)) throw new Error(`Linked document ${key} does not match the source manifest`);
       }

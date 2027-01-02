@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { KnowledgeStore } from "./store.js";
-import { normalizeProductMarkup, legacyProductMarkupForReplay } from "./weknora-markdown.js";
+import { normalizeProductMarkup, legacyProductMarkupForReplay, RENDERED_HTML2_PARSER, isRenderedProductParser } from "./weknora-markdown.js";
+import { PDF_PARSER_VERSION, productTextIssue } from "./product-text.js";
 import { markProductDocumentEngineFailure, syncProductDocumentEngineProjection } from "./product-document.js";
 import { WeKnoraError, type WeKnoraClient, type WeKnoraReadinessOptions } from "./weknora.js";
 
@@ -32,6 +33,42 @@ export class WeKnoraIngestError extends Error {
 }
 
 export function normalizeProductContent(content: string): string { return normalizeProductMarkup(content); }
+
+/** Only an approved source can skip normalisation. Modern revisions must also
+ * match the exact extracted text, including comparisons and generic types. */
+export function productIndexText(store: KnowledgeStore, id: string | undefined, body: string,
+    source: Pick<WeKnoraDocumentInput, "parserVersion" | "rawSha256" | "productVersion" | "sourcePath">): string {
+  const issue = productTextIssue(body);
+  if (issue || /\.chm$/i.test(source.sourcePath ?? "")) {
+    throw new WeKnoraIngestError("invalid_product_text", "Cannot index Product text: " + (issue ?? "unexpanded CHM"));
+  }
+  const rendered = isRenderedProductParser(source.parserVersion);
+  if (!rendered && !(id && /\.pdf$/i.test(source.sourcePath ?? ""))) return normalizeProductContent(body);
+  const revision = id && source.rawSha256 && source.productVersion ? store.db.prepare(`
+    SELECT p.source_path,p.parser_version,p.document_type,p.normalized_content_sha256,
+      json_extract(p.metadata_json,'$.pdfExtraction') AS pdf_extraction,
+      EXISTS (SELECT 1 FROM knowledge_product_revisions r WHERE r.id=p.revision_id
+        AND r.parser_version=p.parser_version AND r.normalized_content_sha256=p.normalized_content_sha256 AND r.body=d.body) AS exact_revision
+    FROM knowledge_documents d
+    JOIN knowledge_product_documents p ON p.id=d.id AND p.source_sha256=d.source_sha256 AND p.version=d.samplemanager_version
+    JOIN knowledge_product_classifications c ON c.document_id=d.id AND c.classification='product'
+    WHERE d.id=? AND d.kind='product_document' AND d.lifecycle IN ('approved','verified')
+      AND d.source_sha256=? AND d.samplemanager_version=? AND d.body=?`).get(id, source.rawSha256, source.productVersion, body) as
+      { source_path:string; parser_version:string; document_type:string; normalized_content_sha256:string; pdf_extraction:string|null; exact_revision:number } | undefined : undefined;
+  const html = revision && /\.html?$/i.test(revision.source_path) && revision.document_type !== "pdf";
+  const legacy = source.parserVersion === RENDERED_HTML2_PARSER;
+  const verified = revision && (source.sourcePath === undefined || source.sourcePath === revision.source_path) && (
+    legacy ? html && revision.parser_version === "html-2" :
+      revision.exact_revision && revision.normalized_content_sha256 === hash(body) && (
+        (html && revision.parser_version === "html-3") ||
+        (/\.pdf$/i.test(revision.source_path) && revision.parser_version === PDF_PARSER_VERSION && revision.pdf_extraction === "pdf-parse")
+      ));
+  if (!verified) throw new WeKnoraIngestError("unverified_rendered_source", legacy
+    ? "Rendered Product source does not match the approved html-2 revision"
+    : "Rendered Product source does not match the approved extracted revision");
+  return rendered ? body : normalizeProductContent(body);
+}
+
 function hash(value: string): string { return createHash("sha256").update(value, "utf8").digest("hex"); }
 function legacyCanonicalIdentity(input: WeKnoraDocumentInput, normalizedContentSha256: string): string {
   return hash(JSON.stringify({ normalizedContentSha256, productVersion: input.productVersion ?? null,
@@ -46,6 +83,7 @@ function matchesStoredIdentity(row: Record<string, unknown>, input: WeKnoraDocum
   if (row.parser_version !== input.parserVersion || (row.raw_sha256 ?? null) !== (input.rawSha256 ?? null)) return false;
   if (row.normalized_content_sha256 === normalizedContentSha256 &&
       (row.identity_hash === identityHash || row.identity_hash === legacyCanonicalIdentity(input, normalizedContentSha256))) return true;
+  if (isRenderedProductParser(input.parserVersion)) return false;
   const legacyContentHash = hash(legacyProductMarkupForReplay(input.content));
   return row.normalized_content_sha256 === legacyContentHash && row.identity_hash === legacyCanonicalIdentity(input, legacyContentHash);
 }
@@ -176,6 +214,7 @@ export class WeKnoraClientDocumentWriter implements WeKnoraDocumentWriter {
 
 export class WeKnoraIngestor {
   constructor(private readonly store: KnowledgeStore, private readonly writer: WeKnoraDocumentWriter, private readonly clock: () => Date = () => new Date()) {}
+  async modelForReuse() { return validateProvenance(await this.writer.getModelProvenance?.()); }
   async stage(input: WeKnoraDocumentInput, options?: { retry?: boolean }): Promise<StagedWeKnoraDocument> { return (await this.stageInternal(input, options)).document; }
   async stageBatch(inputs: WeKnoraDocumentInput[], options?: { retry?: boolean }): Promise<WeKnoraIngestBatchReport> {
     const items: WeKnoraIngestBatchItem[] = [];
@@ -247,7 +286,8 @@ export class WeKnoraIngestor {
     const supplied = validateProvenance(rawInput.modelProvenance);
     if (configured && supplied && JSON.stringify(configured) !== JSON.stringify(supplied)) throw new WeKnoraIngestError("model_provenance_mismatch", "Requested embedding model does not match the active binding");
     const input = { ...rawInput, idempotencyKey: key, modelProvenance: validateProvenance(configured ?? supplied) };
-    const normalizedContent = normalizeProductContent(input.content); const normalizedContentSha256 = hash(normalizedContent);
+    const normalizedContent = productIndexText(this.store, input.productDocumentId, input.content, input);
+    const normalizedContentSha256 = hash(normalizedContent);
     const identityHash = canonicalIdentity(input, normalizedContentSha256);
     const existing = this.store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE idempotency_key=?").get(key) as Record<string, unknown> | undefined;
     if (existing) {
@@ -258,7 +298,8 @@ export class WeKnoraIngestor {
     }
     // Legacy hashes omitted parserVersion. Require the same parser and raw
     // source proof; explicit parser upgrades always create a new mapping.
-    const sameContent = this.store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE identity_hash IN (?,?,?) AND parser_version=? AND raw_sha256 IS ? AND status NOT IN ('deprecated','failed') ORDER BY CASE WHEN identity_hash=? THEN 0 ELSE 1 END LIMIT 1").get(identityHash, legacyCanonicalIdentity(input, normalizedContentSha256), legacyCanonicalIdentity(input, hash(legacyProductMarkupForReplay(input.content))), input.parserVersion, input.rawSha256 ?? null, identityHash) as Record<string, unknown> | undefined;
+    const replayIdentity = isRenderedProductParser(input.parserVersion) ? null : legacyCanonicalIdentity(input, hash(legacyProductMarkupForReplay(input.content)));
+    const sameContent = this.store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE identity_hash IN (?,?,?) AND parser_version=? AND raw_sha256 IS ? AND status NOT IN ('deprecated','failed') ORDER BY CASE WHEN identity_hash=? THEN 0 ELSE 1 END LIMIT 1").get(identityHash, legacyCanonicalIdentity(input, normalizedContentSha256), replayIdentity, input.parserVersion, input.rawSha256 ?? null, identityHash) as Record<string, unknown> | undefined;
     if (sameContent && matchesStoredIdentity(sameContent, input, normalizedContentSha256, identityHash) && isVerifiedWeKnoraDocument(weKnoraDocumentFromRow(sameContent))) return { document: weKnoraDocumentFromRow(sameContent), deduplicated: true };
     if (sameContent && matchesStoredIdentity(sameContent, input, normalizedContentSha256, identityHash)) {
       if (sameContent.normalized_content_sha256 !== normalizedContentSha256) throw new WeKnoraIngestError("parser_upgrade_required", "Changed normalization requires a new parser version and operation key");

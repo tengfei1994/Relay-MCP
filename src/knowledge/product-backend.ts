@@ -230,7 +230,7 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
     const allowedDocumentIds = (store.db.prepare("SELECT id,project_id,environment FROM knowledge_documents WHERE kind='product_document' AND lifecycle IN ('approved','verified')").all() as Row[])
       .filter(row => localAllowed(store,row,input)).map(row=>String(row.id));
     const localRows = searchKnowledgeProducts(store, { ...input, sampleManagerVersion:input.sampleManagerVersion ?? input.productVersion,
-      scope: undefined, allowedDocumentIds, limit:input.query?.trim() ? Math.min(limit*3,500) : limit }).filter(result => {
+      scope: undefined, allowedDocumentIds, limit }).filter(result => {
       const row = store.db.prepare("SELECT id,project_id,environment FROM knowledge_documents WHERE id=?").get(result.id) as Row | undefined;
       return Boolean(row && localAllowed(store, row, input));
     });
@@ -252,13 +252,15 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
     const chunkId = ref.chunkId;
     if (!chunkId || !chunkIds(original[0]).includes(chunkId))
       throw new WeKnoraError("invalid_response", "Product Knowledge returned an unverified chunk reference");
-    if (!original.some(r => r.rag_alias) || (!control.client.getChunk && ref.snippet?.trim())) continue;
+    if (!original.some(r => r.rag_alias)) continue;
     const key = JSON.stringify([ref.documentId,chunkId]);
     if (passages.has(key)) continue;
     const chunk = await engine(async () => {
       if (control.client.getChunk) return control.client.getChunk(chunkId);
       const doc = await control.client.readDocument(ref.documentId,{expectedNormalizedSha256:String(original[0].normalized_content_sha256)});
-      return doc.documentId === ref.documentId && doc.parseStatus === "completed" ? doc.chunks.find(c => c.chunkId === chunkId) : undefined;
+      return doc.documentId === ref.documentId && doc.parseStatus === "completed" &&
+        createHash("sha256").update(doc.content).digest("hex") === original[0].normalized_content_sha256
+        ? doc.chunks.find(c => c.chunkId === chunkId) : undefined;
     });
     if (!chunk || chunk.chunkId !== chunkId || chunk.documentId !== ref.documentId || chunk.isEnabled === false ||
         (chunk.indexStatus && chunk.indexStatus !== "ready")) throw new WeKnoraError("invalid_response","Invalid shared Product chunk");

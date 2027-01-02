@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { KnowledgeStore } from "./store.js";
 import { localChunkRanges } from "./product-chunks.js";
 import { liveProductSources, publishedRagEditions } from "./product-rag-reuse.js";
@@ -107,6 +108,16 @@ export function editionInfo(row: EditionInfo) {
 // The remote chunk proves the match, not the position in another edition.
 // Return a real chunk from the requested original, including its own ordinal.
 type LocalChunk = { id:string;content:string;ordinal:number };
+// html-3 may render a linked code sample as a safe HTML tree, whereas
+// html-2 emits its literal text. Compare visible spans only after both
+// originals have passed the independent source and publication checks.
+function visibleSpan(text:string) {
+  return text.replace(/<\/?(?:a|span|pre|code|b|i|em|strong|div|p|tr|td|th|table|tbody|thead)(?:\s[^<>]*)?>/gi,"")
+    .replace(/<br\s*\/?>/gi," ").replace(/\[([^\]\n]+)\]\([^()\n]+\)/g,"$1")
+    .replace(/&(?:quot|lt|gt|amp|nbsp|#39);/g,s => ({"&quot;":'"',"&lt;":"<","&gt;":">","&amp;":"&","&nbsp;":" ","&#39;":"'"}[s]!))
+    .replace(/\s+/g," ").trim();
+}
+
 export function editionEvidence(store: KnowledgeStore) {
   const cache = new Map<string,{body:string;ranges:ReturnType<typeof localChunkRanges>;valid:LocalChunk[]}>();
   function load(id:string) {
@@ -127,8 +138,9 @@ export function editionEvidence(store: KnowledgeStore) {
   }
   // The two splitters have different boundaries. Locate the entire quotation
   // exactly once, then cite the local chunks it intersects in source order.
-  function locate(id:string,passage:string) {
-    const source = load(id);
+  function locate(row:Row,match:string) {
+    const passage = match.trim();
+    const source = load(engineLocalId(row));
     if (!source || !passage) return [];
     const {body,ranges,valid} = source;
     const start = body.indexOf(passage);
@@ -141,17 +153,26 @@ export function editionEvidence(store: KnowledgeStore) {
       });
       return matches.length === ranges.filter(r => r.start < end && r.end > start).length ? matches : [];
     }
-    // Different navigation can surround the same complete section.
-    const matches = valid.filter(({content}) => content.length >= 32 && passage.includes(content));
-    return matches.length === 1 && body.indexOf(matches[0].content) === body.lastIndexOf(matches[0].content) ? matches : [];
+    // A complete verified article is equivalent at document level even when
+    // its navigation differs. Never infer that from a mere search snippet.
+    if (valid.length === ranges.length && createHash("sha256").update(match).digest("hex") === row.normalized_content_sha256)
+      return valid;
+    const span = visibleSpan(passage);
+    if (span.length < 8) return [];
+    const rendered = visibleSpan(body);
+    if (rendered.indexOf(span) !== rendered.lastIndexOf(span)) return [];
+    const matches = valid.filter(({content}) => {
+      const text = visibleSpan(content);
+      return text.includes(span) || (text.length >= 32 && span.includes(text) && rendered.indexOf(text) === rendered.lastIndexOf(text));
+    });
+    return matches.length === 1 ? matches : [];
   }
   return (editions:(Row & EditionInfo)[],match:string) => {
-    const passage = match.trim();
     const found: {row:Row & EditionInfo; local?:LocalChunk}[] = [];
     for (const row of editions) {
       if (row.fallbackFor && found.some(hit => engineLocalId(hit.row) === row.fallbackFor)) continue;
       if (!row.rag_alias) { found.push({row}); continue; }
-      for (const local of locate(engineLocalId(row),passage)) found.push({row,local});
+      for (const local of locate(row,match)) found.push({row,local});
     }
     return found;
   };

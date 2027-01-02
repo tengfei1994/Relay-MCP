@@ -23,12 +23,16 @@ test("content proof tolerates template changes but protects parameters, literals
   const key = (s: string) => helpContentIdentity(s)?.key;
   assert.ok(key(help(1)));
   assert.equal(key(help(1)),key(help(19)));
+  assert.equal(key(help(1,'<pre><a href="topic42.html">Field</a> example</pre>')),
+    key(help(2,'<pre><a href="topic83.html">Field</a> example</pre>')));
   assert.equal(key(help(1).replace("Copyright 1","notice")),key(help(19)));
   for (const [a,b] of [
     ["21.1","21.3"],["yes","no"],["<pre>if (a)  b()</pre>","<pre>if (a) b()</pre>"],
     ["<code>SELECT<br>1</code>","<code>SELECT1</code>"],
     ["<code>git</code> <code>status</code>","<code>git</code><code>status</code>"],
     ["Run <code>git</code> status","Run<code>git</code>status"],
+    ["<pre>read topic42.html</pre>","<pre>read topic83.html</pre>"],
+    ['<pre><a href="topic1.html#a">F</a></pre>','<pre><a href="topic1.html#b">F</a></pre>'],
     ["<pre><div>one</div><div>two</div></pre>","<pre><div>onetwo</div></pre>"],
     ['Timeout: <input readonly value="30">','Timeout: <input readonly value="60">'],
     ['Allow <input type="checkbox" checked>','Allow <input type="checkbox">'],
@@ -36,6 +40,7 @@ test("content proof tolerates template changes but protects parameters, literals
     ["one parameter","one parameter (required)"],['<img src="a.png">','<img src="b.png">'],
     ['<a href="https://a">help</a>','<a href="https://b">help</a>'],
     ["<table><tr><td>A</td><td>B</td></tr></table>","<table><tr><td>AB</td></tr></table>"],
+    ["<ol><li>Open</li><li>Save</li></ol>","<ol reversed><li>Open</li><li>Save</li></ol>"],
   ]) assert.notEqual(key(help(1,a)),key(help(2,b)));
   assert.notEqual(key(help(1)),key(help(1).replace("Forms","Batch")));
   assert.equal(key(help(1).replace("i-body-content","other")),undefined);
@@ -124,6 +129,16 @@ test("a version comparison keeps both originals and a changed parameter never co
   assert.deepEqual(await ids("比较 21.1 和 21.3 Calibration"),new Set([a,b,c]));
   const list = await searchProductBackend(store,{userId:1});
   assert.equal(list.length,3);
+});
+
+test("local search fills its limit after grouping all matching editions",async t => {
+  const {store,ingest} = fixture(t);
+  for (let i=1;i<=8;i++) ingest("21."+i,help(i));
+  const other = ingest("22.1",help(12,"Calibration " + "different ".repeat(50)));
+  const rows = await searchProductBackend(store,{userId:1,query:"Calibration",limit:2});
+  assert.equal(rows.length,2);
+  assert.ok(rows.some(r => r.id===other));
+  assert.deepEqual(rows.find(r=>r.id!==other)?.availableVersions,["21.8","21.7","21.6","21.5","21.4","21.3","21.2","21.1"]);
 });
 
 test("async alias search rechecks publication and does not disclose a newly restricted edition",async t => {
@@ -242,6 +257,25 @@ test("a local citation remains readable when a direct index becomes available",a
   for (const hit of [shared,direct]) {
     assert.equal((await readPublicProduct(store,{documentId:alias,chunkId:String(hit.chunkId)},control as never)).body,hit.snippet);
   }
+});
+
+test("an alias without getChunk validates the complete owner even when a snippet is present",async t => {
+  const {store,controller,ingest,stage,control,writes} = fixture(t);
+  const owner=ingest("21.3",help(3)),alias=ingest("21.1",help(1));
+  controller.publish((await stage([owner],"owner")).id,1);
+  controller.publish((await stage([alias],"alias")).id,1);
+  let enabled = true;
+  const legacy = {knowledgeBaseId:"kb",client:{
+    search:control.client.search,
+    async readDocument() {
+      return {documentId:"remote1",parseStatus:"completed",content:writes[0],
+        chunks:[{chunkId:"c1",documentId:"remote1",content:writes[0],isEnabled:enabled,seq:0}]};
+    },
+  }};
+  const run=()=>searchProductBackend(store,{query:"Calibration",userId:1,productVersion:"21.1"},legacy as never);
+  assert.equal((await run())[0].id,alias);
+  enabled=false;
+  await assert.rejects(run(),/Invalid shared Product chunk/);
 });
 
 test("a unique remote passage spans two real chunks, survives missing snippets and supersedes provisional owner hits",async t => {

@@ -8,6 +8,18 @@ const hasClass = (node: Tree.Element, name: string) => attr(node,"class").split(
 const text = (node: Tree.Node): string => "value" in node ? node.value : "childNodes" in node ? node.childNodes.map(text).join("") : "";
 const structure = new Set(["tr","th","td","ol","ul","li","dt","dd","sup","sub","del","s","br","h1","h2","h3","h4","h5","h6"]);
 const controls = new Set(["input","select","textarea","button","option","optgroup","output","progress","meter","object","embed","svg","math","audio","video","iframe"]);
+function helpLink(node:Tree.Element, href:string) {
+  return compact(text(node)) ? href.replace(/^(?:\.\/)?topic\d+\.html?(?=#|$)/i,"<topic>") : href;
+}
+// The parsed DOM is private to this calculation. Preserve all markup in a
+// code sample except for the same generated link numbers ignored in prose.
+function normalizeExampleLinks(node:Tree.Element) {
+  if (node.tagName === "a") {
+    const link = node.attrs.find(a => a.name === "href");
+    if (link) link.value = helpLink(node,link.value);
+  }
+  for (const child of node.childNodes) if ("tagName" in child) normalizeExampleLinks(child);
+}
 
 /** Compare known Innovasys and MadCap exports at the source, before html-2 and
  * html-3 produce different Markdown. Never guess identity from topicNNN.html.
@@ -67,6 +79,7 @@ export function helpContentIdentity(html: string, sourcePath = "") {
       const literal = text(node);
       // Text alone erases <br>, block boundaries and nested markup in examples.
       const nested = node.childNodes.some(child => "tagName" in child);
+      if (nested) normalizeExampleLinks(node);
       tokens.push(nested ? [tag, literal, serialize(node)] : [tag, literal]);
       hasText ||= !!literal.trim();
       return;
@@ -85,7 +98,7 @@ export function helpContentIdentity(html: string, sourcePath = "") {
       // and fragment; other destinations, including external URLs, are evidence.
       if (href) {
         flush(true);
-        tokens.push(["link",compact(text(node)) ? href.replace(/^(?:\.\/)?topic\d+\.html?(?=#|$)/i,"<topic>") : href]);
+        tokens.push(["link",helpLink(node,href)]);
       }
     }
     const block = ["div","p","section","article"].includes(tag);
@@ -93,7 +106,8 @@ export function helpContentIdentity(html: string, sourcePath = "") {
     if (block) pending += " ";
     if (structure.has(tag)) {
       flush(inline);
-      tokens.push([tag,attr(node,"start"),attr(node,"rowspan"),attr(node,"colspan"),attr(node,"value")]);
+      tokens.push([tag,attr(node,"start"),attr(node,"rowspan"),attr(node,"colspan"),attr(node,"value"),
+        attr(node,"type"),node.attrs.some(a=>a.name==="reversed"),attr(node,"scope"),attr(node,"headers")]);
     }
     node.childNodes.forEach(visit);
     if (structure.has(tag) || (tag === "a" && attr(node,"href"))) { flush(inline); tokens.push(["end",tag]); }

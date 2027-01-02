@@ -8,6 +8,7 @@ import { diffLines } from "diff";
 import type { KnowledgeStore } from "./store.js";
 import { parseHelpHtml, parsePdfBytes, type ParsedHelpHtml } from "./parsers.js";
 import { productContentKey } from "./product-content-identity.js";
+import { distinctProductEditions } from "./product-rag-search.js";
 import { cleanChmText, PDF_PARSER_VERSION, productTextIssue } from "./product-text.js";
 import { isOutlineScript, outlineBookKey, outlineSourcePath, outlineWriter, parseHelpOutlines, type SourceOutline } from "./wiki-source-outline.js";
 import { resolveChmExtractor, chmExtractionArguments } from "./chm-extractor.js";
@@ -787,6 +788,7 @@ function importPreparedProducts(store: KnowledgeStore, options: ProductDocumentI
 export interface ProductDocumentSearchScope { projectId?: string; environment?: string; }
 export interface ProductDocumentSearchRequest { query?: string; sampleManagerVersion?: string; product?: string; solution?: string; module?: string; documentType?: string; language?: string; authority?: string; limit?: number; includeDeprecated?: boolean; scope?: ProductDocumentSearchScope; allowedDocumentIds?:string[]; }
 export function searchKnowledgeProducts(store: KnowledgeStore, request: ProductDocumentSearchRequest): Array<Record<string, unknown>> {
+  if (request.query?.trim() && !store.db.inTransaction) return store.db.transaction(() => searchKnowledgeProducts(store,request))();
   const conditions = ["d.kind='product_document'"]; const params: Record<string, unknown> = {};
   if (request.allowedDocumentIds) {
     conditions.push("d.id IN (SELECT value FROM json_each(@allowedDocumentIds))");
@@ -804,34 +806,41 @@ export function searchKnowledgeProducts(store: KnowledgeStore, request: ProductD
   for (const [column, key] of filters) { const value = request[key as keyof ProductDocumentSearchRequest]; if (value) { conditions.push(`${column}=@${key}`); params[key] = value; } }
   conditions.push(request.includeDeprecated ? "d.lifecycle IN ('approved','verified','deprecated')" : "d.lifecycle IN ('approved','verified')");
   const limit = Math.max(1, Math.min(500, Math.trunc(request.limit ?? 50)));
-  const matchCap = Math.min(20_000, Math.max(1_000, limit * 32));
   let rows: Array<Record<string, unknown>> = [];
   if (request.query?.trim()) {
     const tokens = request.query.trim().split(/\s+/).filter(Boolean).slice(0, 24).map((value) => `"${value.replaceAll('"', '""')}"`);
     params.match = tokens.join(" OR ");
+    // Group lightweight authorized matches before limiting. Hydrate sections
+    // and produce snippets only for the winning row of each returned source.
+    type Candidate = {id:string;match_rowid?:number;rank:number};
+    let candidates:Candidate[];
     try {
-      // FTS5 auxiliary functions must run on the matching FTS cursor, before
-      // aggregation/windowing. Materialize each scored chunk, then choose the
-      // best chunk per document so its score and snippet stay paired.
-      rows = store.db.prepare(`WITH scored AS MATERIALIZED (
-        SELECT d.id,knowledge_fts.rowid AS match_rowid,
-          snippet(knowledge_fts,2,'<mark>','</mark>','…',36) AS snippet,bm25(knowledge_fts) AS rank
+      candidates = store.db.prepare(`WITH scored AS MATERIALIZED (
+        SELECT d.id,knowledge_fts.rowid AS match_rowid,bm25(knowledge_fts) AS rank
         FROM knowledge_fts JOIN knowledge_documents d ON d.id=knowledge_fts.document_id
         JOIN knowledge_product_documents p ON p.id=d.id
         WHERE knowledge_fts MATCH @match AND ${conditions.join(" AND ")}
-        ORDER BY rank,match_rowid LIMIT ${matchCap}
       ), best AS (
         SELECT *,ROW_NUMBER() OVER (PARTITION BY id ORDER BY rank,match_rowid) AS chunk_rank FROM scored
       )
-      SELECT d.id,d.title,d.lifecycle,d.samplemanager_version,d.solution,d.module,d.project_name_snapshot,d.source_locator,d.source_commit,d.source_sha256,d.created_at,d.updated_at,p.document_family_id,p.document_type,p.language,p.authority,p.source_path,p.version,p.sections_json,p.metadata_json,p.diff_review_status,best.snippet,best.rank
-      FROM best JOIN knowledge_documents d ON d.id=best.id JOIN knowledge_product_documents p ON p.id=d.id
-      WHERE best.chunk_rank=1 ORDER BY best.rank,d.id LIMIT ${limit}`).all(params) as Array<Record<string, unknown>>;
+      SELECT id,match_rowid,rank FROM best WHERE chunk_rank=1 ORDER BY rank,id`).all(params) as Candidate[];
     } catch {
       const likeTerms = request.query.trim().split(/\s+/).filter(Boolean).slice(0, 8);
       const like = likeTerms.map((_, index) => `(lower(d.title) LIKE @like${index} OR lower(d.body) LIKE @like${index})`).join(" OR ");
       likeTerms.forEach((term, index) => { params[`like${index}`] = `%${term.toLowerCase()}%`; });
-      rows = like ? store.db.prepare(`SELECT d.id,d.title,d.lifecycle,d.samplemanager_version,d.solution,d.module,d.project_name_snapshot,d.source_locator,d.source_commit,d.source_sha256,d.created_at,d.updated_at,p.document_family_id,p.document_type,p.language,p.authority,p.source_path,p.version,p.sections_json,p.metadata_json,p.diff_review_status,d.body AS snippet,0 AS rank FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id WHERE (${like}) AND ${conditions.join(" AND ")} ORDER BY d.updated_at DESC LIMIT ${limit}`).all(params) as Array<Record<string, unknown>> : [];
+      candidates = like ? store.db.prepare(`SELECT d.id,0 AS rank FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id
+        WHERE (${like}) AND ${conditions.join(" AND ")} ORDER BY d.updated_at DESC,d.id`).all(params) as Candidate[] : [];
     }
+    const selected = distinctProductEditions(store,candidates,c => c.id,request.query).slice(0,limit);
+    const details = store.db.prepare(`SELECT d.id,d.title,d.lifecycle,d.samplemanager_version,d.solution,d.module,d.project_name_snapshot,
+      d.source_locator,d.source_commit,d.source_sha256,d.created_at,d.updated_at,p.document_family_id,p.document_type,p.language,
+      p.authority,p.source_path,p.version,p.sections_json,p.metadata_json,p.diff_review_status,
+      CASE WHEN @rowid IS NULL THEN d.body ELSE (SELECT snippet(knowledge_fts,2,'<mark>','</mark>','…',36)
+        FROM knowledge_fts WHERE knowledge_fts MATCH @match AND knowledge_fts.rowid=CAST(@rowid AS INTEGER) AND document_id=d.id) END AS snippet
+      FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id WHERE d.id=@id`);
+    rows = selected.map(({match_rowid,...candidate}) => ({
+      ...candidate,...details.get({id:candidate.id,rowid:match_rowid ?? null,match:params.match}) as Record<string,unknown>
+    }));
   } else rows = store.db.prepare(`SELECT d.id,d.title,d.lifecycle,d.samplemanager_version,d.solution,d.module,d.project_name_snapshot,d.source_locator,d.source_commit,d.source_sha256,d.created_at,d.updated_at,p.document_family_id,p.document_type,p.language,p.authority,p.source_path,p.version,p.sections_json,p.metadata_json,p.diff_review_status FROM knowledge_documents d JOIN knowledge_product_documents p ON p.id=d.id WHERE ${conditions.join(" AND ")} ORDER BY d.updated_at DESC LIMIT ${limit}`).all(params) as Array<Record<string, unknown>>;
   return rows.map((row) => {
     const unified = loadProductDocumentDomainObject(store, String(row.id));

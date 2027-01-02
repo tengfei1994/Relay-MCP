@@ -15,7 +15,7 @@ import { backfillProductContent, importKnowledgeProducts, invalidateEngineProduc
 import { legacyHtmlBody } from "../src/knowledge/product-image-html2.js";
 import { RENDERED_HTML2_PARSER, RENDERED_PRODUCT_PARSER } from "../src/knowledge/weknora-markdown.js";
 import { searchPublicProductChunks, readPublicProduct } from "../src/knowledge/product-search-v2.js";
-import { getProductBackend, searchProductBackend, productCatalogVisibility } from "../src/knowledge/product-backend.js";
+import { diffProductBackend, getProductBackend, searchProductBackend, productCatalogVisibility } from "../src/knowledge/product-backend.js";
 
 const help = (n: number, body = "Set the Calibration limit to 21.1.") =>
   '<html><head><title>Calibration</title></head><body><div class="i-breadcrumbs-container">Forms &gt; Settings</div>' +
@@ -802,4 +802,19 @@ test("whole hits compare the alias's indexed Markdown while reading the untouche
   const [ref]=(await searchPublicProductChunks(store,{query:"adjust threshold",productVersion:"21.2"},control as never)).references;
   assert.equal(ref.documentId,alias);
   assert.match(String(ref.snippet),/internal comment/);
+  const readDocument=async()=>({documentId:"remote1",parseStatus:"completed",content:writes[0],
+    chunks:[{chunkId:"c1",documentId:"remote1",content:writes[0],isEnabled:true,seq:0}]});
+  const diff=await diffProductBackend(store,{userId:1,leftId:owner,rightId:alias},{...control,client:{...control.client,readDocument}} as never);
+  assert.equal(diff.changes[0].status,"unchanged");
+});
+
+test("overlapping retries of an identical proof produce one shared checkpoint and audit",async t=>{
+  const {store,controller,ingest,stage,writes}=fixture(t);
+  const a=ingest("21.1",help(1)),b=ingest("21.2",help(2));
+  controller.publish((await stage([a],"first")).id,1);
+  const [one,two]=await Promise.all([stage([b],"overlap"),stage([b],"overlap")]);
+  assert.equal(one.id,two.id);
+  assert.equal(writes.length,1);
+  assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_audit WHERE action='knowledge.migration.reuse_document' AND entity_id=?").pluck().get(one.id),1);
+  controller.publish(one.id,1);
 });

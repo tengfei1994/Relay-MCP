@@ -123,6 +123,8 @@ test('a native PDF with a historical HTML label upgrades its proof without rewri
     assert.throws(() => productIndexText(store,id,before.body,source), /approved extracted/);
     const generic = { ...source, parserVersion:'generic', sourcePath:undefined };
     assert.throws(() => productIndexText(store,id,before.body,generic), /approved extracted/);
+    assert.match(productIndexText(store,id,before.body,generic,true),/Already extracted/);
+    assert.throws(() => productIndexText(store,id,before.body,source,true), /approved extracted/);
     const fixed = await importKnowledgeProductsAsync(store, { ...options, idempotencyKey: 'label-fix' });
     assert.equal(fixed.updated,1);
     assert.deepEqual(fixed.documents,[id]);

@@ -213,11 +213,28 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
       if (!shared && options.reuseOnly) throw new Error("No verified shared index for " + document.localDocumentId);
       if (shared) {
         this.store.db.transaction(() => {
+          const proof=[migrationId,document.localDocumentId,shared.ownerId,shared.engineId,shared.contentKey,
+            shared.model,shared.indexSha,shared.externalId,document.topicId ?? null,shared.ownerMigrationId];
+          // An overlapping retry may have committed the same proof while
+          // model configuration was being checked. Never overwrite a winner.
+          const current=this.store.db.prepare(`SELECT status FROM knowledge_migration_documents
+            WHERE migration_id=? AND local_document_id=?`).pluck().get(migrationId,document.localDocumentId);
+          if (current && current!=="failed") {
+            const same=this.store.db.prepare(`SELECT 1 FROM knowledge_product_rag_reuse r
+              JOIN knowledge_migration_documents md USING(migration_id,local_document_id)
+              WHERE migration_id=? AND local_document_id=? AND r.owner_local_id=? AND r.owner_engine_id=?
+                AND r.content_key=? AND r.model_json=? AND r.index_sha256=? AND r.external_id=?
+                AND r.topic_id IS ? AND r.owner_migration_id=? AND md.content_sha256=? AND md.parser_version=?
+                AND md.status='staged' AND md.document_id IS NULL AND md.external_document_id IS NULL`)
+              .get(...proof,document.bodySha256,parserVersion);
+            if (same) return;
+            throw new Error("Concurrent Product migration checkpoint changed");
+          }
           upsertMapping.run(migrationId,document.localDocumentId,null,documentKey,null,"staged",null,null,document.bodySha256,parserVersion,now(),now());
-          reuse.run(migrationId,document.localDocumentId,shared.ownerId,shared.engineId,shared.contentKey,shared.model,shared.indexSha,shared.externalId,document.topicId ?? null,shared.ownerMigrationId);
+          reuse.run(...proof);
           this.store.audit({ actorId: input.actorId, action: "knowledge.migration.reuse_document", entityType: "migration", entityId: migrationId,
             details: { localDocumentId: document.localDocumentId, ownerLocalId: shared.ownerId, ownerMigrationId: shared.ownerMigrationId, externalDocumentId: shared.externalId } });
-        })();
+        }).immediate();
         mapped.set(document.localDocumentId, { status: "staged" });
         retryPending.delete(document.localDocumentId);
         attempted++;
@@ -356,7 +373,8 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
           row.parser_version !== migration.sourceManifest.parserVersion || document.parserVersion !== row.parser_version) throw new Error("Linked document source hash or parser does not match the manifest");
       const local = this.store.db.prepare("SELECT body FROM knowledge_documents WHERE id=? AND kind='product_document'").get(String(row.local_document_id)) as { body: string } | undefined;
       if (!local || createHash("sha256").update(local.body, "utf8").digest("hex") !== manifest.bodySha256 ||
-          createHash("sha256").update(productIndexText(this.store, String(row.local_document_id), local.body, document), "utf8").digest("hex") !== document.normalizedContentSha256) throw new Error("Linked document content hash does not match the source manifest");
+          createHash("sha256").update(productIndexText(this.store, String(row.local_document_id), local.body, document,
+            migration.status==="published" && row.status==="published" && document.status==="published"), "utf8").digest("hex") !== document.normalizedContentSha256) throw new Error("Linked document content hash does not match the source manifest");
       for (const key of ["projectId", "environment", "productVersion", "solution", "module", "topicId", "sourcePath", "language"] as const) {
         if (document[key] !== (manifest[key] ?? undefined)) throw new Error(`Linked document ${key} does not match the source manifest`);
       }

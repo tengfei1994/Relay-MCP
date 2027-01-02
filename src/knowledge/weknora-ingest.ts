@@ -38,7 +38,8 @@ export function normalizeProductContent(content: string): string { return normal
 /** Only an approved source can skip normalisation. Modern revisions must also
  * match the exact extracted text, including comparisons and generic types. */
 export function productIndexText(store: KnowledgeStore, id: string | undefined, body: string,
-    source: Pick<WeKnoraDocumentInput, "parserVersion" | "rawSha256" | "productVersion" | "sourcePath">): string {
+    source: Pick<WeKnoraDocumentInput, "parserVersion" | "rawSha256" | "productVersion" | "sourcePath">,
+    replayPublishedPdf = false): string {
   const issue = productTextIssue(body);
   if (issue || /\.chm$/i.test(source.sourcePath ?? "")) {
     throw new WeKnoraIngestError("invalid_product_text", "Cannot index Product text: " + (issue ?? "unexpanded CHM"));
@@ -69,7 +70,9 @@ export function productIndexText(store: KnowledgeStore, id: string | undefined, 
     legacy ? html && revision.parser_version === "html-2" :
       revision.exact_revision && revision.normalized_content_sha256 === hash(body) && (
         (html && revision.parser_version === "html-3") ||
-        (/\.pdf$/i.test(revision.source_path) && revision.parser_version === PDF_PARSER_VERSION && revision.pdf_extraction === "pdf-parse")
+        (/\.pdf$/i.test(revision.source_path) && revision.pdf_extraction === "pdf-parse" &&
+          (revision.parser_version === PDF_PARSER_VERSION ||
+            (replayPublishedPdf && !rendered && /^html-[23]$/.test(revision.parser_version))))
       ));
   if (!verified) throw new WeKnoraIngestError("unverified_rendered_source", legacy
     ? "Rendered Product source does not match the approved html-2 revision"

@@ -10,7 +10,7 @@ import { loadProductDocumentDomainObject, productDocumentEngineView, productDocu
 
 import { routeProductSearchIntent } from "./search-intent.js";
 import { comparePublications, distinctProductEditions, editionEvidence, editionInfo, engineCandidates, engineLocalId, withPublishedEditions } from "./product-rag-search.js";
-import { publishedRagEditions, readyIndex } from "./product-rag-reuse.js";
+import { liveProductSources, publishedRagEditions, readyIndex } from "./product-rag-reuse.js";
 import { compareDocumentImages, type ImageChange } from "./product-image-diff.js";
 import { queryAndAugmentProductCandidates, type ProductGraphCandidate } from "./product-graph-augment.js";
 export interface ProductBackendControlPlane {
@@ -451,7 +451,18 @@ export async function diffProductBackend(store:KnowledgeStore,input:ProductBacke
     const imageChanges = input.projectId ? undefined : await compareDocumentImages(store, input.leftId, input.rightId);
     return { ...diffKnowledgeProducts(store,input.leftId,input.rightId), ...(imageChanges && { imageChanges }) };
   }
-  const a=String(left.body??""),b=String(right.body??"");
+  // A shared read already returns its original. Compare the corresponding
+  // authorized local sources, retaining comments and parser-specific syntax.
+  function comparisonBody(row:Row) {
+    if (!left.sharedIndex && !right.sharedIndex) return String(row.body??"");
+    const source=store.db.prepare(`SELECT d.body FROM ${liveProductSources} s
+      JOIN knowledge_documents d ON d.id=s.document_id
+      WHERE s.document_id=? AND s.source_sha256=? AND s.version=? AND s.document_family_id=?`)
+      .pluck().get(row.id,row.sourceSha256,row.version,row.documentFamilyId);
+    if (typeof source!=="string") throw new Error("Original Product edition is unavailable for comparison");
+    return source;
+  }
+  const a=comparisonBody(left),b=comparisonBody(right);
   return {leftId:input.leftId,rightId:input.rightId,leftVersion:text(left.version),rightVersion:text(right.version),leftSourceSha256:text(left.sourceSha256),rightSourceSha256:text(right.sourceSha256),reviewStatus:String(right.diffReviewStatus??"not_reviewed"),
     changes:[{key:"body",path:text(right.sourcePath),status:a===b?"unchanged":"modified",left:{text:a,citations:left.citations},right:{text:b,citations:right.citations},textDiff:diffLines(a,b).map(part=>({value:part.value,...(part.added?{added:true}:{}),...(part.removed?{removed:true}:{})}))}]};
 }

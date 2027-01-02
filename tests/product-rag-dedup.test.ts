@@ -290,11 +290,13 @@ test("ranking an identical whole document is independent of available result slo
   const semantic=await find(1,"adjust threshold");
   assert.equal(semantic.documentId,alias);
   assert.equal(semantic.chunkId,undefined);
-  assert.equal((await readPublicProduct(store,{documentId:alias},control as never)).body,semantic.snippet);
-  assert.match(String(semantic.snippet),/Final calibration procedure/);
+  const full=String((await readPublicProduct(store,{documentId:alias},control as never)).body);
+  assert.equal(semantic.snippet,full.slice(0,2000));
+  assert.match(full,/Final calibration procedure/);
   const [row]=await searchProductBackend(store,{userId:1,productVersion:"21.1",query:"adjust threshold"},control as never);
   assert.equal(row.id,alias);
   assert.equal(row.chunkId,undefined);
+  assert.equal(row.snippet,semantic.snippet);
 });
 
 test("a common word cannot ground a different rendering's missing procedure",async t => {
@@ -450,7 +452,7 @@ test("a unique remote passage spans two real chunks, survives missing snippets a
   const span = chunks[0].content.slice(-100) + chunks[1].content.slice(0,100);
   store.db.prepare("UPDATE knowledge_weknora_documents SET external_chunk_ids_json=?").run(JSON.stringify(["c1","c2"]));
   control.client.getChunk = async chunkId => ({documentId:"remote1",chunkId,content:chunkId==="c2" ? span : "Absent navigation",isEnabled:true,indexStatus:"ready"});
-  control.client.search = async () => ({retrievalRunId:"run",references:["c1","c2"].map(chunkId =>
+  control.client.search = async input => ({retrievalRunId:"run",references:((input as {distinctDocuments?:boolean}).distinctDocuments?["c1"]:["c1","c2"]).map(chunkId =>
     ({provider:"weknora" as const,documentId:"remote1",chunkId,snippet:"",retrievalRunId:"run"}))});
   const input = {query:"Calibration"};
   const hits = (await searchPublicProductChunks(store,input,control as never)).references;
@@ -685,5 +687,23 @@ test("a published mapping wins over a staged duplicate and tied article hits do 
   const [hit]=(await searchPublicProductChunks(store,{query:"Calibration limit",productVersion:"21.2"},control as never)).references;
   assert.equal(hit.documentId,b);
   assert.equal(hit.chunkId,undefined);
-  assert.equal(hit.snippet,(await readPublicProduct(store,{documentId:b},control as never)).body);
+  assert.equal(hit.snippet,String((await readPublicProduct(store,{documentId:b},control as never)).body).slice(0,2000));
+});
+
+test("a fallback after independent reindex uses only the current owner publication",async t=>{
+  const {store,controller,ingest,stage,control,model}=fixture(t);
+  const a=ingest("21.1",help(1)),b=ingest("21.3",help(2));
+  controller.publish((await stage([a],"first")).id,1);
+  controller.publish((await stage([b],"other")).id,1);
+  model.indexVersion++;
+  controller.publish((await stage([a],"replacement")).id,1);
+  const get=control.client.getChunk;
+  control.client.getChunk=async id=>({...await get(id),content:id==="c1"?"Missing menu":"Calibration limit"});
+  const input={query:"Calibration",limit:1};
+  const [ref]=(await searchPublicProductChunks(store,input,control as never)).references;
+  assert.deepEqual([ref.documentId,ref.chunkId],[a,"c2"]);
+  const [row]=await searchProductBackend(store,{...input,userId:1},control as never);
+  assert.deepEqual([row.id,row.chunkId],[a,"c2"]);
+  control.client.getChunk=get;
+  assert.deepEqual((await searchProductBackend(store,{...input,userId:1},control as never)).map(row=>row.id),[b]);
 });

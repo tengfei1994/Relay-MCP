@@ -98,7 +98,7 @@ export function withPublishedEditions(store: KnowledgeStore, kb: string, rows: R
     present.add(String(a.document_id));
     // publishedRagEditions has already compared generation and publication
     // time against verified direct mappings. Replace historical global indexes.
-    current.set(JSON.stringify([String(a.document_id),null,null]),{ ...owner, local_document_id:a.document_id, rag_alias:true, rag_owner:owner, product_version:a.version,
+    current.set(JSON.stringify([String(a.document_id),null,null]),{ ...owner, local_document_id:a.document_id, rag_alias:true, rag_owner_id:a.owner_id, product_version:a.version,
       title:a.title, raw_sha256:a.source_sha256, source_path:a.source_path, source_locator:a.source_locator,
       topic_id:a.topic_id, legacy:{ localDocumentId:a.document_id, project_name_snapshot:a.product, source_commit:a.source_commit,
         document_type:a.document_type, document_family_id:a.document_family_id, authority:a.authority, diff_review_status:a.diff_review_status } });
@@ -121,19 +121,25 @@ export function engineLocalId(row: Row) {
 }
 export function engineCandidates(store: KnowledgeStore, rows: Row[], query: string, visual = false) {
   const result = new Map<string,(Row & EditionInfo)[]>();
-  const owners = new Map(rows.filter(row => !row.rag_alias).map(row => [row.id,row]));
+  const owners = new Map(rows.filter(row => !row.rag_alias && row.project_id==null && row.environment==null)
+    .map(row => [engineLocalId(row),row]));
   for (const row of distinctProductEditions(store,rows,engineLocalId,query,visual)) {
     const id = String(row.external_document_id);
     const group = result.get(id) ?? [];
     group.push(row);
+    result.set(id,group);
     // Only an owner already in the same authorized, version-filtered group
     // can supply a citation when its preferred alias cannot prove the span.
-    const owner = row.rag_alias ? owners.get(row.id) ?? row.rag_owner as Row | undefined : undefined;
+    const owner = row.rag_alias ? owners.get(String(row.rag_owner_id)) : undefined;
     if (owner && row.versionSources?.some(s => s.documentId === engineLocalId(owner) &&
         s.version === owner.product_version && s.sourceSha256 === owner.raw_sha256)) {
-      group.push({...owner,...editionInfo(row),fallbackFor:engineLocalId(row)});
+      // The owner may have been republished. Only its current, authorized
+      // physical ID can supply fallback evidence, including across generations.
+      const physicalId = String(owner.external_document_id);
+      const fallback = result.get(physicalId) ?? [];
+      fallback.push({...owner,...editionInfo(row),fallbackFor:engineLocalId(row)});
+      result.set(physicalId,fallback);
     }
-    result.set(id,group);
   }
   return result;
 }
@@ -219,10 +225,10 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
         }
         return {chunk,score};
       }).filter(hit=>hit.score>=0).sort((a,b)=>b.score-a.score);
-      // Semantic article hits can lack any lexical anchor. A document-only
-      // citation reads back the same body without inventing a chunk ordinal.
+      // A document-only hit carries a bounded preview. The full original is
+      // available through a read without a chunk ID.
       if (kind!=="partial" && ranked.length>1 && ranked[0].score===ranked[1].score)
-        return [{id:undefined,content:body,ordinal:undefined}];
+        return [{id:undefined,content:body.slice(0,2000),ordinal:undefined}];
       return (kind==="partial" ? ranked : ranked.slice(0,1)).map(hit=>hit.chunk);
     }
     function intersect(start:number,end:number) {

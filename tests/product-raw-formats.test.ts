@@ -125,6 +125,16 @@ test('a native PDF with a historical HTML label upgrades its proof without rewri
     assert.throws(() => productIndexText(store,id,before.body,generic), /approved extracted/);
     assert.match(productIndexText(store,id,before.body,generic,true),/Already extracted/);
     assert.throws(() => productIndexText(store,id,before.body,source,true), /approved extracted/);
+    const replay = store.db.transaction(() => {
+      store.db.prepare("UPDATE knowledge_product_documents SET normalized_content_sha256=? WHERE id=?").run('f'.repeat(64),id);
+      assert.match(productIndexText(store,id,before.body,generic,true),/Already extracted/);
+      assert.throws(() => productIndexText(store,id,before.body,generic), /approved extracted/);
+      assert.throws(() => productIndexText(store,id,before.body,source,true), /approved extracted/);
+      store.db.prepare("UPDATE knowledge_product_documents SET metadata_json=json_remove(metadata_json,'$.normalizedContentSha256') WHERE id=?").run(id);
+      assert.throws(() => productIndexText(store,id,before.body,generic,true), /approved extracted/);
+      throw new Error('restore fixture');
+    });
+    assert.throws(replay,/restore fixture/);
     const fixed = await importKnowledgeProductsAsync(store, { ...options, idempotencyKey: 'label-fix' });
     assert.equal(fixed.updated,1);
     assert.deepEqual(fixed.documents,[id]);

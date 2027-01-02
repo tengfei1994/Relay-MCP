@@ -55,24 +55,29 @@ export function productIndexText(store: KnowledgeStore, id: string | undefined, 
   const revision = id && source.rawSha256 && source.productVersion ? store.db.prepare(`
     SELECT p.source_path,p.parser_version,p.document_type,p.normalized_content_sha256,
       json_extract(p.metadata_json,'$.pdfExtraction') AS pdf_extraction,
-      EXISTS (SELECT 1 FROM knowledge_product_revisions r WHERE r.id=p.revision_id
-        AND r.parser_version=p.parser_version AND r.normalized_content_sha256=p.normalized_content_sha256 AND r.body=d.body) AS exact_revision
+      json_extract(p.metadata_json,'$.normalizedContentSha256') AS metadata_sha,
+      (SELECT r.normalized_content_sha256 FROM knowledge_product_revisions r WHERE r.id=p.revision_id
+        AND r.parser_version=p.parser_version AND r.body=d.body) AS revision_sha
     FROM knowledge_documents d
     JOIN knowledge_product_documents p ON p.id=d.id AND p.source_sha256=d.source_sha256 AND p.version=d.samplemanager_version
     JOIN knowledge_product_classifications c ON c.document_id=d.id AND
       (c.classification='product' OR (c.classification='project' AND ?=0))
     WHERE d.id=? AND d.kind='product_document' AND d.lifecycle IN ('approved','verified')
       AND d.source_sha256=? AND d.samplemanager_version=? AND d.body=?`).get(Number(rendered), id, source.rawSha256, source.productVersion, body) as
-      { source_path:string; parser_version:string; document_type:string; normalized_content_sha256:string; pdf_extraction:string|null; exact_revision:number } | undefined : undefined;
+      { source_path:string; parser_version:string; document_type:string; normalized_content_sha256:string; pdf_extraction:string|null;
+        metadata_sha:string|null; revision_sha:string|null } | undefined : undefined;
   const html = revision && /\.html?$/i.test(revision.source_path) && revision.document_type !== "pdf";
   const legacy = source.parserVersion === RENDERED_HTML2_PARSER;
+  // Legacy asynchronous PDF repairs updated the revision and metadata but could leave the fallback digest in the column.
+  const historicalPdf = replayPublishedPdf && !rendered && revision?.pdf_extraction === "pdf-parse" &&
+    /\.pdf$/i.test(revision.source_path) && /^html-[23]$/.test(revision.parser_version);
   const verified = revision && (source.sourcePath === undefined || source.sourcePath === revision.source_path) && (
     legacy ? html && revision.parser_version === "html-2" :
-      revision.exact_revision && revision.normalized_content_sha256 === hash(body) && (
+      revision.revision_sha === hash(body) &&
+      (revision.normalized_content_sha256 === revision.revision_sha || (historicalPdf && revision.metadata_sha === revision.revision_sha)) && (
         (html && revision.parser_version === "html-3") ||
         (/\.pdf$/i.test(revision.source_path) && revision.pdf_extraction === "pdf-parse" &&
-          (revision.parser_version === PDF_PARSER_VERSION ||
-            (replayPublishedPdf && !rendered && /^html-[23]$/.test(revision.parser_version))))
+          (revision.parser_version === PDF_PARSER_VERSION || historicalPdf))
       ));
   if (!verified) throw new WeKnoraIngestError("unverified_rendered_source", legacy
     ? "Rendered Product source does not match the approved html-2 revision"

@@ -87,7 +87,7 @@ export default function ServersPage() {
   const [savingEdit, setSavingEdit] = useState(false);
   const addInitialRef = useRef<string>(JSON.stringify(emptyNewServer));
   const editInitialRef = useRef<string>(JSON.stringify(emptyEditForm));
-  const [addedKey, setAddedKey] = useState<{ id: number; key: string } | null>(null);
+  const [addedKey, setAddedKey] = useState<{ id: number; key: string; newlyAdded?: boolean } | null>(null);
   const [editServer, setEditServer] = useState<Server | null>(null);
   const [editForm, setEditForm] = useState<EditForm>(emptyEditForm);
   const [error, setError] = useState("");
@@ -96,7 +96,7 @@ export default function ServersPage() {
   const [serverAttempt, setServerAttempt] = useState(0);
 
   // Terminal modal
-  const [terminal, setTerminal] = useState<{ serverId: number; password: string; expectedSetupRef: string } | null>(null);
+  const [terminal, setTerminal] = useState<{ serverId: number; password: string; expectedSetupRef: string; newlyAdded?: boolean } | null>(null);
   const [termLines, setTermLines] = useState<TerminalLine[]>([]);
   const [termRunning, setTermRunning] = useState(false);
   const termRef = useRef<HTMLDivElement>(null);
@@ -203,10 +203,10 @@ export default function ServersPage() {
 
       if (pwd && added.server.setupRef) {
         // Auto-launch terminal setup
-        setTerminal({ serverId: added.server.id, password: pwd, expectedSetupRef: added.server.setupRef });
+        setTerminal({ serverId: added.server.id, password: pwd, expectedSetupRef: added.server.setupRef, newlyAdded: true });
       } else {
         // Show public key for manual copy
-        setAddedKey({ id: added.server.id, key: added.publicKey });
+        setAddedKey({ id: added.server.id, key: added.publicKey, newlyAdded: true });
       }
     } catch (err: unknown) {
       setError(messageFrom(err));
@@ -349,7 +349,7 @@ export default function ServersPage() {
   }
   // For a new SSH host, let the user finish with the key or setup output before opening its details.
   function finishSsh() {
-    const id = terminal?.serverId ?? addedKey?.id;
+    const id = terminal?.newlyAdded ? terminal.serverId : addedKey?.newlyAdded ? addedKey.id : undefined;
     setTerminal(null);
     setAddedKey(null);
     if (id !== undefined && !requested) showDetails(id);
@@ -409,7 +409,7 @@ export default function ServersPage() {
         }}/>
       {pairing && <AgentSetupDialog {...pairing} onSsh={openSsh} onClose={server => {
         setPairing(null);
-        if (server) showDetails(server.id);
+        if (server && !pairing.serverId && !requested) showDetails(server.id);
         reload();
       }}/>}
       <Dialog

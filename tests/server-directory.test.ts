@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { api } from "../frontend/src/api/client.ts";
 import { confirmedMachine, connectionFor, currentSshTest, findServers, projectsById, serverDetailParams, serverLabeler, serverListParams, type DirectoryServer } from "../frontend/src/lib/server-directory.js";
 
 const host: DirectoryServer = {
@@ -80,6 +81,26 @@ test("SSH feedback cannot contradict the refreshed connection or outlive its cre
   assert.equal(currentSshTest({ ...server, status: "failed" }, failed), failed);
   assert.equal(currentSshTest({ ...server, setupRef: "new" }, passed), undefined);
   assert.equal(currentSshTest({ ...server, connectionMode: "agent" }, passed), undefined);
+});
+
+test("only an explicit SSH failure result is accepted from a 502 response", async () => {
+  const originalFetch = globalThis.fetch;
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => null } });
+  try {
+    const result = { ok: false, error: "SSH refused" };
+    globalThis.fetch = async () => new Response(JSON.stringify(result), { status: 502 });
+    assert.deepEqual(await api.testServer(2, "endpoint"), result);
+    await assert.rejects(api.listServers(), /SSH refused/);
+    globalThis.fetch = async () => new Response('{"error":"Proxy unavailable"}', { status: 502 });
+    await assert.rejects(api.testServer(2, "endpoint"), /Proxy unavailable/);
+    globalThis.fetch = async () => { throw new Error("Network unavailable"); };
+    await assert.rejects(api.testServer(2, "endpoint"), /Network unavailable/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
 });
 
 test("duplicate names remain distinguishable even when only one matches the active filter", () => {

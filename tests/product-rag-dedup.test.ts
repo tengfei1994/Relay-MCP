@@ -202,6 +202,7 @@ test("one verified index serves both editions with the correct local chunk, vers
   store.db.prepare("UPDATE knowledge_product_classifications SET classification='product' WHERE document_id=?").run(older);
   invalidateEngineProductMappings(store,[older]);
   assert.equal(controller.get(second.id)?.mappingCounts.withdrawn,1);
+  assert.equal(store.db.prepare("SELECT json_extract(details_json,'$.reason') FROM knowledge_audit WHERE entity_id=? AND action='knowledge.migration.withdraw_document'").pluck().get(second.id),"alias_source_deprecated");
   assert.equal((await search("21.10")).references[0].documentId,newest);
   assert.deepEqual(store.db.pragma("foreign_key_check"),[]);
 });
@@ -521,6 +522,23 @@ test("already indexed originals are retained but only one is searched per equiva
   assert.equal(store.db.prepare("SELECT count(*) FROM knowledge_weknora_documents WHERE status='published'").pluck().get(),2);
 });
 
+test("a later parser publication wins within one generation but historical chunk reads still work",async t => {
+  const {store,controller,ingest,ingestor,control} = fixture(t);
+  const id=ingest("21.1",help(1));
+  for (const key of ["parser-a","parser-b"]) {
+    const migration=await controller.createFromLocal({localDocumentIds:[id],idempotencyKey:key,actorId:1,parserVersion:key},ingestor);
+    controller.publish(migration.id,1);
+  }
+  const docs=store.db.prepare("SELECT id,external_document_id FROM knowledge_weknora_documents ORDER BY id").all() as {id:string,external_document_id:string}[];
+  assert.equal(docs.length,2);
+  store.db.prepare("UPDATE knowledge_weknora_documents SET published_at=CASE WHEN id=? THEN '2026-03-01' ELSE '2026-02-01' END").run(docs[1].id);
+  const input={query:"Calibration"};
+  assert.equal((await searchPublicProductChunks(store,input,control as never)).references[0].externalDocumentId,docs[1].external_document_id);
+  assert.equal((await searchProductBackend(store,{...input,userId:1},control as never))[0].externalDocumentId,docs[1].external_document_id);
+  const chunkId=docs[0].external_document_id.replace("remote","c");
+  assert.equal((await readPublicProduct(store,{documentId:id,chunkId},control as never)).chunkId,chunkId);
+});
+
 test("publication order, withdrawal and rollback guard an alias without removing the owner's index",async t => {
   const {store,controller,ingest,stage,writes,control} = fixture(t);
   const owner=ingest("21.3",help(1)),alias=ingest("21.1",help(2));
@@ -529,6 +547,9 @@ test("publication order, withdrawal and rollback guard an alias without removing
   assert.throws(() => controller.publish(second.id,1),/owner is not published/);
   controller.publish(first.id,1);
   controller.publish(second.id,1);
+  assert.throws(()=>controller.rollback(first.id,1,"out of order"),/dependent Product migration/);
+  assert.equal(controller.get(first.id)?.status,"published");
+  assert.equal((await readPublicProduct(store,{documentId:alias},control as never)).documentId,alias);
   controller.rollback(second.id,1,"restore local routing");
   assert.equal(store.db.prepare("SELECT status FROM knowledge_weknora_documents").pluck().get(),"published");
   controller.setProductProvider("weknora",1,{migrationId:first.id});
@@ -537,5 +558,10 @@ test("publication order, withdrawal and rollback guard an alias without removing
   controller.publish(third.id,1);
   invalidateEngineProductMappings(store,[owner]);
   assert.equal(controller.get(third.id)?.mappingCounts.withdrawn,1);
+  const audit=JSON.parse(String(store.db.prepare("SELECT details_json FROM knowledge_audit WHERE entity_id=? AND action='knowledge.migration.withdraw_document'").pluck().get(third.id)));
+  assert.deepEqual([audit.localDocumentId,audit.ownerLocalId,audit.previousStatus,audit.reason],[alias,owner,"published","shared_source_deprecated"]);
+  assert.equal(audit.externalDocumentId,"remote1");
+  controller.rollback(first.id,1,"withdrawn dependency");
+  assert.equal(controller.get(first.id)?.status,"rolled_back");
   await assert.rejects(readPublicProduct(store,{documentId:alias},control as never),/denied/);
 });

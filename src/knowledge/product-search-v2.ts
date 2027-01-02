@@ -6,7 +6,7 @@ import { WeKnoraError, type WeKnoraChunk, type WeKnoraClient, type WeKnoraRefere
 import { productImageLookup, type ImageSelection } from "./product-images.js";
 import { publicSourceLocation } from "./source-display.js";
 import { imageSignatures, uniqueSearchImages } from "./product-image-similarity.js";
-import { editionEvidence, editionInfo, engineCandidates, engineLocalId, indexGeneration, withPublishedEditions } from "./product-rag-search.js";
+import { comparePublications, editionEvidence, editionInfo, engineCandidates, engineLocalId, withPublishedEditions } from "./product-rag-search.js";
 import { publishedRagEditions, republishedCitation } from "./product-rag-reuse.js";
 import { localChunkRanges } from "./product-chunks.js";
 
@@ -181,7 +181,7 @@ export async function readPublicProduct(store: KnowledgeStore, input: { document
   if (!control) throw new Error("Product document not found or access denied");
   const rows = engineRows(store, control.knowledgeBaseId, {}, input.documentId);
   const authorized = rows.filter(item => !item.rag_alias && [item.id, item.local_document_id, item.external_document_id].some(id => id === input.documentId))
-    .sort((a,b)=>indexGeneration(b)-indexGeneration(a));
+    .sort(comparePublications);
   const row = input.chunkId ? authorized.find(item=>chunks(item).includes(input.chunkId!)) : authorized[0];
   if (!row) {
     if (input.chunkId && (authorized.length || publishedRagEditions(store,control.knowledgeBaseId,input.documentId).length))

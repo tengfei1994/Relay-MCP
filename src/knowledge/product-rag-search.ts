@@ -69,7 +69,7 @@ export function withPublishedEditions(store: KnowledgeStore, kb: string, rows: R
   for (const row of rows) {
     const key = JSON.stringify([engineLocalId(row),row.project_id,row.environment]);
     const previous = current.get(key);
-    if (!previous || indexGeneration(row)>indexGeneration(previous)) current.set(key,row);
+    if (!previous || comparePublications(row,previous)<0) current.set(key,row);
   }
   const present = new Set<string>();
   for (const a of aliases) {
@@ -86,8 +86,14 @@ export function withPublishedEditions(store: KnowledgeStore, kb: string, rows: R
   return [...current.values()];
 }
 
-export function indexGeneration(row:Row):number {
+function indexGeneration(row:Row):number {
   try { return Number(JSON.parse(String(row.model_provenance_json)).indexVersion) || 0; } catch { return 0; }
+}
+
+export function comparePublications(a:Row,b:Row) {
+  return indexGeneration(b)-indexGeneration(a) ||
+    String(b.published_at ?? "").localeCompare(String(a.published_at ?? "")) ||
+    String(a.id).localeCompare(String(b.id));
 }
 
 export function engineLocalId(row: Row) {

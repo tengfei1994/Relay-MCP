@@ -367,7 +367,22 @@ create(input: { actorId: number; kind?: string; idempotencyKey: string; sourceMa
     if (current.status === "rolled_back") return current;
     if (!["published", "staged"].includes(current.status)) throw new Error("Migration cannot be rolled back");
     this.store.db.transaction(() => {
-      this.store.db.prepare("UPDATE knowledge_weknora_documents SET status='staged',published_at=NULL,updated_at=? WHERE status='published' AND id IN (SELECT document_id FROM knowledge_migration_documents WHERE migration_id=? AND document_id IS NOT NULL)").run(now, id);
+      // A physical publication survives while another published migration
+      // owns it. Its last owner cannot strand a published dependent batch.
+      const retiring = `SELECT d.document_id FROM knowledge_migration_documents d
+        WHERE d.migration_id=? AND d.status='published' AND d.document_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM knowledge_migration_documents other
+          JOIN knowledge_migrations m ON m.id=other.migration_id AND m.status='published'
+          WHERE other.document_id=d.document_id AND other.local_document_id=d.local_document_id
+            AND other.status='published' AND other.migration_id<>d.migration_id)`;
+      const dependent = this.store.db.prepare(`SELECT r.migration_id FROM knowledge_product_rag_reuse r
+        JOIN knowledge_migration_documents d ON d.migration_id=r.migration_id AND d.local_document_id=r.local_document_id
+        JOIN knowledge_migrations m ON m.id=r.migration_id
+        WHERE r.owner_engine_id IN (${retiring}) AND r.migration_id<>?
+          AND m.status='published' AND d.status='published' LIMIT 1`).pluck().get(id,id);
+      if (dependent) throw new Error("Roll back dependent Product migration first: " + dependent);
+      this.store.db.prepare(`UPDATE knowledge_weknora_documents SET status='staged',published_at=NULL,updated_at=?
+        WHERE status='published' AND id IN (${retiring})`).run(now,id);
       this.store.db.prepare("UPDATE knowledge_migration_documents SET status='staged',updated_at=? WHERE migration_id=? AND status='published'").run(now, id);
       // Only the migration that switched routing to WeKnora switches it back.
       const setting = this.store.db.prepare("SELECT value,migration_id FROM knowledge_integration_settings WHERE key=?").get(PRODUCT_PROVIDER_SETTING_KEY) as Record<string, unknown> | undefined;

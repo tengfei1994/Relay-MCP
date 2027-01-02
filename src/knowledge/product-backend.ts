@@ -9,7 +9,7 @@ import { WeKnoraError, type WeKnoraClient, type WeKnoraReferenceMetadata, type K
 import { loadProductDocumentDomainObject, productDocumentEngineView, productDocumentPublicView, type ProductDocumentEngineState } from "./product-document.js";
 
 import { routeProductSearchIntent } from "./search-intent.js";
-import { distinctProductEditions, editionEvidence, editionInfo, engineCandidates, engineLocalId, withPublishedEditions } from "./product-rag-search.js";
+import { comparePublications, distinctProductEditions, editionEvidence, editionInfo, engineCandidates, engineLocalId, withPublishedEditions } from "./product-rag-search.js";
 import { publishedRagEditions } from "./product-rag-reuse.js";
 import { compareDocumentImages, type ImageChange } from "./product-image-diff.js";
 import { queryAndAugmentProductCandidates, type ProductGraphCandidate } from "./product-graph-augment.js";
@@ -322,7 +322,8 @@ export async function getProductBackend(store: KnowledgeStore, input: ProductBac
   if (!row) {
     const mappings = store.db.prepare(`SELECT md.document_id FROM knowledge_migration_documents md JOIN knowledge_migrations m ON m.id=md.migration_id
       WHERE md.local_document_id=? AND md.status='published' AND m.status='published' ORDER BY m.published_at DESC`).all(input.documentId) as Row[];
-    row = mappings.map(mapping => rows.find(item => item.id === mapping.document_id)).find(Boolean);
+    const publishedIds = new Set(mappings.map(mapping=>mapping.document_id));
+    row = rows.filter(item=>publishedIds.has(item.id)).sort(comparePublications)[0];
     if (row) row = { ...row, legacy: { ...(row.legacy as Row), localDocumentId: input.documentId } };
   }
   if (!row) throw new Error("Published Product document not found or access denied; a published migration is required for legacy IDs");

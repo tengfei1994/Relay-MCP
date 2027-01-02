@@ -4,6 +4,7 @@ import type { KnowledgeStore } from "../../src/knowledge/store.ts";
 function removeProductRagMigration(store: KnowledgeStore) {
   store.db.exec(`
     DROP TRIGGER IF EXISTS rag_withdraw_aliases;
+    DROP TRIGGER IF EXISTS rag_audit_withdrawal;
     DROP TRIGGER IF EXISTS rag_invalidate_source;
     DROP TRIGGER IF EXISTS rag_invalidate_path;
     DROP TABLE IF EXISTS knowledge_product_rag_reuse;

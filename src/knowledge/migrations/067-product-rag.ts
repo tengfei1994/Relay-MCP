@@ -30,6 +30,16 @@ CREATE TABLE knowledge_product_rag_reuse (
 );
 CREATE INDEX idx_rag_reuse_owner ON knowledge_product_rag_reuse(owner_engine_id,owner_local_id);
 CREATE INDEX idx_rag_reuse_local ON knowledge_product_rag_reuse(local_document_id);
+CREATE TRIGGER rag_audit_withdrawal AFTER UPDATE OF status,withdrawal_reason ON knowledge_migration_documents
+  WHEN NEW.document_id IS NULL AND NEW.status='withdrawn'
+    AND (OLD.status<>NEW.status OR OLD.withdrawal_reason IS NOT NEW.withdrawal_reason) BEGIN
+  INSERT INTO knowledge_audit(id,actor_id,project_id,action,entity_type,entity_id,details_json,occurred_at)
+    SELECT 'withdraw-'||lower(hex(randomblob(16))),NULL,NULL,'knowledge.migration.withdraw_document','migration',r.migration_id,
+      json_object('localDocumentId',r.local_document_id,'ownerLocalId',r.owner_local_id,'documentId',r.owner_engine_id,
+        'externalDocumentId',r.external_id,'previousStatus',OLD.status,'status',NEW.status,'previousReason',OLD.withdrawal_reason,
+        'reason',NEW.withdrawal_reason),NEW.updated_at
+    FROM knowledge_product_rag_reuse r WHERE r.migration_id=NEW.migration_id AND r.local_document_id=NEW.local_document_id;
+END;
 CREATE TRIGGER rag_withdraw_aliases AFTER UPDATE OF status ON knowledge_weknora_documents WHEN NEW.status='deprecated' BEGIN
   UPDATE knowledge_migration_documents SET status='withdrawn',withdrawal_reason='shared_source_deprecated',
     withdrawn_at=NEW.updated_at,updated_at=NEW.updated_at

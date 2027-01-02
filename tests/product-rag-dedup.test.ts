@@ -53,6 +53,7 @@ test("content proof tolerates template changes but protects parameters, literals
     ["<table><tr><td>A</td><td>B</td></tr></table>","<table><tr><td>AB</td></tr></table>"],
     ["<ol><li>Open</li><li>Save</li></ol>","<ol reversed><li>Open</li><li>Save</li></ol>"],
     ["Feature <span hidden>not </span>supported","Feature <span>not </span>supported"],
+    ['Feature <span style="font-size:0">not </span>supported','Feature <span>not </span>supported'],
     ['<span style="text-decoration: line-through">30</span>','<span>30</span>'],
     ["<strike>retired</strike>","retired"],
     ["<div>Limit 1<hr>0</div>","<div>Limit 10</div>"],
@@ -406,6 +407,10 @@ test("a local citation remains readable when a direct index becomes available",a
     assert.equal((await readPublicProduct(store,{documentId:alias,chunkId:String(hit.chunkId)},control as never)).body,hit.snippet);
   }
   invalidateEngineProductMappings(store,[owner]);
+  assert.equal((await readPublicProduct(store,{documentId:alias,chunkId:String(shared.chunkId)},control as never)).body,shared.snippet);
+  model.indexVersion++;
+  controller.publish((await stage([alias],"replacement")).id,1);
+  store.db.prepare("UPDATE knowledge_weknora_documents SET external_chunk_ids_json='[]' WHERE external_document_id='remote2'").run();
   assert.equal((await readPublicProduct(store,{documentId:alias,chunkId:String(shared.chunkId)},control as never)).body,shared.snippet);
   invalidateEngineProductMappings(store,[alias]);
   await assert.rejects(readPublicProduct(store,{documentId:alias,chunkId:String(shared.chunkId)},control as never),/denied/);

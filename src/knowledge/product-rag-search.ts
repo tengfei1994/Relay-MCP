@@ -192,7 +192,8 @@ function visibleSpan(text:string) {
 }
 
 export function editionEvidence(store: KnowledgeStore,query:string) {
-  const cache = new Map<string,{body:string;ranges:ReturnType<typeof localChunkRanges>;valid:LocalChunk[]}>();
+  type Source = {body:string;ranges:ReturnType<typeof localChunkRanges>;valid:LocalChunk[];rendered?:ReturnType<typeof visibleSpan>};
+  const cache = new Map<string,Source>();
   const phrase = visibleSpan(query).value.trim().toLowerCase();
   const terms = [...new Set(phrase.match(/[\p{L}\p{N}_]+/gu) ?? [])].slice(0,32);
   function load(id:string) {
@@ -207,7 +208,7 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
       const range = ranges[ordinal];
       return range && content === body.slice(range.start,range.end);
     });
-    const source = {body,ranges,valid};
+    const source: Source = {body,ranges,valid};
     cache.set(id,source);
     return source;
   }
@@ -264,7 +265,8 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
       // the article instead of scoring chunks that differ from the index.
       if (valid.length>1 && indexed.trim()!==body.trim())
         return indexed===match || body.trim()===passage ? article() : [];
-      const identical = indexed===match || body.trim()===passage || visibleSpan(body).value.trim()===visibleSpan(passage).value.trim();
+      const identical = indexed===match || body.trim()===passage ||
+        (source.rendered ??= visibleSpan(body)).value.trim()===visibleSpan(passage).value.trim();
       return ranked(valid,identical ? "identical" : "different");
     }
     if (start>=0) return start===body.lastIndexOf(passage) ? intersect(start,start+passage.length) : [];
@@ -273,7 +275,7 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
     if (/<\/?(?:a|span|pre|code|b|i|em|strong|div|p|tr|td|th|table|tbody|thead|br)(?:\s[^<>]*)?\/?>/i.test(passage)) return [];
     const span = visibleSpan(passage).value.trim();
     if (span.length < 8) return [];
-    const rendered = visibleSpan(body);
+    const rendered = source.rendered ??= visibleSpan(body);
     const offset = rendered.value.indexOf(span);
     if (offset < 0 || offset !== rendered.value.lastIndexOf(span)) return [];
     return intersect(rendered.offsets[offset],rendered.offsets[offset+span.length-1]+1);

@@ -10,7 +10,7 @@ import { loadProductDocumentDomainObject, productDocumentEngineView, productDocu
 
 import { routeProductSearchIntent } from "./search-intent.js";
 import { comparePublications, distinctProductEditions, editionEvidence, editionInfo, engineCandidates, engineLocalId, withPublishedEditions } from "./product-rag-search.js";
-import { publishedRagEditions } from "./product-rag-reuse.js";
+import { publishedRagEditions, readyIndex } from "./product-rag-reuse.js";
 import { compareDocumentImages, type ImageChange } from "./product-image-diff.js";
 import { queryAndAugmentProductCandidates, type ProductGraphCandidate } from "./product-graph-augment.js";
 export interface ProductBackendControlPlane {
@@ -93,7 +93,8 @@ function publishedRows(store: KnowledgeStore, input: ProductBackendSearchInput, 
   const conditions = ["status='published'", "upstream_verified_at IS NOT NULL", "upstream_verified_at<>''", "external_knowledge_base_id=?"];
   const params: Array<string | null> = [knowledgeBaseId];
   const legacy = legacyMetadataByDocument(store);
-  const physical = (store.db.prepare("SELECT * FROM knowledge_weknora_documents WHERE " + conditions.join(" AND ") + " ORDER BY updated_at DESC,id").all(...params) as Row[])
+  conditions.push(readyIndex("w"));
+  const physical = (store.db.prepare("SELECT w.* FROM knowledge_weknora_documents w WHERE " + conditions.join(" AND ") + " ORDER BY updated_at DESC,id").all(...params) as Row[])
     .map(row => ({ ...row, legacy: legacy.get(String(row.id)) ?? {} }));
   return (physicalOnly ? physical : withPublishedEditions(store,knowledgeBaseId,physical))
     .filter(row => {

@@ -558,6 +558,9 @@ test("a later parser publication wins within one generation but historical chunk
   assert.equal((await searchProductBackend(store,{...input,userId:1},control as never))[0].externalDocumentId,docs[1].external_document_id);
   const chunkId=docs[0].external_document_id.replace("remote","c");
   assert.equal((await readPublicProduct(store,{documentId:id,chunkId},control as never)).chunkId,chunkId);
+  store.db.prepare("UPDATE knowledge_weknora_documents SET external_chunk_ids_json='[]' WHERE id=?").run(docs[1].id);
+  assert.equal((await searchPublicProductChunks(store,input,control as never)).references[0].externalDocumentId,docs[0].external_document_id);
+  assert.equal((await searchProductBackend(store,{...input,userId:1},control as never))[0].externalDocumentId,docs[0].external_document_id);
 });
 
 test("a later shared parser wins within one generation and preserves read filters and review state",async t => {
@@ -731,6 +734,24 @@ test("a literal match in a shared edition takes precedence over lossy markup rem
   const [hit]=(await searchPublicProductChunks(store,{query:"foo",productVersion:"21.2"},control as never)).references;
   assert.equal(hit.documentId,alias);
   assert.match(String(hit.snippet),/foo<b>bar/);
+  control.client.getChunk=async id=>({...await get(id),content:"foo<b>bar example"});
+  assert.deepEqual((await searchPublicProductChunks(store,{query:"foo",productVersion:"21.2"},control as never)).references,[]);
+});
+
+test("a current direct edition can supply evidence when the former owner is now shared",async t=>{
+  const {store,controller,ingest,stage,model,control}=fixture(t);
+  const a=ingest("21.1",help(1)), b=ingest("21.3",help(2)), c=ingest("21.2",help(3));
+  for(const [id,key] of [[a,"original"],[b,"dependent"]]) controller.publish((await stage([id],key)).id,1);
+  model.indexVersion++;
+  controller.publish((await stage([c],"current")).id,1);
+  controller.publish((await stage([a],"republished")).id,1);
+  const get=control.client.getChunk;
+  control.client.getChunk=async id=>({...await get(id),content:id==="c1"?"Missing menu":"Calibration limit"});
+  const input={query:"Calibration",limit:1};
+  const [hit]=(await searchPublicProductChunks(store,input,control as never)).references;
+  assert.deepEqual([hit.documentId,hit.chunkId],[c,"c2"]);
+  assert.equal((await searchProductBackend(store,{...input,userId:1},control as never))[0].id,c);
+  assert.deepEqual((await searchPublicProductChunks(store,{...input,productVersion:"21.3"},control as never)).references,[]);
 });
 
 test("shared editions do not crowd out distinct matching documents",async t=>{

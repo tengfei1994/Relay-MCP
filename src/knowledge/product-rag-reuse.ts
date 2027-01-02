@@ -50,7 +50,7 @@ const published = "publication.status='published' AND owner.status='published' A
 const staged = "publication.status IN ('created','staged') AND owner.status='staged' AND w.status IN ('staged','published')";
 // A broken direct index must not mask a usable shared publication. JSON
 // functions throw on malformed input, so validate before inspecting its IDs.
-function readyIndex(w:"w"|"dw") {
+export function readyIndex(w:"w"|"dw") {
   const chunks = w+".external_chunk_ids_json";
   return `${w}.upstream_parse_status='completed' AND julianday(${w}.upstream_verified_at) IS NOT NULL
     AND ${w}.external_document_id<>'' AND ${w}.external_document_id NOT LIKE 'pending:%'

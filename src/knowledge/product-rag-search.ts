@@ -131,9 +131,15 @@ export function engineCandidates(store: KnowledgeStore, rows: Row[], query: stri
     result.set(id,group);
     // Only an owner already in the same authorized, version-filtered group
     // can supply a citation when its preferred alias cannot prove the span.
-    const owner = row.rag_alias ? owners.get(String(row.rag_owner_id)) : undefined;
-    if (owner && row.versionSources?.some(s => s.documentId === engineLocalId(owner) &&
-        s.version === owner.product_version && s.sourceSha256 === owner.raw_sha256)) {
+    if (!row.rag_alias || !row.versionSources) continue;
+    const eligible = row.versionSources.flatMap(source=>{
+      const direct = owners.get(source.documentId);
+      return direct && direct.product_version===source.version && direct.raw_sha256===source.sourceSha256 ? [direct] : [];
+    });
+    // If the original owner has itself moved to a shared publication, use a
+    // current direct member of the same authorized group. Never follow aliases.
+    const owner = eligible.find(r=>engineLocalId(r)===row.rag_owner_id) ?? eligible[0];
+    if (owner) {
       // The owner may have been republished. Only its current, authorized
       // physical ID can supply fallback evidence, including across generations.
       const physicalId = String(owner.external_document_id);
@@ -256,6 +262,9 @@ export function editionEvidence(store: KnowledgeStore,query:string) {
       return ranked(valid,identical ? "identical" : "different");
     }
     if (start>=0) return start===body.lastIndexOf(passage) ? intersect(start,start+passage.length) : [];
+    // A partial engine span can begin inside code, without its opening
+    // delimiter. Do not erase apparent HTML and match unrelated prose.
+    if (/<\/?[a-z][^<>]*>/i.test(passage)) return [];
     const span = visibleSpan(passage).value.trim();
     if (span.length < 8) return [];
     const rendered = visibleSpan(body);

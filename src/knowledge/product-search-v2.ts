@@ -7,7 +7,7 @@ import { productImageLookup, type ImageSelection } from "./product-images.js";
 import { publicSourceLocation } from "./source-display.js";
 import { imageSignatures, uniqueSearchImages } from "./product-image-similarity.js";
 import { comparePublications, editionEvidence, editionInfo, engineCandidates, engineLocalId, withPublishedEditions } from "./product-rag-search.js";
-import { publishedRagEditions, republishedCitation } from "./product-rag-reuse.js";
+import { publishedRagEditions, readyIndex, republishedCitation } from "./product-rag-reuse.js";
 import { localChunkRanges } from "./product-chunks.js";
 
 type Row = Record<string, unknown>;
@@ -27,6 +27,7 @@ function engineRows(store: KnowledgeStore, knowledgeBaseId: string, input: Parti
     JOIN knowledge_product_classifications c ON c.document_id=COALESCE(link.local_document_id,w.id) AND c.classification='product'
     LEFT JOIN knowledge_documents d ON d.id=link.local_document_id
     WHERE w.status='published' AND w.upstream_verified_at<>'' AND w.external_knowledge_base_id=?
+      AND ${readyIndex("w")}
       AND (link.local_document_id IS NULL OR (d.kind='product_document' AND d.lifecycle IN ('approved','verified')))
       ${id ? "AND (w.id=? OR w.external_document_id=? OR link.local_document_id=?)" : ""} ORDER BY w.id`)
     .all(knowledgeBaseId,...(id ? [id,id,id] : [])) as Row[];

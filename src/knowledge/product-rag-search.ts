@@ -19,7 +19,7 @@ export function compareEditions(a: string, b: string) {
 /** Collapse only already authorized candidates. Keep separate steps from the
  * chosen edition. Different pictures remain discoverable in visual searches. */
 export function distinctProductEditions<T extends object>(store: KnowledgeStore, rows: T[], idOf: (row: T) => string,
-    query: string, visual = false, publishedIds?:Set<string>): (T & EditionInfo)[] {
+    query: string, visual = false, publishedIds?:Set<string>, previouslyDistinct?: Set<string>): (T & EditionInfo)[] {
   if (!query.trim() || !rows.length || routeProductSearchIntent({ query }).intent === "version_comparison") return rows;
   const selected = new Set(rows.map(idOf).filter(Boolean));
   // Graph expansion may reintroduce a suppressed edition. Recheck the
@@ -59,6 +59,9 @@ export function distinctProductEditions<T extends object>(store: KnowledgeStore,
     // Multiple entries for the same edition can be distinct objects. Retain
     // ambiguous matches rather than attributing evidence to the wrong source.
     if (group.length < 2 || new Set(group.map(s => s.version)).size !== group.length) continue;
+    // A previous pass saw all matches before applying its limit. If it
+    // retained both IDs, a same-version ambiguity may now be out of view.
+    if (previouslyDistinct && group.filter(s=>previouslyDistinct.has(String(s.document_id))).length>1) continue;
     const versionSources = group.map(s => ({ version:String(s.version),documentId:String(s.document_id),sourceSha256:String(s.source_sha256) }))
       .sort((a,b) => compareEditions(a.version,b.version));
     const winner = versionSources.find(s=>selected.has(s.documentId));

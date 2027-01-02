@@ -29,6 +29,9 @@ test("content proof tolerates template changes but protects parameters, literals
   assert.equal(key(help(1,'<pre><a href="topic42.html">Field</a> example</pre>')),
     key(help(2,'<pre><a href="topic83.html">Field</a> example</pre>')));
   assert.equal(key(help(1).replace("Copyright 1","notice")),key(help(19)));
+  const parameter = (n:number)=>`<dl><dt>chartType</dt><dd><a href="topic${n}.html">Type</a></dd></dl>`;
+  assert.equal(key(help(1,parameter(2939))),key(help(2,parameter(2952))));
+  assert.notEqual(key(help(1,parameter(2939))),key(help(2,parameter(2952).replace("chartType","seriesName"))));
   for (const [a,b] of [
     ["21.1","21.3"],["yes","no"],["<pre>if (a)  b()</pre>","<pre>if (a) b()</pre>"],
     ["<code>SELECT<br>1</code>","<code>SELECT1</code>"],
@@ -50,6 +53,7 @@ test("content proof tolerates template changes but protects parameters, literals
     ["<strike>retired</strike>","retired"],
     ["<div>Limit 1<hr>0</div>","<div>Limit 10</div>"],
     ['<span style="white-space: pre">A  B</span>','<span style="white-space: pre">A B</span>'],
+    ['Run <span style="white-space: pre">git</span> status','Run<span style="white-space: pre">git</span>status'],
     ["<table><tr><td>A</td></tr></table><table><tr><td>B</td></tr></table>","<table><tr><td>A</td></tr><tr><td>B</td></tr></table>"],
   ]) assert.notEqual(key(help(1,a)),key(help(2,b)));
   assert.notEqual(key(help(1)),key(help(1).replace("Forms","Batch")));
@@ -167,7 +171,17 @@ test("async alias search rechecks publication and does not disclose a newly rest
     store.db.prepare("UPDATE knowledge_product_classifications SET classification='project' WHERE document_id=?").run(a);
     return getChunk(id);
   };
-  await assert.rejects(searchPublicProductChunks(store,{query:"Calibration"},control as never),/publication changed/);
+  const previous=process.env.RELAY_KNOWLEDGE_PREFERRED_VERSION;
+  try {
+    for (const preferred of ["21.3","21.1"]) {
+      process.env.RELAY_KNOWLEDGE_PREFERRED_VERSION=preferred;
+      store.db.prepare("UPDATE knowledge_product_classifications SET classification='product' WHERE document_id=?").run(a);
+      await assert.rejects(searchPublicProductChunks(store,{query:"Calibration"},control as never),/publication changed/);
+    }
+  } finally {
+    if (previous===undefined) delete process.env.RELAY_KNOWLEDGE_PREFERRED_VERSION;
+    else process.env.RELAY_KNOWLEDGE_PREFERRED_VERSION=previous;
+  }
 });
 
 test("one verified index serves both editions with the correct local chunk, version and citation", async t => {
@@ -648,6 +662,8 @@ test("regrouping graph neighbors retains other authorized editions only",t=>{
   const ids=["21.1","21.2","21.3"].map((v,i)=>ingest(v,help(i)));
   const group=(rows:{id:string}[],allowed=ids)=>distinctProductEditions(store,rows,row=>row.id,"Calibration",false,new Set(allowed));
   const expanded=[...group(ids.map(id=>({id}))),{id:ids[0]}];
+  const retained=ids.slice(0,2).map(id=>({id}));
+  assert.equal(distinctProductEditions(store,retained,row=>row.id,"Calibration",false,undefined,new Set(ids)).length,2);
   assert.deepEqual(group(expanded)[0].availableVersions,["21.3","21.2","21.1"]);
   assert.deepEqual(group(expanded,[ids[0],ids[2]])[0].availableVersions,["21.3","21.1"]);
   store.db.prepare("UPDATE knowledge_product_classifications SET classification='project' WHERE document_id=?").run(ids[1]);

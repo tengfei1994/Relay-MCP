@@ -238,7 +238,9 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
       return Boolean(row && localAllowed(store, row, input));
     });
     const augmented = await augmentProductRows(store, input, localRows, injected);
-    return distinctProductEditions(store,augmented,r => String(r.id),input.query ?? "").slice(0, limit);
+    if (augmented === localRows) return localRows.slice(0,limit);
+    return distinctProductEditions(store,augmented,r => String(r.id),input.query ?? "",false,undefined,
+      new Set(localRows.map(row=>String(row.id)))).slice(0, limit);
   }
   const control = await controlPlane(store, injected), rows = publishedRows(store, input, control.knowledgeBaseId);
   if (!rows.length) return [];
@@ -295,7 +297,8 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
   if (augmented === hits) return hits.slice(0,limit);
   assertScope(store,input);
   const visible = new Set(publishedRows(store,input,control.knowledgeBaseId).map(engineLocalId));
-  return distinctProductEditions(store,augmented.filter(row=>visible.has(String(row.id))),row => String(row.id),input.query,false,visible).slice(0, limit);
+  return distinctProductEditions(store,augmented.filter(row=>visible.has(String(row.id))),row => String(row.id),input.query,false,visible,
+    new Set(hits.map(row=>String(row.id)))).slice(0, limit);
 }
 
 export async function getProductBackend(store: KnowledgeStore, input: ProductBackendScope & { documentId: string }, injected?: ProductBackendControlPlane): Promise<Row> {

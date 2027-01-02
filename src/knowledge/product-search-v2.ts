@@ -108,6 +108,7 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
   let confirmed = 0;
   const preferred = new Set<string>();
   const pending = new Set<string>();
+  const provisionalRank = new Map<string,number>();
   const seen = new Set<string>();
   const evidence = editionEvidence(store,query);
   for (const ref of result.references) {
@@ -131,14 +132,17 @@ export async function searchPublicProductChunks(store: KnowledgeStore, input: Pr
         ...editionInfo(row), ...sourceMetadata(row), snippet:source.chunk, sourceLocators, score:ref.score, retrievalRunId:result.retrievalRunId,
         citation:{documentId,chunkId,sourceLocators,ordinal:local?.ordinal,sourceLocator:local && publicSourceLocation(row.source_locator)},
         ...figures };
+      const rank:number = row.rag_alias && pending.has(documentId) ? provisionalRank.get(documentId)! : collected.length;
       if (row.rag_alias) { preferred.add(documentId); pending.delete(documentId); }
+      if (row.fallbackFor && !provisionalRank.has(String(row.fallbackFor))) provisionalRank.set(String(row.fallbackFor),rank);
       if (row.fallbackFor && !preferred.has(String(row.fallbackFor))) pending.add(String(row.fallbackFor));
       if (!row.fallbackFor) confirmed++;
-      collected.push({ reference, source, row });
+      collected.push({ reference, source, row, rank });
     }
   }
   // Decide across all chunks of a shared article before applying the user limit.
-  const hits = collected.filter(hit => !hit.row.fallbackFor || !preferred.has(String(hit.row.fallbackFor))).slice(0,limit);
+  const hits = collected.filter(hit => !hit.row.fallbackFor || !preferred.has(String(hit.row.fallbackFor)))
+    .sort((a,b)=>a.rank-b.rank).slice(0,limit);
   const references = hits.map(hit => hit.reference);
   if (images) {
     const signatures = await imageSignatures(store, references.flatMap(r => r.images ?? []));

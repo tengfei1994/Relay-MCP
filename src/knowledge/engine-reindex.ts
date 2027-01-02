@@ -83,7 +83,7 @@ export function completeVerifiedEngineReindex(store: KnowledgeStore, jobId: stri
         documentIds.add(document.id);
         const local = store.db.prepare("SELECT body FROM knowledge_documents WHERE id=? AND kind='product_document'").get(mapping.local_document_id) as { body: string } | undefined;
         required(local && mapping.content_sha256 === manifest.bodySha256 && hash(local.body) === manifest.bodySha256 &&
-          hash(productIndexText(store, String(mapping.local_document_id), local.body, document)) === document.normalizedContentSha256 &&
+          hash(productIndexText(store, String(mapping.local_document_id), local.body, document, true)) === document.normalizedContentSha256 &&
           document.rawSha256 === (manifest.sourceSha256 ?? undefined) && mapping.parser_version === migration.sourceManifest.parserVersion &&
           document.parserVersion === mapping.parser_version, 'source_manifest_mismatch');
         for (const key of ['projectId', 'environment', 'productVersion', 'solution', 'module', 'topicId', 'sourcePath', 'language'] as const) {

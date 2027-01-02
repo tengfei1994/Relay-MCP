@@ -31,6 +31,7 @@ test("content proof tolerates template changes but protects parameters, literals
   assert.equal(key(help(1).replace("Copyright 1","notice")),key(help(19)));
   const heading=(src:string)=>help(2).replace('title">Calibration</div>',`title">Calibration<img src="${src}"></div>`);
   assert.notEqual(key(heading("enter.png")),key(heading("escape.png")));
+  assert.equal(key(help(1)),key(help(2).replace('title">Calibration</div>','title"><div class="i-page-title-text">Calibration</div></div>')));
   const parameter = (n:number)=>`<dl><dt>chartType</dt><dd><a href="topic${n}.html">Type</a></dd></dl>`;
   assert.equal(key(help(1,parameter(2939))),key(help(2,parameter(2952))));
   assert.notEqual(key(help(1,parameter(2939))),key(help(2,parameter(2952).replace("chartType","seriesName"))));
@@ -808,6 +809,9 @@ test("whole hits compare the alias's indexed Markdown while reading the untouche
     chunks:[{chunkId:"c1",documentId:"remote1",content:writes[0],isEnabled:true,seq:0}]});
   const diff=await diffProductBackend(store,{userId:1,leftId:owner,rightId:alias},{...control,client:{...control.client,readDocument}} as never);
   assert.equal(diff.changes[0].status,"unchanged");
+  const withdrawing=async()=>{invalidateEngineProductMappings(store,[alias]);return readDocument();};
+  await assert.rejects(diffProductBackend(store,{userId:1,leftId:alias,rightId:owner},
+    {...control,client:{...control.client,readDocument:withdrawing}} as never),/publication changed/);
 });
 
 test("overlapping retries of an identical proof produce one shared checkpoint and audit",async t=>{

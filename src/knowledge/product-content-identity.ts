@@ -72,7 +72,9 @@ export function helpContentIdentity(html: string, sourcePath = "") {
       return;
     }
     if (hasClass(node,"i-page-title") && compact(text(node)) === titles[0] &&
-        node.childNodes.every(child=>child.nodeName==="#text")) return;
+        node.childNodes.every(child=>child.nodeName==="#text" || ("tagName" in child &&
+          child.tagName==="div" && child.attrs.length===1 && attr(child,"class")==="i-page-title-text" &&
+          child.childNodes.every(part=>part.nodeName==="#text")))) return;
     if (controls.has(tag) || ["picture","source","map","area","track","canvas"].includes(tag)) {
       // Values, selected options and embedded examples need their complete
       // markup, including Boolean attributes absent from descendant text.

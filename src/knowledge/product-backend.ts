@@ -251,7 +251,7 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
   const shared = [...byExternalId.values()].some(group=>group.some(r=>r.rag_alias));
   // Keep the engine's full document-search window. Shortening the chunk
   // window before grouping lets a long manual crowd out every other source.
-  const result = await engine(() => control.client.search({ query: input.query!.trim(), knowledgeIds: [...byExternalId.keys()], limit: shared ? 200 : limit, distinctDocuments: !shared,
+  const result = await engine(() => control.client.search({ query: input.query!.trim(), knowledgeIds: [...byExternalId.keys()], limit: shared ? 200 : Math.min(200,limit), distinctDocuments: !shared,
     documentMetadata: Object.fromEntries([...byExternalId].map(([id,group]) => [id,metadata(group[0])])) }));
   if (result.degraded) throw new WeKnoraError("unavailable", "Product Knowledge search is degraded; no local fallback was used");
   const selected = new Set<string>(), resolved = new Set<string>();
@@ -328,7 +328,11 @@ export async function searchProductBackend(store: KnowledgeStore, input: Product
     }
   }
   for (const [fallback,preferred] of fallbacks) if (found.has(preferred)) found.delete(fallback);
-  const hits = [...found.values()];
+  const hits = [...selected].flatMap(key=>{
+    const id=found.has(key) ? key : [...fallbacks].find(([,preferred])=>preferred===key)?.[0];
+    const hit=id && found.get(id);
+    return hit ? [hit] : [];
+  });
   const augmented = await augmentProductRows(store, input, hits, injected);
   if (augmented === hits) return hits.slice(0,limit);
   assertScope(store,input);
@@ -453,6 +457,10 @@ export async function diffProductBackend(store:KnowledgeStore,input:ProductBacke
   }
   // A shared read already returns its original. Compare the corresponding
   // authorized local sources, retaining comments and parser-specific syntax.
+  const control = left.sharedIndex || right.sharedIndex ? await controlPlane(store,injected) : undefined;
+  assertScope(store,input);
+  if (control && new MigrationController(store).activeProductProvider()!=="weknora")
+    throw new Error("Product provider changed during diff; retry the request");
   function comparisonBody(row:Row) {
     if (!left.sharedIndex && !right.sharedIndex) return String(row.body??"");
     if (!row.sharedIndex) {
@@ -464,12 +472,16 @@ export async function diffProductBackend(store:KnowledgeStore,input:ProductBacke
         JOIN knowledge_migrations m ON m.id=md.migration_id AND m.status='published'
         JOIN knowledge_weknora_documents w ON w.id=md.document_id AND w.status='published' AND w.raw_sha256=d.source_sha256
         WHERE d.id=? AND d.source_sha256=? AND p.version=? AND p.document_family_id=? AND w.external_document_id=?
+          AND w.external_knowledge_base_id=?
           AND d.kind='product_document' AND d.lifecycle IN ('approved','verified') AND ${readyIndex("w")}
-        ORDER BY m.published_at DESC LIMIT 1`).get(row.id,row.sourceSha256,row.version,row.documentFamilyId,row.externalDocumentId) as Row|undefined;
+        ORDER BY m.published_at DESC LIMIT 1`).get(row.id,row.sourceSha256,row.version,row.documentFamilyId,row.externalDocumentId,control?.knowledgeBaseId) as Row|undefined;
       if (direct && localAllowed(store,direct,input) &&
           createHash("sha256").update(String(direct.body)).digest("hex")===direct.content_sha256) return String(direct.body);
       throw new Error("Original Product edition is unavailable for comparison");
     }
+    if (!control || !publishedRagEditions(store,control.knowledgeBaseId,String(row.id))
+        .some(alias=>alias.external_document_id===row.externalDocumentId && alias.source_sha256===row.sourceSha256))
+      throw new Error("Product publication changed during diff");
     const source=store.db.prepare(`SELECT d.body FROM ${liveProductSources} s
       JOIN knowledge_documents d ON d.id=s.document_id
       WHERE s.document_id=? AND s.source_sha256=? AND s.version=? AND s.document_family_id=?`)
@@ -477,7 +489,7 @@ export async function diffProductBackend(store:KnowledgeStore,input:ProductBacke
     if (typeof source!=="string") throw new Error("Original Product edition is unavailable for comparison");
     return source;
   }
-  const a=comparisonBody(left),b=comparisonBody(right);
+  const [a,b]=store.db.transaction(()=>[comparisonBody(left),comparisonBody(right)])();
   return {leftId:input.leftId,rightId:input.rightId,leftVersion:text(left.version),rightVersion:text(right.version),leftSourceSha256:text(left.sourceSha256),rightSourceSha256:text(right.sourceSha256),reviewStatus:String(right.diffReviewStatus??"not_reviewed"),
     changes:[{key:"body",path:text(right.sourcePath),status:a===b?"unchanged":"modified",left:{text:a,citations:left.citations},right:{text:b,citations:right.citations},textDiff:diffLines(a,b).map(part=>({value:part.value,...(part.added?{added:true}:{}),...(part.removed?{removed:true}:{})}))}]};
 }
